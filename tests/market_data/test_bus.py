@@ -43,3 +43,49 @@ def test_market_event_round_trip_preserves_identity_and_timing():
     assert restored.source_age_seconds == 0.125
     assert restored.source_ts == source_ts
     assert restored.received_ts == received_ts
+
+
+def test_market_data_bus_maps_batch_to_transport_events():
+    from aitos.market_data.bus import MarketDataBus
+
+    class BatchTransport:
+        def __init__(self):
+            self.batches = []
+
+        async def publish_many(self, events):
+            self.batches.append(events)
+
+        async def publish(self, event):
+            raise AssertionError("single-event path should not be used")
+
+    transport = BatchTransport()
+    bus = MarketDataBus(transport)
+    now = datetime.now(timezone.utc)
+    events = [
+        MarketEvent(
+            event_type=MarketEventType.TRADE,
+            exchange="binance",
+            market="usd_m_futures",
+            market_type="futures",
+            symbol="BTCUSDT",
+            event_time=now,
+            ingest_time=now,
+            payload={"price": 100 + index, "quantity": 0.1},
+            source=MarketSource.WEBSOCKET,
+            sequence=index,
+            event_id=f"batch-{index}",
+        )
+        for index in range(3)
+    ]
+
+    import asyncio
+
+    asyncio.run(bus.publish_many(events))
+
+    assert len(transport.batches) == 1
+    assert [event.event_id for event in transport.batches[0]] == [
+        "batch-0",
+        "batch-1",
+        "batch-2",
+    ]
+    assert all(event.topic == CHANNEL_TRADE for event in transport.batches[0])
