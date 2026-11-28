@@ -358,6 +358,64 @@ class EventBus(AITOSModule):
             if not fut.done():
                 fut.set_result(event)
 
+    async def publish_many(self, events: list[Event]) -> None:
+        """Publish an ordered batch using one Redis pipeline.
+
+        The pipeline is non-transactional: entries retain command order while
+        avoiding one network round-trip per market event. A failed execute is
+        surfaced to the caller; this method never retries a possibly partial
+        batch, which could duplicate already-written events.
+        """
+        self._require_initialized()
+        if not events:
+            return
+        pipeline_factory = getattr(self._redis, "pipeline", None)
+        if pipeline_factory is None:
+            for event in events:
+                await self.publish(event)
+            return
+
+        prepared: list[Event] = []
+        pipe = pipeline_factory(transaction=False)
+        for original in events:
+            validate_event_schema(original)
+            effective_priority = original.priority
+            event = Event(
+                topic=original.topic,
+                payload=original.payload,
+                event_id=original.event_id,
+                source_module=original.source_module,
+                priority=effective_priority,
+                created_at=original.created_at,
+                correlation_id=original.correlation_id,
+                schema_version=original.schema_version,
+            )
+            prepared.append(event)
+            self._known_topics.add(event.topic)
+            maxlen = _stream_maxlen(event.topic)
+            if maxlen is None:
+                pipe.xadd(_stream_key(event.topic), event.to_wire())
+            else:
+                pipe.xadd(
+                    _stream_key(event.topic),
+                    event.to_wire(),
+                    maxlen=maxlen,
+                    approximate=True,
+                )
+
+        await pipe.execute()
+        self._published_events += len(prepared)
+        self._last_event_time = datetime.now(timezone.utc).isoformat()
+        for event in prepared:
+            if (
+                event.topic.endswith(".reply")
+                and event.correlation_id
+                and event.correlation_id in self._pending_replies
+            ):
+                fut = self._pending_replies.pop(event.correlation_id)
+                if not fut.done():
+                    fut.set_result(event)
+
     async def subscribe(
         self,
         topic: str,
