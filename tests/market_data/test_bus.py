@@ -45,7 +45,8 @@ def test_market_event_round_trip_preserves_identity_and_timing():
     assert restored.received_ts == received_ts
 
 
-def test_market_data_bus_maps_batch_to_transport_events():
+@pytest.mark.asyncio
+async def test_market_data_bus_maps_batch_to_transport_events():
     from aitos.market_data.bus import MarketDataBus
 
     class BatchTransport:
@@ -78,9 +79,7 @@ def test_market_data_bus_maps_batch_to_transport_events():
         for index in range(3)
     ]
 
-    import asyncio
-
-    asyncio.run(bus.publish_many(events))
+    await bus.publish_many(events)
 
     assert len(transport.batches) == 1
     assert [event.event_id for event in transport.batches[0]] == [
