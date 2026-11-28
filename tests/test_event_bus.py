@@ -106,3 +106,30 @@ async def test_publish_before_initialize_raises(fake_redis):
     uninitialized_bus = EventBus(redis_client=fake_redis)
     with pytest.raises(ModuleNotInitializedError):
         await uninitialized_bus.publish(Event(topic="x", payload={}))
+
+
+@pytest.mark.asyncio
+async def test_publish_many_preserves_batch_order_and_event_identity(event_bus):
+    events = [
+        Event(
+            topic="market.trade",
+            payload={"sequence": sequence},
+            event_id=f"trade-{sequence}",
+            source_module="market-data",
+        )
+        for sequence in range(5)
+    ]
+
+    await event_bus.publish_many(events)
+    replayed = []
+
+    async def handler(event: Event):
+        replayed.append((event.event_id, event.payload["sequence"]))
+
+    await event_bus.replay(
+        "market.trade",
+        since=datetime.now(timezone.utc) - timedelta(minutes=1),
+        handler=handler,
+    )
+
+    assert replayed == [(f"trade-{i}", i) for i in range(5)]
