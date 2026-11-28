@@ -83,6 +83,12 @@ class BoundedMarketQueue(Generic[T]):
         self.stats.depth = self._queue.qsize()
         return item
 
+    def get_nowait(self) -> T:
+        """Remove one queued item without blocking and refresh depth telemetry."""
+        item = self._queue.get_nowait()
+        self.stats.depth = self._queue.qsize()
+        return item
+
     def task_done(self) -> None:
         self._queue.task_done()
 
