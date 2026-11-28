@@ -33,6 +33,8 @@ class GatewayConfig:
     max_queue_age_seconds: float = 10.0
     publish_timeout_seconds: float = 5.0
     backpressure_poll_seconds: float = 0.005
+    publish_batch_size: int = 64
+    max_future_skew_seconds: float = 2.0
 
 
 class MarketDataGateway:
@@ -51,6 +53,8 @@ class MarketDataGateway:
         self.health = GatewayHealth(venue, market_type)
         self.state = GatewayState.STOPPED
         self._publisher = publisher
+        publisher_owner = getattr(publisher, "__self__", None)
+        self._batch_publisher = getattr(publisher_owner, "publish_many", None)
         self._transport_snapshot_provider = transport_snapshot_provider
 
     def begin_connect(self) -> None:
@@ -74,7 +78,7 @@ class MarketDataGateway:
     @staticmethod
     def _source_freshness_age_seconds(event: MarketEvent) -> float:
         """Return the wall-clock age of the exchange event itself."""
-        return max(0.0, (datetime.now(timezone.utc) - event.event_time).total_seconds())
+        return (datetime.now(timezone.utc) - event.event_time).total_seconds()
 
     def _data_flow_symbol(self, event: MarketEvent) -> str:
         return str(getattr(event, "symbol", "") or "")
@@ -90,17 +94,26 @@ class MarketDataGateway:
             record_input(
                 PipelineStage.GATEWAY_QUEUE.value,
                 symbol=symbol,
-                source_age_ms=age * 1000.0,
+                source_age_ms=max(0.0, age) * 1000.0,
             )
             note_trace(
                 trace_id=event.trace_id,
                 stage=PipelineStage.GATEWAY_QUEUE.value,
                 symbol=symbol,
                 event_id=event.event_id,
-                extra={"phase": "ingress", "source_age_ms": age * 1000.0},
+                extra={"phase": "ingress", "source_age_ms": max(0.0, age) * 1000.0},
             )
         except Exception:
             pass
+        if age < -self.config.max_future_skew_seconds:
+            self.health.record_reject(
+                "future_timestamp",
+                f"source timestamp is {-age:.3f}s ahead of local clock; "
+                f"allowed skew is {self.config.max_future_skew_seconds:.3f}s",
+            )
+            self.state = GatewayState.DEGRADED
+            self.health.degraded = True
+            return False
         if (
             event.source == MarketSource.WEBSOCKET
             and age > self.config.max_source_age_seconds
@@ -236,62 +249,81 @@ class MarketDataGateway:
                 pass
 
     async def drain_once(self) -> bool:
-        """Publish one event, or drop it if doing so would violate freshness."""
+        """Publish a bounded FIFO batch, dropping only events past the age budget."""
         queue_started = time.perf_counter()
-        event = None
+        events: list[MarketEvent] = []
         try:
-            event = await asyncio.wait_for(self.queue.get(), timeout=0.01)
+            first = await asyncio.wait_for(self.queue.get(), timeout=0.01)
         except asyncio.TimeoutError:
             return False
         except asyncio.CancelledError:
             raise
+        events.append(first)
+        batch_limit = max(1, int(self.config.publish_batch_size))
+        while len(events) < batch_limit:
+            try:
+                events.append(self.queue.get_nowait())
+            except asyncio.QueueEmpty:
+                break
         self._record_drain_stage("queue_get", queue_started)
-        symbol = self._data_flow_symbol(event)
-        try:
-            from aitos.forensics.data_flow_hooks import record_input
-            from aitos.forensics.data_flow_schema import PipelineStage
 
-            record_input(PipelineStage.REDIS_PUBLISH.value, symbol=symbol)
-        except Exception:
-            pass
         try:
-            age_started = time.perf_counter()
-            queue_age = self._queue_age_seconds(event)
-            self._record_drain_stage("queue_age_check", age_started)
-            if queue_age > self.config.max_queue_age_seconds:
-                self.health.record_freshness_drop(
-                    f"queued market event age {queue_age:.3f}s exceeded "
-                    f"{self.config.max_queue_age_seconds:.3f}s"
-                )
+            publishable: list[MarketEvent] = []
+            for event in events:
+                symbol = self._data_flow_symbol(event)
                 try:
-                    from aitos.forensics.data_flow_hooks import record_drop
-                    from aitos.forensics.data_flow_schema import (
-                        DataIssueClass,
-                        PipelineStage,
-                    )
+                    from aitos.forensics.data_flow_hooks import record_input
+                    from aitos.forensics.data_flow_schema import PipelineStage
 
-                    record_drop(
-                        PipelineStage.REDIS_PUBLISH.value,
-                        symbol=symbol,
-                        issue=DataIssueClass.STALE.value,
-                    )
+                    record_input(PipelineStage.REDIS_PUBLISH.value, symbol=symbol)
                 except Exception:
                     pass
+                age_started = time.perf_counter()
+                queue_age = self._queue_age_seconds(event)
+                self._record_drain_stage("queue_age_check", age_started)
+                if queue_age > self.config.max_queue_age_seconds:
+                    self.health.record_freshness_drop(
+                        f"queued market event age {queue_age:.3f}s exceeded "
+                        f"{self.config.max_queue_age_seconds:.3f}s"
+                    )
+                    try:
+                        from aitos.forensics.data_flow_hooks import record_drop
+                        from aitos.forensics.data_flow_schema import (
+                            DataIssueClass,
+                            PipelineStage,
+                        )
+
+                        record_drop(
+                            PipelineStage.REDIS_PUBLISH.value,
+                            symbol=symbol,
+                            issue=DataIssueClass.STALE.value,
+                        )
+                    except Exception:
+                        pass
+                    continue
+                publishable.append(event)
+
+            if not publishable:
                 return False
+
+            publish_started = time.perf_counter()
             try:
-                publish_started = time.perf_counter()
-                try:
+                if len(publishable) > 1 and self._batch_publisher is not None:
                     await asyncio.wait_for(
-                        self._publisher(event),
+                        self._batch_publisher(publishable),
                         timeout=self.config.publish_timeout_seconds,
                     )
-                finally:
-                    self._record_drain_stage("publisher", publish_started)
+                else:
+                    for event in publishable:
+                        await asyncio.wait_for(
+                            self._publisher(event),
+                            timeout=self.config.publish_timeout_seconds,
+                        )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 self.health.record_publish_error(str(exc))
-                self.health.dropped_events += 1
+                self.health.dropped_events += len(publishable)
                 self.state = GatewayState.DEGRADED
                 try:
                     from aitos.forensics.data_flow_hooks import record_error
@@ -299,26 +331,29 @@ class MarketDataGateway:
 
                     record_error(
                         PipelineStage.REDIS_PUBLISH.value,
-                        symbol=symbol,
+                        symbol=self._data_flow_symbol(publishable[0]),
                         issue="publish_error",
                     )
                 except Exception:
                     pass
                 logger.warning(
-                    "gateway publish failed",
+                    "gateway batch publish failed",
                     extra={
                         "aitos_extra": {
                             "stage": "gateway_publish_error",
                             "error": str(exc),
                             "error_type": type(exc).__name__,
-                            "symbol": symbol,
+                            "batch_size": len(publishable),
                         }
                     },
                 )
                 raise
-            else:
+            finally:
+                self._record_drain_stage("publisher", publish_started)
+
+            latency_ms = (time.perf_counter() - queue_started) * 1000.0
+            for event in publishable:
                 self.health.record_publish()
-                latency_ms = (time.perf_counter() - queue_started) * 1000.0
                 try:
                     from aitos.forensics.data_flow_hooks import (
                         note_trace,
@@ -326,6 +361,7 @@ class MarketDataGateway:
                     )
                     from aitos.forensics.data_flow_schema import PipelineStage
 
+                    symbol = self._data_flow_symbol(event)
                     record_output(
                         PipelineStage.REDIS_PUBLISH.value,
                         symbol=symbol,
@@ -337,16 +373,19 @@ class MarketDataGateway:
                         symbol=symbol,
                         latency_ms=latency_ms,
                         event_id=event.event_id,
-                        extra={"phase": "gateway_drain_to_publish"},
+                        extra={
+                            "phase": "gateway_drain_to_publish",
+                            "batch_size": len(publishable),
+                        },
                     )
                 except Exception:
                     pass
-                return True
+            return True
         finally:
-            if event is not None:
-                task_started = time.perf_counter()
+            task_started = time.perf_counter()
+            for _event in events:
                 self.queue.task_done()
-                self._record_drain_stage("queue_task_done", task_started)
+            self._record_drain_stage("queue_task_done", task_started)
 
     def snapshot(self) -> dict[str, object]:
         snapshot: dict[str, object] = {
