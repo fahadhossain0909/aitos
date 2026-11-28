@@ -208,3 +208,50 @@ async def test_gateway_degrades_when_all_queue_slots_are_sequence_critical() -> 
     assert gateway.queue._queue._queue[0] is first
     assert gateway.state is GatewayState.DEGRADED
     assert gateway.health.degraded is True
+
+
+@pytest.mark.asyncio
+async def test_gateway_rejects_exchange_timestamps_beyond_future_skew() -> None:
+    gateway = MarketDataGateway(
+        "binance",
+        "usd_m_futures",
+        lambda _: None,
+        GatewayConfig(max_future_skew_seconds=1.0),
+    )
+    future = _event(MarketSource.WEBSOCKET, age_seconds=-3.0)
+    assert gateway.accept(future) is False
+    assert gateway.queue.qsize() == 0
+    assert gateway.health.last_error is not None
+    assert "future" in gateway.health.last_error.lower()
+
+
+@pytest.mark.asyncio
+async def test_gateway_uses_batch_publisher_for_fifo_queue_batch() -> None:
+    class Publisher:
+        def __init__(self):
+            self.single = []
+            self.batches = []
+
+        async def publish(self, event):
+            self.single.append(event.sequence)
+
+        async def publish_many(self, events):
+            self.batches.append([event.sequence for event in events])
+
+    publisher = Publisher()
+    gateway = MarketDataGateway(
+        "binance",
+        "usd_m_futures",
+        publisher.publish,
+        GatewayConfig(queue_capacity=8, publish_batch_size=4),
+    )
+    gateway.begin_connect()
+    gateway.mark_connected()
+    for sequence in range(4):
+        assert gateway.accept(_event(MarketSource.WEBSOCKET, sequence=sequence))
+
+    assert await gateway.drain_once() is True
+    assert publisher.batches == [[0, 1, 2, 3]]
+    assert publisher.single == []
+    assert gateway.queue.qsize() == 0
+    assert gateway.health.published_events == 4
