@@ -298,7 +298,12 @@ def install_trade_lifecycle_market_bridge() -> None:
                 },
             )
         return await original_subscribe(
-            self, topic, handler, group=group, start_id=start_id
+            self,
+            topic,
+            handler,
+            group=group,
+            start_id=start_id,
+            max_in_flight=max_in_flight,
         )
 
     EventBus.subscribe = _canonical_subscribe  # type: ignore[method-assign]
