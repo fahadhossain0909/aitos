@@ -140,7 +140,6 @@ def test_acceptance_gate_fails_closed_on_incomplete_redis_metrics(monkeypatch):
     )
 
 
-
 def test_acceptance_gate_rejects_insufficient_stale_window_samples(monkeypatch):
     monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
     health = _healthy_payload()
