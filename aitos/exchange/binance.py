@@ -34,6 +34,8 @@ from aitos.logging_setup import get_logger
 from aitos.market_data.endpoints import (
     BINANCE_USDM_WS_COMBINED,
     BINANCE_USDM_WS_MAX_LIFETIME_SECONDS,
+    BINANCE_USDM_WS_PUBLIC_COMBINED,
+    BINANCE_USDM_WS_PUBLIC_RAW,
     BINANCE_USDM_WS_RAW,
 )
 from aitos.models.market import (
@@ -50,8 +52,8 @@ REST_BASE_URL = os.getenv(
 ).rstrip("/")
 WS_MARKET_BASE_URL = BINANCE_USDM_WS_COMBINED
 WS_MARKET_RAW_BASE_URL = BINANCE_USDM_WS_RAW
-WS_PUBLIC_BASE_URL = WS_MARKET_BASE_URL
-WS_PUBLIC_RAW_BASE_URL = WS_MARKET_RAW_BASE_URL
+WS_PUBLIC_BASE_URL = BINANCE_USDM_WS_PUBLIC_COMBINED
+WS_PUBLIC_RAW_BASE_URL = BINANCE_USDM_WS_PUBLIC_RAW
 DEFAULT_RATE_LIMIT_CAPACITY = 2000
 DEFAULT_RATE_LIMIT_REFILL_PER_SECOND = 2000 / 60
 MAX_BACKOFF_SECONDS = 60.0
@@ -119,6 +121,14 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                 "AITOS_BINANCE_FUTURES_TESTNET_WS_RAW_URL",
                 f"{testnet_ws_base}/market/ws",
             ).rstrip("/")
+            self._ws_public_base_url = os.getenv(
+                "AITOS_BINANCE_FUTURES_TESTNET_WS_PUBLIC_COMBINED_URL",
+                f"{testnet_ws_base}/public/stream",
+            ).rstrip("/")
+            self._ws_public_raw_base_url = os.getenv(
+                "AITOS_BINANCE_FUTURES_TESTNET_WS_PUBLIC_RAW_URL",
+                f"{testnet_ws_base}/public/ws",
+            ).rstrip("/")
             # Testnet credentials are intentionally isolated: never fall back
             # to mainnet environment variables when testnet is selected.
             self._api_key = (
@@ -135,6 +145,8 @@ class BinanceFuturesAdapter(ExchangeAdapter):
             self._rest_base_url = REST_BASE_URL
             self._ws_market_base_url = WS_MARKET_BASE_URL
             self._ws_market_raw_base_url = WS_MARKET_RAW_BASE_URL
+            self._ws_public_base_url = WS_PUBLIC_BASE_URL
+            self._ws_public_raw_base_url = WS_PUBLIC_RAW_BASE_URL
             self._api_key = (
                 api_key if api_key is not None else os.getenv("BINANCE_API_KEY")
             )
@@ -474,9 +486,33 @@ class BinanceFuturesAdapter(ExchangeAdapter):
             for i in range(0, len(unique), max_per_connection)
         ]
 
+    @staticmethod
+    def _is_public_ws_stream(stream: str) -> bool:
+        normalized = stream.lower()
+        return "@depth" in normalized or "@bookticker" in normalized
+
+    @classmethod
+    def _select_ws_route(
+        cls,
+        streams: list[str],
+        market_route: tuple[str, str],
+        public_route: tuple[str, str],
+    ) -> tuple[str, str]:
+        public_flags = [cls._is_public_ws_stream(stream) for stream in streams]
+        if any(public_flags) and not all(public_flags):
+            raise ValueError(
+                "Binance public depth/bookTicker streams must use a separate "
+                "WebSocket connection from regular market streams"
+            )
+        return public_route if public_flags and all(public_flags) else market_route
+
     def _get_ws_base_url(self, streams: list[str]) -> tuple[str, str]:
-        """Return the market/raw stream routes for the selected environment."""
-        return self._ws_market_base_url, self._ws_market_raw_base_url
+        """Route high-frequency depth/bookTicker separately from market streams."""
+        return self._select_ws_route(
+            streams,
+            (self._ws_market_base_url, self._ws_market_raw_base_url),
+            (self._ws_public_base_url, self._ws_public_raw_base_url),
+        )
 
     async def _get(self, path: str, params: dict[str, Any], weight: int) -> Any:
         await self._rate_limiter.acquire(weight)
@@ -488,16 +524,15 @@ class BinanceFuturesAdapter(ExchangeAdapter):
             response.raise_for_status()
             return await response.json()
 
-    @staticmethod
-    def _ws_base_url(streams: list[str]) -> str:
-        """Return the default USDⓈ-M market stream URL for legacy callers.
-
-        Environment-specific routing is performed by _get_ws_base_url on an
-        adapter instance. Keep this helper static for existing integrations
-        that use it as a class-level endpoint contract.
-        """
-        del streams  # All supported USDⓈ-M public streams use the market path.
-        return WS_MARKET_BASE_URL
+    @classmethod
+    def _ws_base_url(cls, streams: list[str]) -> str:
+        """Return the mainnet endpoint for a homogeneous Binance stream set."""
+        market, _ = cls._select_ws_route(
+            streams,
+            (WS_MARKET_BASE_URL, WS_MARKET_RAW_BASE_URL),
+            (WS_PUBLIC_BASE_URL, WS_PUBLIC_RAW_BASE_URL),
+        )
+        return market
 
     async def _raw_stream(
         self, streams: list[str], emit_reconnect: bool = False
