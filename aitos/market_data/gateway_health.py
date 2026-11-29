@@ -33,7 +33,7 @@ class GatewayHealth:
     last_accepted_at: datetime | None = None
     last_published_at: datetime | None = None
     last_error: str | None = None
-    _stale_window: deque[tuple[datetime, bool]] = field(default_factory=deque, repr=False)
+    _stale_window: deque[tuple[datetime, bool]] = field(default_factory=lambda: deque(maxlen=10000), repr=False)
     _stale_window_seconds: float = field(default=60.0, repr=False)
     _idle_timeout_reconnect_pending: bool = field(default=False, repr=False)
     _updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
@@ -59,7 +59,8 @@ class GatewayHealth:
         self._prune_stale_window(now)
         if not self._stale_window:
             return 0.0
-        return sum(1 for _, stale in self._stale_window if stale) / len(self._stale_window)
+        stale_count = sum(1 for _, stale in self._stale_window if stale)
+        return stale_count / len(self._stale_window)
 
     def record_accept(self) -> None:
         self.accepted_events += 1
