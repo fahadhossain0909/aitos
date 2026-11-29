@@ -162,7 +162,7 @@ async def test_live_only_subscription_discards_abandoned_consumer_pending_entrie
         def __init__(self):
             self.deleted = []
 
-        async def xinfo_consumers(self, stream, group):
+        async def xinfo_consumers(self, _stream, _group):
             return [
                 {"name": "old-stale", "pending": 12, "idle": 120_000},
                 {"name": "old-active", "pending": 2, "idle": 1_000},
