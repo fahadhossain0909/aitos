@@ -31,6 +31,7 @@ def _healthy_payload():
                         "queue_wait": {"p95_ms": 20},
                         "batch_write": {"p95_ms": 100},
                         "table_write_latency": {
+                            "market_event_versions": {"p95_ms": 20},
                             "trade_ticks": {"p95_ms": 20},
                             "order_book_snapshots": {"p95_ms": 20},
                         },
@@ -185,7 +186,7 @@ def test_acceptance_gate_rejects_insufficient_stale_window_samples(monkeypatch):
 def test_acceptance_gate_rejects_event_loop_and_storage_tail_latency(monkeypatch):
     monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
     health = _healthy_payload()
-    event_bus = health["modules"][3]["details"]
+    event_bus = health["modules"][2]["details"]
     event_bus["runtime_contention"]["event_loop"].update(
         {"p95_ms": 250, "p99_ms": 1200}
     )
