@@ -42,10 +42,10 @@ def consumer_concurrency() -> int:
 def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
     """Install ordered per-stream consumption on EventBus.
 
-    A Redis Stream is an ordering boundary: entries from one stream are never
-    processed concurrently. Independent streams may process concurrently up to
-    ``REDIS_CONSUMER_CONCURRENCY``. This avoids allowing a slow BTC handler to
-    serialize ETH/SOL/BNB while preserving state-update ordering per symbol.
+    By default, a Redis Stream remains serial to preserve per-stream ordering.
+    Durable append-only batch handlers may opt into bounded same-stream
+    concurrency with max_in_flight. Independent streams also share the global
+    REDIS_CONSUMER_CONCURRENCY semaphore.
 
     Older EventBus revisions exposed ``_process_message`` from the base
     consumer implementation. During the concurrency migration that method was
@@ -118,6 +118,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
         *,
         live_only: bool = False,
         start_id: str = "0",
+        max_in_flight: int = 1,
     ) -> None:
         streams_seen: set[str] = set()
         stream_tasks: dict[str, asyncio.Task] = {}
@@ -125,6 +126,14 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
 
         batch_size = load_tuning_settings().event_bus.consumer_batch_size
         semaphore = asyncio.Semaphore(consumer_concurrency())
+
+        async def _process_entry(
+            stream_key: str, entry_id: Any, fields: dict[str, Any]
+        ) -> None:
+            async with semaphore:
+                await self._process_message(
+                    stream_key, entry_id, fields, group, handler
+                )
 
         async def consume_stream(stream_topic: str) -> None:
             stream_key = f"stream:{stream_topic}"
@@ -136,11 +145,14 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         )
                         if not pending:
                             break
-                        for entry_id, fields in pending:
-                            async with semaphore:
-                                await self._process_message(
-                                    stream_key, entry_id, fields, group, handler
+                        for offset in range(0, len(pending), max_in_flight):
+                            chunk = pending[offset : offset + max_in_flight]
+                            await asyncio.gather(
+                                *(
+                                    _process_entry(stream_key, entry_id, fields)
+                                    for entry_id, fields in chunk
                                 )
+                            )
 
                 while True:
                     try:
@@ -175,15 +187,16 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     for returned_stream, messages in resp:
                         if isinstance(returned_stream, bytes):
                             returned_stream = returned_stream.decode()
-                        for entry_id, fields in messages:
-                            async with semaphore:
-                                await self._process_message(
-                                    returned_stream,
-                                    entry_id,
-                                    fields,
-                                    group,
-                                    handler,
+                        for offset in range(0, len(messages), max_in_flight):
+                            chunk = messages[offset : offset + max_in_flight]
+                            await asyncio.gather(
+                                *(
+                                    _process_entry(
+                                        returned_stream, entry_id, fields
+                                    )
+                                    for entry_id, fields in chunk
                                 )
+                            )
             except asyncio.CancelledError:
                 raise
 
