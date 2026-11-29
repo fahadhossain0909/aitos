@@ -1,5 +1,7 @@
 from dataclasses import replace
 from types import MappingProxyType
+
+import pytest
 from datetime import datetime, timezone
 
 from aitos.exchange.orderbook import DepthUpdate, LocalOrderBook
@@ -253,6 +255,7 @@ def test_order_book_from_dict_preserves_recursively_immutable_depth_event():
 
 
 
+@pytest.mark.asyncio
 async def test_live_scanner_cache_retains_immutable_depth_event_payload():
     now = datetime.now(timezone.utc)
     event = MarketEvent(
