@@ -36,6 +36,7 @@ class GatewayConfig:
     publish_timeout_seconds: float = 5.0
     backpressure_poll_seconds: float = 0.005
     publish_batch_size: int = 64
+    publish_batch_window_seconds: float = 0.002
 
 
 class MarketDataGateway:
@@ -67,9 +68,13 @@ class MarketDataGateway:
         self.health.degraded = False
 
     def mark_connected(self) -> None:
-        self.state = GatewayState.CONNECTED
         self.health.connected = True
-        self.health.degraded = False
+        # A successful frame must not mask a persistently stale feed. The
+        # rolling ratio naturally recovers as stale observations age out.
+        self.health.degraded = self.health.stale_event_ratio_60s >= 0.10
+        self.state = (
+            GatewayState.DEGRADED if self.health.degraded else GatewayState.CONNECTED
+        )
 
     def mark_reconnecting(self) -> None:
         self.state = GatewayState.RECONNECTING
@@ -335,10 +340,22 @@ class MarketDataGateway:
         except asyncio.CancelledError:
             raise
         events.append(first)
-        for _ in range(max(0, self.config.publish_batch_size - 1)):
+        batch_limit = max(1, self.config.publish_batch_size)
+        # A tiny bounded coalescing window allows adjacent frames to share a
+        # Redis pipeline without imposing a meaningful market-data delay.
+        window_seconds = max(0.0, self.config.publish_batch_window_seconds)
+        deadline = asyncio.get_running_loop().time() + window_seconds
+        while len(events) < batch_limit:
             try:
                 events.append(self.queue.get_nowait())
+                continue
             except asyncio.QueueEmpty:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+            try:
+                events.append(await asyncio.wait_for(self.queue.get(), timeout=remaining))
+            except asyncio.TimeoutError:
                 break
         self._record_drain_stage("queue_get", queue_started)
         publishable: list[MarketEvent] = []
