@@ -162,10 +162,7 @@ class MarketDataGateway:
         # tolerance; clamping negative ages to zero would make bad timestamps
         # look fresh.
         future_skew_limit = max(0.0, self.config.max_future_skew_seconds)
-        if (
-            event.event_type != MarketEventType.KLINE
-            and age < -future_skew_limit
-        ):
+        if event.event_type != MarketEventType.KLINE and age < -future_skew_limit:
             future_skew = -age
             self.health.record_reject(
                 "future_timestamp",
