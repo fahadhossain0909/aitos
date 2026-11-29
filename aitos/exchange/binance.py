@@ -489,7 +489,11 @@ class BinanceFuturesAdapter(ExchangeAdapter):
     @staticmethod
     def _is_public_ws_stream(stream: str) -> bool:
         normalized = stream.lower()
-        return "@depth" in normalized or "@bookticker" in normalized
+        return (
+            "@depth" in normalized
+            or "@bookticker" in normalized
+            or normalized == "!bookticker"
+        )
 
     @classmethod
     def _select_ws_route(
