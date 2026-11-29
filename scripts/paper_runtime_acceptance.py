@@ -186,6 +186,9 @@ def evaluate(
     max_persistence_batch_p95 = float(
         os.getenv("AITOS_ACCEPTANCE_MAX_PERSISTENCE_BATCH_P95_MS", "2000")
     )
+    max_event_version_persist_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_EVENT_VERSION_PERSIST_P95_MS", "1500")
+    )
     max_trade_persist_p95 = float(
         os.getenv("AITOS_ACCEPTANCE_MAX_TRADE_PERSIST_P95_MS", "1500")
     )
@@ -408,6 +411,13 @@ def evaluate(
     table_latency = persistence.get("table_write_latency", {})
     if not isinstance(table_latency, dict):
         table_latency = {}
+    _check_latency(
+        blockers,
+        notes,
+        "event-version persistence",
+        table_latency.get("market_event_versions"),
+        max_event_version_persist_p95,
+    )
     _check_latency(
         blockers,
         notes,
