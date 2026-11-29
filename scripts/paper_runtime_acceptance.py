@@ -240,9 +240,7 @@ def evaluate(
     if redis_groups is None:
         blockers.append("missing Redis consumer-group pending/lag evidence")
     else:
-        pending_values = [
-            int(group.get("pending", 0) or 0) for group in redis_groups
-        ]
+        pending_values = [int(group.get("pending", 0) or 0) for group in redis_groups]
         lag_values = [
             int(group["lag"])
             for group in redis_groups
