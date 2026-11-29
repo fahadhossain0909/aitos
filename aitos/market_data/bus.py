@@ -398,6 +398,12 @@ class MarketDataBus:
         market_type: str | None = None,
         max_in_flight: int = 1,
     ) -> SubscriptionProtocol:
+        if (
+            isinstance(max_in_flight, bool)
+            or not isinstance(max_in_flight, int)
+            or max_in_flight < 1
+        ):
+            raise ValueError("max_in_flight must be a positive integer")
         channel = channel_for(event_type, market_type)
 
         async def _handle(event: Event) -> Any:
