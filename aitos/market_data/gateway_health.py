@@ -137,6 +137,8 @@ class GatewayHealth:
 
     def snapshot(self) -> dict[str, object]:
         now = datetime.now(timezone.utc)
+        stale_ratio = self.stale_event_ratio_60s
+        stale_window_samples = len(self._stale_window)
         return {
             "venue": self.venue,
             "market_type": self.market_type,
@@ -155,8 +157,8 @@ class GatewayHealth:
             "freshness_drops": self.freshness_drops,
             "backpressure_events": self.backpressure_events,
             "stale_events": self.stale_events,
-            "stale_window_samples": len(self._stale_window),
-            "stale_event_ratio_60s": self.stale_event_ratio_60s,
+            "stale_window_samples": stale_window_samples,
+            "stale_event_ratio_60s": stale_ratio,
             "source_age_ms": self._age_ms(
                 now, self.last_event_source_at or self.last_event_at
             ),
