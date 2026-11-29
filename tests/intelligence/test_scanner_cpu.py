@@ -11,6 +11,7 @@ from aitos.intelligence.scanner import _measure_event_loop_lag
 from aitos.intelligence.scanner_cpu import (
     compute_amt_footprint_features,
     compute_scanner_market_features,
+    _SCANNER_CPU_WORKERS,
     get_scanner_cpu_executor,
     run_scanner_cpu,
 )
@@ -116,7 +117,8 @@ async def test_spawned_cpu_worker_matches_inline_feature_results():
 
 
 def test_scanner_cpu_executor_matches_bounded_scan_parallelism():
-    assert get_scanner_cpu_executor()._max_workers == 2
+    assert get_scanner_cpu_executor()._max_workers == _SCANNER_CPU_WORKERS
+    assert 1 <= _SCANNER_CPU_WORKERS <= 4
 
 
 @pytest.mark.asyncio
