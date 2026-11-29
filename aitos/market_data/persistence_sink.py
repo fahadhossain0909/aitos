@@ -37,11 +37,12 @@ class CanonicalMarketDataPersistenceSink:
         book_interval_seconds: float = 1.0,
         historical_orderbook_levels: int = 100,
         queue_capacity: int = 10_000,
-        workers: int = 4,
+        workers: int = 1,
         batch_size: int = 100,
         batch_wait_seconds: float = 0.05,
         book_batch_wait_seconds: float = 2.0,
         book_queue_capacity: int | None = None,
+        consumer_max_in_flight: int = 8,
         persist_event_types: tuple[MarketEventType, ...] = (
             MarketEventType.TRADE,
             MarketEventType.BOOK_DELTA,
@@ -83,6 +84,7 @@ class CanonicalMarketDataPersistenceSink:
             lambda: deque(maxlen=2048)
         )
         self._workers_count = max(1, workers)
+        self._consumer_max_in_flight = max(1, consumer_max_in_flight)
         self._batch_size = max(1, batch_size)
         self._batch_wait = max(0.0, batch_wait_seconds)
         self._book_batch_wait = max(0.0, book_batch_wait_seconds)
@@ -124,6 +126,7 @@ class CanonicalMarketDataPersistenceSink:
                         group=GROUP_PERSISTENCE,
                         live_only=False,
                         market_type=market_type,
+                        max_in_flight=self._consumer_max_in_flight,
                     )
                 )
         self._workers = [
@@ -540,6 +543,7 @@ class CanonicalMarketDataPersistenceSink:
             "batch_size": self._batch_size,
             "batch_wait_seconds": self._batch_wait,
             "book_batch_wait_seconds": self._book_batch_wait,
+            "consumer_max_in_flight": self._consumer_max_in_flight,
             "batches": self._batches,
             "versioned_events": self._versioned_events,
             "persist_event_types": sorted(
