@@ -131,6 +131,7 @@ def evaluate(
     )
     min_depth_pct = float(os.getenv("AITOS_ACCEPTANCE_MIN_DEPTH_AVAILABLE_PCT", "50"))
     max_stale_ratio = float(os.getenv("AITOS_ACCEPTANCE_MAX_STALE_RATIO_60S", "10"))
+    min_stale_samples = int(os.getenv("AITOS_ACCEPTANCE_MIN_STALE_SAMPLES", "100"))
     max_ws_errors = int(os.getenv("AITOS_ACCEPTANCE_MAX_WS_ERRORS_30M", "3"))
     max_sequence_gaps = int(os.getenv("AITOS_ACCEPTANCE_MAX_SEQUENCE_GAPS_30M", "3"))
     max_event_loop_lag = float(
@@ -188,6 +189,12 @@ def evaluate(
     if not isinstance(gateway_health, dict):
         blockers.append("missing canonical gateway health counters")
         gateway_health = {}
+    stale_samples = gateway_health.get("stale_window_samples")
+    if not isinstance(stale_samples, (int, float)) or stale_samples < min_stale_samples:
+        blockers.append(
+            f"insufficient rolling stale-event evidence: {stale_samples!r} samples "
+            f"(minimum {min_stale_samples})"
+        )
     stale_ratio = gateway_health.get("stale_event_ratio_60s")
     if not isinstance(stale_ratio, (int, float)):
         blockers.append("missing rolling 60-second stale-event ratio telemetry")
