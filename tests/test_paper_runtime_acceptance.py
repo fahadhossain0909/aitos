@@ -16,7 +16,10 @@ def _healthy_payload():
                 "module_id": "data-ingestion-service",
                 "details": {
                     "canonical_market_data": {
-                        "health": {"stale_event_ratio_60s": 0.01},
+                        "health": {
+                            "stale_event_ratio_60s": 0.01,
+                            "stale_window_samples": 500,
+                        },
                         "transport": {
                             "state": "connected",
                             "abnormal_close_count": 1,
