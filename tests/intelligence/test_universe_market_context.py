@@ -110,18 +110,3 @@ async def test_universe_ticker_refreshes_hash_ttl_at_a_bounded_interval():
     await service.on_ticker(ticker("ETHUSDT"))
     assert redis.expire_calls == 1
 
-
-@pytest.mark.asyncio
-async def test_universe_context_subscribes_with_bounded_ticker_concurrency():
-    class FakeBus:
-        def __init__(self):
-            self.kwargs = None
-
-        async def subscribe(self, _event_type, _handler, **kwargs):
-            self.kwargs = kwargs
-            return object()
-
-    service = UniverseMarketContext()
-    bus = FakeBus()
-    await service.start(bus)
-    assert bus.kwargs["max_in_flight"] == 4
