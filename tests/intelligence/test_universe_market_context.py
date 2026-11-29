@@ -77,7 +77,6 @@ def test_universe_score_is_bounded_and_finite():
     assert math.isfinite(score)
 
 
-
 @pytest.mark.asyncio
 async def test_universe_ticker_refreshes_hash_ttl_at_a_bounded_interval(monkeypatch):
     redis = FakeRedis()
@@ -97,7 +96,14 @@ async def test_universe_ticker_refreshes_hash_ttl_at_a_bounded_interval(monkeypa
             instrument_id=symbol,
             event_time=now,
             source=MarketSource.WEBSOCKET,
-            payload={"c": "100", "P": "1", "q": "1000", "n": "10", "h": "101", "l": "99"},
+            payload={
+                "c": "100",
+                "P": "1",
+                "q": "1000",
+                "n": "10",
+                "h": "101",
+                "l": "99",
+            },
         )
 
     await service.on_ticker(ticker("BTCUSDT"))
