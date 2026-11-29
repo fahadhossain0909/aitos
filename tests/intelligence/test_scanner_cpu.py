@@ -10,10 +10,11 @@ from aitos.intelligence.footprint_signals import FootprintSignalEngine
 from aitos.intelligence.scanner import _measure_event_loop_lag
 from aitos.intelligence.scanner_cpu import (
     compute_amt_footprint_features,
+    compute_scanner_market_features,
     get_scanner_cpu_executor,
     run_scanner_cpu,
 )
-from aitos.models.market import TradeSide, TradeTick
+from aitos.models.market import Kline, TradeSide, TradeTick
 
 
 def _trades() -> list[TradeTick]:
@@ -30,6 +31,58 @@ def _trades() -> list[TradeTick]:
         )
         for index in range(30)
     ]
+
+
+def _klines() -> list[Kline]:
+    start = datetime.now(timezone.utc) - timedelta(minutes=40)
+    result = []
+    for index in range(40):
+        close = 100.0 + index * 0.15 + (index % 4) * 0.03
+        result.append(
+            Kline(
+                symbol="BTCUSDT",
+                timeframe="1m",
+                open_time=start + timedelta(minutes=index),
+                close_time=start + timedelta(minutes=index + 1),
+                open=close - 0.05,
+                high=close + 0.2,
+                low=close - 0.2,
+                close=close,
+                volume=10.0 + index,
+                quote_volume=(10.0 + index) * close,
+                trades_count=20 + index,
+                taker_buy_volume=5.0 + index * 0.2,
+                taker_buy_quote_volume=(5.0 + index * 0.2) * close,
+            )
+        )
+    return result
+
+
+def test_scanner_market_feature_bundle_matches_inline_calculation():
+    from aitos.intelligence import indicators
+    from aitos.intelligence.order_flow_engine import OrderFlowEngine
+
+    klines, trades = _klines(), _trades()
+    expected = (
+        indicators.average_true_range(klines),
+        indicators.atr_percentile(klines),
+        indicators.classify_regime(klines),
+        indicators.analyze_market_structure(klines),
+        OrderFlowEngine(max_trades=500).ingest_many(trades),
+        indicators.cvd_trend_score(klines),
+    )
+
+    assert compute_scanner_market_features(klines, trades, 500) == expected
+
+
+@pytest.mark.asyncio
+async def test_spawned_worker_matches_inline_scanner_market_features():
+    args = (_klines(), _trades(), 500)
+    expected = compute_scanner_market_features(*args)
+
+    actual = await run_scanner_cpu(compute_scanner_market_features, *args)
+
+    assert actual == expected
 
 
 def test_isolated_feature_function_preserves_amt_and_footprint_outputs():
