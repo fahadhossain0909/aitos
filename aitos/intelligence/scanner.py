@@ -1014,7 +1014,7 @@ class OpportunityScanner(AITOSModule):
             trades,
             max(100, self._trade_lookback),
         )
-        logger.info(
+        logger.debug(
             "scanner core market features computed in isolated worker",
             extra={
                 "aitos_extra": {
