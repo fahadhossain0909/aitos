@@ -239,31 +239,30 @@ def evaluate(
 
     if redis_groups is None:
         blockers.append("missing Redis consumer-group pending/lag evidence")
+    elif not redis_groups or not all(
+        isinstance(group.get("pending"), (int, float))
+        and isinstance(group.get("lag"), (int, float))
+        for group in redis_groups
+    ):
+        blockers.append("incomplete Redis consumer-group pending/lag evidence")
     else:
-        pending_values = [int(group.get("pending", 0) or 0) for group in redis_groups]
-        lag_values = [
-            int(group["lag"])
-            for group in redis_groups
-            if isinstance(group.get("lag"), (int, float))
-        ]
-        if not pending_values or not lag_values:
-            blockers.append("incomplete Redis consumer-group pending/lag evidence")
-        else:
-            max_pending = max(pending_values)
-            max_lag = max(lag_values)
-            notes.append(
-                f"redis_groups={len(redis_groups)} max_pending={max_pending} "
-                f"max_lag={max_lag}"
+        pending_values = [int(group["pending"]) for group in redis_groups]
+        lag_values = [int(group["lag"]) for group in redis_groups]
+        max_pending = max(pending_values)
+        max_lag = max(lag_values)
+        notes.append(
+            f"redis_groups={len(redis_groups)} max_pending={max_pending} "
+            f"max_lag={max_lag}"
+        )
+        if max_pending > max_redis_pending:
+            blockers.append(
+                f"Redis consumer-group pending {max_pending} exceeds "
+                f"{max_redis_pending}"
             )
-            if max_pending > max_redis_pending:
-                blockers.append(
-                    f"Redis consumer-group pending {max_pending} exceeds "
-                    f"{max_redis_pending}"
-                )
-            if max_lag > max_redis_lag:
-                blockers.append(
-                    f"Redis consumer-group lag {max_lag} exceeds {max_redis_lag}"
-                )
+        if max_lag > max_redis_lag:
+            blockers.append(
+                f"Redis consumer-group lag {max_lag} exceeds {max_redis_lag}"
+            )
 
     event_bus = _module(health, "event-bus")
     e2e = event_bus.get("market_data_e2e", {})
