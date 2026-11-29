@@ -41,6 +41,17 @@ def _healthy_payload():
     }
 
 
+def _redis_groups():
+    return [
+        {
+            "stream": "stream:market.trade",
+            "name": "scanner",
+            "pending": 0,
+            "lag": 0,
+        }
+    ]
+
+
 def _diagnostics():
     return [
         {
@@ -55,7 +66,7 @@ def _diagnostics():
 
 def test_acceptance_gate_passes_with_fresh_stable_market_data(monkeypatch):
     monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
-    blockers, _ = evaluate(_healthy_payload(), _diagnostics(), [])
+    blockers, _ = evaluate(_healthy_payload(), _diagnostics(), [], _redis_groups())
     assert blockers == []
 
 
@@ -66,7 +77,7 @@ def test_acceptance_gate_fails_when_scanner_uses_rest_and_is_stale(monkeypatch):
         row["live_fresh"] = False
         row["market_source"] = "rest_fallback"
         row["depth_ofi_available"] = False
-    blockers, _ = evaluate(_healthy_payload(), diagnostics, [])
+    blockers, _ = evaluate(_healthy_payload(), diagnostics, [], _redis_groups())
     assert any("live freshness" in item for item in blockers)
     assert any("REST fallback" in item for item in blockers)
     assert any("depth/OFI" in item for item in blockers)
@@ -93,9 +104,20 @@ def test_acceptance_gate_rejects_transport_churn_and_latency(monkeypatch):
     runtime = [{"message": "Binance managed websocket error"} for _ in range(5)] + [
         {"stage": "orderbook_sequence_rebootstrap"} for _ in range(5)
     ]
-    blockers, _ = evaluate(health, _diagnostics(), runtime)
+    blockers, _ = evaluate(health, _diagnostics(), runtime, _redis_groups())
     assert any("transport state is error" in item for item in blockers)
     assert any("abnormal WebSocket close ratio" in item for item in blockers)
     assert any("WebSocket errors" in item for item in blockers)
     assert any("sequence reboots" in item for item in blockers)
     assert any("event-loop max lag" in item for item in blockers)
+
+
+
+def test_acceptance_gate_rejects_redis_pending_and_lag(monkeypatch):
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
+    groups = _redis_groups()
+    groups[0]["pending"] = 900
+    groups[0]["lag"] = 5000
+    blockers, _ = evaluate(_healthy_payload(), _diagnostics(), [], groups)
+    assert any("Redis consumer-group pending" in item for item in blockers)
+    assert any("Redis consumer-group lag" in item for item in blockers)
