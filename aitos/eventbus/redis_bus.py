@@ -782,7 +782,7 @@ class EventBus(AITOSModule):
                     ]
 
                 async def deliver(entry):
-                    stream_key, entry_id, fields = entry
+                    _, _, fields = entry
                     self._consumed_events += 1
                     self._last_consumed_at = datetime.now(timezone.utc).isoformat()
                     try:
