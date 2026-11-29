@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -49,10 +51,76 @@ def _percentile(values: list[float], percentile: float) -> float | None:
     return ordered[index]
 
 
+def _redis_group_metrics() -> tuple[list[dict[str, Any]] | None, str | None]:
+    """Read Redis stream consumer-group pending and lag without mutating Redis."""
+    if not shutil.which("docker"):
+        return None, "Docker CLI is unavailable"
+    if not os.getenv("REDISCLI_AUTH"):
+        return None, "REDISCLI_AUTH is missing"
+    keys_result = subprocess.run(
+        [
+            "docker",
+            "exec",
+            "-e",
+            f"REDISCLI_AUTH={os.environ['REDISCLI_AUTH']}",
+            "aitos-redis",
+            "redis-cli",
+            "--raw",
+            "--scan",
+            "--pattern",
+            "stream:market.*",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if keys_result.returncode:
+        return None, "could not list Redis market streams"
+    keys = [key.strip() for key in keys_result.stdout.splitlines() if key.strip()]
+    if not keys:
+        return None, "no Redis market streams were found"
+    groups: list[dict[str, Any]] = []
+    for key in keys:
+        result = subprocess.run(
+            [
+                "docker",
+                "exec",
+                "-e",
+                f"REDISCLI_AUTH={os.environ['REDISCLI_AUTH']}",
+                "aitos-redis",
+                "redis-cli",
+                "--json",
+                "XINFO",
+                "GROUPS",
+                key,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if result.returncode:
+            return None, f"XINFO GROUPS failed for {key}"
+        try:
+            stream_groups = json.loads(result.stdout or "[]")
+        except json.JSONDecodeError:
+            return None, f"XINFO GROUPS returned invalid JSON for {key}"
+        if not isinstance(stream_groups, list):
+            return None, f"XINFO GROUPS returned an invalid shape for {key}"
+        for group in stream_groups:
+            if isinstance(group, dict):
+                groups.append({"stream": key, **group})
+    if not groups:
+        return None, "no Redis market-stream consumer groups were found"
+    return groups, None
+
+
 def evaluate(
     health: dict[str, Any],
     diagnostics: list[dict[str, Any]],
     runtime_events: list[dict[str, Any]],
+    redis_groups: list[dict[str, Any]] | None = None,
 ) -> tuple[list[str], list[str]]:
     blockers: list[str] = []
     notes: list[str] = []
@@ -74,6 +142,8 @@ def evaluate(
     max_trade_handler_p95 = float(
         os.getenv("AITOS_ACCEPTANCE_MAX_TRADE_HANDLER_P95_MS", "100")
     )
+    max_redis_pending = int(os.getenv("AITOS_ACCEPTANCE_MAX_REDIS_PENDING", "500"))
+    max_redis_lag = int(os.getenv("AITOS_ACCEPTANCE_MAX_REDIS_LAG", "1000"))
 
     if len(diagnostics) < minimum_samples:
         blockers.append(
@@ -167,6 +237,36 @@ def evaluate(
             f"(maximum {max_sequence_gaps})"
         )
 
+    if redis_groups is None:
+        blockers.append("missing Redis consumer-group pending/lag evidence")
+    else:
+        pending_values = [
+            int(group.get("pending", 0) or 0) for group in redis_groups
+        ]
+        lag_values = [
+            int(group["lag"])
+            for group in redis_groups
+            if isinstance(group.get("lag"), (int, float))
+        ]
+        if not pending_values or not lag_values:
+            blockers.append("incomplete Redis consumer-group pending/lag evidence")
+        else:
+            max_pending = max(pending_values)
+            max_lag = max(lag_values)
+            notes.append(
+                f"redis_groups={len(redis_groups)} max_pending={max_pending} "
+                f"max_lag={max_lag}"
+            )
+            if max_pending > max_redis_pending:
+                blockers.append(
+                    f"Redis consumer-group pending {max_pending} exceeds "
+                    f"{max_redis_pending}"
+                )
+            if max_lag > max_redis_lag:
+                blockers.append(
+                    f"Redis consumer-group lag {max_lag} exceeds {max_redis_lag}"
+                )
+
     event_bus = _module(health, "event-bus")
     e2e = event_bus.get("market_data_e2e", {})
     if not isinstance(e2e, dict):
@@ -226,7 +326,10 @@ def main() -> int:
         return 2
     diagnostics = _records(args.diagnostics, "paper signal diagnostics")
     runtime_events = _records(args.runtime_log)
-    blockers, notes = evaluate(health, diagnostics, runtime_events)
+    redis_groups, redis_error = _redis_group_metrics()
+    blockers, notes = evaluate(health, diagnostics, runtime_events, redis_groups)
+    if redis_error:
+        blockers.append(f"Redis consumer-group telemetry unavailable: {redis_error}")
     print("=== Market-data runtime acceptance gate ===")
     for note in notes:
         print(f"OBSERVATION: {note}")
