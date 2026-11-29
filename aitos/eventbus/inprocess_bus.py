@@ -182,8 +182,9 @@ class InProcessBus(AITOSModule):
             isinstance(max_in_flight, bool)
             or not isinstance(max_in_flight, int)
             or max_in_flight < 1
+            or max_in_flight > 32
         ):
-            raise ValueError("max_in_flight must be a positive integer")
+            raise ValueError("max_in_flight must be between 1 and 32")
         if start_id not in {"0", "$"}:
             raise ValueError("InProcessBus supports start_id='0' or '$' only")
         queue: asyncio.Queue[Event] = asyncio.Queue(maxsize=self._queue_limit)
