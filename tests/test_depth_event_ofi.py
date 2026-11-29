@@ -1,4 +1,5 @@
 from dataclasses import replace
+from types import MappingProxyType
 from datetime import datetime, timezone
 
 from aitos.exchange.orderbook import DepthUpdate, LocalOrderBook
@@ -221,3 +222,29 @@ def test_legacy_depth_events_keep_diagnostic_score_but_are_not_live_available():
     assert result["ofi_available"] is False
     assert result["ofi_confidence"] == 0.0
     assert result["freshness_ms"] == -1.0
+
+
+
+def test_order_book_from_dict_preserves_recursively_immutable_depth_event():
+    book = _seed_book()
+    depth_event = MappingProxyType(
+        {
+            "event_time_ms": 2_000_000,
+            "ofi_raw": 1.25,
+            "ofi_scale": 50.0,
+            "reductions": (
+                MappingProxyType(
+                    {"side": "bid", "price": 100.0, "quantity": 2.0}
+                ),
+            ),
+        }
+    )
+    payload = MappingProxyType({**book.to_dict(), "depth_event": depth_event})
+
+    restored = OrderBookSnapshot.from_dict(payload)
+
+    assert restored.depth_event is not None
+    assert restored.depth_event["event_time_ms"] == 2_000_000
+    assert restored.depth_event["reductions"] == [
+        {"side": "bid", "price": 100.0, "quantity": 2.0}
+    ]
