@@ -21,10 +21,16 @@ BINANCE_USDM_WS_COMBINED = os.getenv(
 BINANCE_USDM_WS_RAW = os.getenv(
     "AITOS_BINANCE_FUTURES_WS_RAW_URL", f"{BINANCE_USDM_WS_BASE}/market/ws"
 ).rstrip("/")
-# Legacy public-route names are retained as aliases. All USDⓈ-M public market
-# streams are intentionally routed through the validated market path.
-BINANCE_USDM_WS_PUBLIC_COMBINED = BINANCE_USDM_WS_COMBINED
-BINANCE_USDM_WS_PUBLIC_RAW = BINANCE_USDM_WS_RAW
+# Binance split high-frequency public streams (depth/bookTicker) from regular
+# market streams (aggTrade, kline, markPrice, ticker) in the 2026 routing change.
+BINANCE_USDM_WS_PUBLIC_COMBINED = os.getenv(
+    "AITOS_BINANCE_FUTURES_WS_PUBLIC_COMBINED_URL",
+    f"{BINANCE_USDM_WS_BASE}/public/stream",
+).rstrip("/")
+BINANCE_USDM_WS_PUBLIC_RAW = os.getenv(
+    "AITOS_BINANCE_FUTURES_WS_PUBLIC_RAW_URL",
+    f"{BINANCE_USDM_WS_BASE}/public/ws",
+).rstrip("/")
 
 BYBIT_LINEAR_WS = os.getenv(
     "BYBIT_LINEAR_WS_URL", "wss://stream.bybit.com/v5/public/linear"
