@@ -69,9 +69,13 @@ class MarketDataGateway:
 
     def mark_connected(self) -> None:
         self.health.connected = True
-        # A successful frame must not mask a persistently stale feed. The
-        # rolling ratio naturally recovers as stale observations age out.
-        self.health.degraded = self.health.stale_event_ratio_60s >= 0.10
+        # Clear only stale-feed degradation after the rolling window recovers.
+        # Other transport/sequence errors must remain visible.
+        stale_ratio = self.health.stale_event_ratio_60s
+        if stale_ratio >= 0.10:
+            self.health.degraded = True
+        elif self.health.last_error_stage == "stale_websocket":
+            self.health.degraded = False
         self.state = (
             GatewayState.DEGRADED if self.health.degraded else GatewayState.CONNECTED
         )
@@ -93,8 +97,12 @@ class MarketDataGateway:
         return str(getattr(event, "symbol", "") or "")
 
     def _validate_event(self, event: MarketEvent) -> bool:
-        self.health.record_event()
         age = self._source_freshness_age_seconds(event)
+        stale_websocket = (
+            event.source == MarketSource.WEBSOCKET
+            and age > self.config.max_source_age_seconds
+        )
+        self.health.record_event(event.event_time, stale=stale_websocket)
         symbol = self._data_flow_symbol(event)
         ingest_delay_ms = max(
             0.0, (event.ingest_time - event.event_time).total_seconds() * 1000.0
@@ -201,7 +209,9 @@ class MarketDataGateway:
                 pass
             return False
         if event.source == MarketSource.REST:
-            self.health.degraded = True
+            self.health.record_error(
+                "rest_fallback", "REST fallback source is active"
+            )
             if self.state == GatewayState.CONNECTED:
                 self.state = GatewayState.DEGRADED
         return True
