@@ -396,6 +396,7 @@ class MarketDataBus:
         group: str,
         live_only: bool = True,
         market_type: str | None = None,
+        max_in_flight: int = 1,
     ) -> SubscriptionProtocol:
         channel = channel_for(event_type, market_type)
 
@@ -456,9 +457,10 @@ class MarketDataBus:
                 pass
             return result
 
-        return await self._event_bus.subscribe(
-            channel,
-            _handle,
-            group=group,
-            start_id="$" if live_only else "0",
-        )
+        subscribe_kwargs = {
+            "group": group,
+            "start_id": "$" if live_only else "0",
+        }
+        if max_in_flight > 1:
+            subscribe_kwargs["max_in_flight"] = max_in_flight
+        return await self._event_bus.subscribe(channel, _handle, **subscribe_kwargs)
