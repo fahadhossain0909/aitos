@@ -47,7 +47,11 @@ def test_binance_routes_market_and_high_frequency_public_streams_separately():
     ):
         assert BinanceFuturesAdapter._ws_base_url([stream]) == WS_MARKET_BASE_URL
 
-    for stream in ("btcusdt@depth@100ms", "btcusdt@bookTicker"):
+    for stream in (
+        "btcusdt@depth@100ms",
+        "btcusdt@bookTicker",
+        "!bookTicker",
+    ):
         assert BinanceFuturesAdapter._ws_base_url([stream]) == WS_PUBLIC_BASE_URL
 
     with pytest.raises(ValueError, match="separate WebSocket connection"):
