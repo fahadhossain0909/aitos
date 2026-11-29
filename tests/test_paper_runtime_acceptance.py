@@ -90,9 +90,9 @@ def test_acceptance_gate_rejects_transport_churn_and_latency(monkeypatch):
     health["modules"][1]["details"]["market_data_e2e"]["event_loop"][
         "max_lag_ms"
     ] = 3000
-    runtime = [
-        {"message": "Binance managed websocket error"} for _ in range(5)
-    ] + [{"stage": "orderbook_sequence_rebootstrap"} for _ in range(5)]
+    runtime = [{"message": "Binance managed websocket error"} for _ in range(5)] + [
+        {"stage": "orderbook_sequence_rebootstrap"} for _ in range(5)
+    ]
     blockers, _ = evaluate(health, _diagnostics(), runtime)
     assert any("transport state is error" in item for item in blockers)
     assert any("abnormal WebSocket close ratio" in item for item in blockers)
