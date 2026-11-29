@@ -69,10 +69,7 @@ WS_PING_TIMEOUT_SECONDS = float(
 WS_OPEN_TIMEOUT_SECONDS = float(
     os.getenv("AITOS_BINANCE_WS_OPEN_TIMEOUT_SECONDS", "10")
 )
-if (
-    WS_PING_INTERVAL_SECONDS <= 0
-    or WS_PING_TIMEOUT_SECONDS <= WS_PING_INTERVAL_SECONDS
-):
+if WS_PING_INTERVAL_SECONDS <= 0 or WS_PING_TIMEOUT_SECONDS <= WS_PING_INTERVAL_SECONDS:
     raise ValueError(
         "Binance websocket ping timeout must be greater than a positive ping interval"
     )
