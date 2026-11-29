@@ -57,9 +57,7 @@ def evaluate(
     blockers: list[str] = []
     notes: list[str] = []
     minimum_samples = int(os.getenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10"))
-    min_live_fresh_pct = float(
-        os.getenv("AITOS_ACCEPTANCE_MIN_LIVE_FRESH_PCT", "80")
-    )
+    min_live_fresh_pct = float(os.getenv("AITOS_ACCEPTANCE_MIN_LIVE_FRESH_PCT", "80"))
     max_rest_fallback_pct = float(
         os.getenv("AITOS_ACCEPTANCE_MAX_REST_FALLBACK_PCT", "20")
     )
@@ -147,16 +145,17 @@ def evaluate(
         )
 
     ws_errors = sum(
-        1 for row in runtime_events
+        1
+        for row in runtime_events
         if row.get("message") == "Binance managed websocket error"
     )
     sequence_gaps = sum(
-        1 for row in runtime_events
+        1
+        for row in runtime_events
         if row.get("stage") == "orderbook_sequence_rebootstrap"
     )
     notes.append(
-        f"last-window websocket_errors={ws_errors} "
-        f"sequence_reboots={sequence_gaps}"
+        f"last-window websocket_errors={ws_errors} " f"sequence_reboots={sequence_gaps}"
     )
     if ws_errors > max_ws_errors:
         blockers.append(
@@ -204,13 +203,10 @@ def evaluate(
             blockers.append(f"missing recent {label} latency samples")
         else:
             notes.append(
-                f"{label}_recent_p95_ms={p95:.1f} "
-                f"samples={len(by_topic[topic])}"
+                f"{label}_recent_p95_ms={p95:.1f} " f"samples={len(by_topic[topic])}"
             )
             if p95 > threshold:
-                blockers.append(
-                    f"{label} p95 {p95:.1f}ms exceeds {threshold:.1f}ms"
-                )
+                blockers.append(f"{label} p95 {p95:.1f}ms exceeds {threshold:.1f}ms")
 
     return blockers, notes
 
