@@ -393,3 +393,53 @@ async def test_concurrent_drain_workers_preserve_fifo_across_publish_batches():
     await asyncio.gather(*(gateway.drain_once() for _ in range(3)))
 
     assert publisher.batches == [[0, 1, 2], [3, 4, 5], [6, 7]]
+
+
+@pytest.mark.asyncio
+async def test_gateway_microbatches_events_with_a_bounded_collection_window():
+    class BatchPublisher:
+        def __init__(self):
+            self.single = []
+            self.batches = []
+
+        async def __call__(self, event):
+            self.single.append(event.sequence)
+
+        async def publish_many(self, events):
+            self.batches.append([event.sequence for event in events])
+
+    publisher = BatchPublisher()
+    gateway = MarketDataGateway(
+        "binance",
+        "usd_m_futures",
+        publisher,
+        GatewayConfig(
+            queue_capacity=8,
+            publish_batch_size=8,
+            publish_batch_window_seconds=0.01,
+        ),
+    )
+    gateway.begin_connect()
+    gateway.mark_connected()
+    assert gateway.accept(_event(MarketSource.WEBSOCKET, sequence=1))
+    assert gateway.accept(_event(MarketSource.WEBSOCKET, sequence=2))
+
+    await gateway.drain_once()
+
+    assert publisher.batches == [[1, 2]]
+    assert publisher.single == []
+
+
+def test_mark_connected_preserves_degraded_state_until_stale_ratio_recovers():
+    gateway = MarketDataGateway("binance", "usd_m_futures", lambda _: None)
+    gateway.health.record_event()
+    gateway.health.record_reject("stale_websocket", "stale")
+    gateway.mark_connected()
+    assert gateway.state is GatewayState.DEGRADED
+
+    for _ in range(20):
+        gateway.health.record_event()
+        gateway.health.record_accept()
+    gateway.mark_connected()
+
+    assert gateway.state is GatewayState.CONNECTED
