@@ -341,7 +341,7 @@ class MarketDataRepository(AITOSModule):
             ]
             for event in events
         ]
-        await self._client.insert(
+        await self._insert_rows(
             "market_event_versions",
             rows,
             column_names=[
