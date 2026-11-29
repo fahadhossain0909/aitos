@@ -21,6 +21,7 @@ def _healthy_payload():
                             "state": "connected",
                             "abnormal_close_count": 1,
                             "successful_handshakes": 100,
+                            "max_ping_rtt_ms": 100,
                         },
                     }
                 },
@@ -66,7 +67,12 @@ def _diagnostics():
 
 def test_acceptance_gate_passes_with_fresh_stable_market_data(monkeypatch):
     monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
-    blockers, _ = evaluate(_healthy_payload(), _diagnostics(), [], _redis_groups())
+    blockers, _ = evaluate(
+        _healthy_payload(),
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+    )
     assert blockers == []
 
 
@@ -89,6 +95,7 @@ def test_acceptance_gate_fails_closed_when_telemetry_is_missing(monkeypatch):
     assert any("insufficient scanner freshness evidence" in item for item in blockers)
     assert any("rolling 60-second stale-event ratio" in item for item in blockers)
     assert any("event-loop lag telemetry" in item for item in blockers)
+    assert any("missing structured runtime log evidence" in item for item in blockers)
 
 
 def test_acceptance_gate_rejects_transport_churn_and_latency(monkeypatch):
