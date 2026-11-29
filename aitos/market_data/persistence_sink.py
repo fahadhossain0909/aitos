@@ -40,8 +40,6 @@ class CanonicalMarketDataPersistenceSink:
         workers: int = 1,
         batch_size: int = 100,
         batch_wait_seconds: float = 0.05,
-        book_batch_wait_seconds: float = 2.0,
-        book_queue_capacity: int | None = None,
         consumer_max_in_flight: int = 8,
         persist_event_types: tuple[MarketEventType, ...] = (
             MarketEventType.TRADE,
@@ -65,18 +63,6 @@ class CanonicalMarketDataPersistenceSink:
         self._queue: asyncio.Queue[tuple[MarketEvent, asyncio.Future[None]]] = (
             asyncio.Queue(maxsize=queue_capacity)
         )
-        self._book_queue: asyncio.Queue[tuple[MarketEvent, asyncio.Future[None]]] = (
-            asyncio.Queue(
-                maxsize=max(
-                    1,
-                    (
-                        book_queue_capacity
-                        if book_queue_capacity is not None
-                        else max(1, queue_capacity // 10)
-                    ),
-                )
-            )
-        )
         self._queue_enqueued_at: dict[int, float] = {}
         self._queue_wait_samples_ms: deque[float] = deque(maxlen=2048)
         self._batch_write_samples_ms: deque[float] = deque(maxlen=2048)
@@ -87,7 +73,6 @@ class CanonicalMarketDataPersistenceSink:
         self._consumer_max_in_flight = max(1, consumer_max_in_flight)
         self._batch_size = max(1, batch_size)
         self._batch_wait = max(0.0, batch_wait_seconds)
-        self._book_batch_wait = max(0.0, book_batch_wait_seconds)
         self._persist_event_types = set(persist_event_types)
         self._market_types = (
             tuple(item.lower() for item in market_types)
@@ -99,7 +84,6 @@ class CanonicalMarketDataPersistenceSink:
         self._shutdown_dropped = 0
         self._subscriptions: list[Subscription] = []
         self._workers: list[asyncio.Task] = []
-        self._book_worker_task: asyncio.Task | None = None
         self._last_book_persist: dict[str, datetime] = {}
         self._processed = 0
         self._errors = 0
@@ -133,18 +117,6 @@ class CanonicalMarketDataPersistenceSink:
             asyncio.create_task(self._worker(i), name=f"market-data-persistence-{i}")
             for i in range(self._workers_count)
         ]
-        if (
-            MarketEventType.BOOK_SNAPSHOT in self._persist_event_types
-            and self._historical_books
-        ):
-            self._book_worker_task = asyncio.create_task(
-                self._worker(
-                    "book-snapshot",
-                    queue=self._book_queue,
-                    batch_wait_seconds=self._book_batch_wait,
-                ),
-                name="market-data-persistence-book-snapshots",
-            )
         self._initialized = True
 
     async def shutdown(self) -> None:
@@ -155,38 +127,32 @@ class CanonicalMarketDataPersistenceSink:
                 *(self._wait(s) for s in self._subscriptions), return_exceptions=True
             )
         self._subscriptions.clear()
-        if self._workers or self._book_worker_task is not None:
+        if self._workers:
             try:
                 await asyncio.wait_for(
-                    asyncio.gather(self._queue.join(), self._book_queue.join()),
-                    timeout=self._shutdown_flush_seconds,
+                    self._queue.join(), timeout=self._shutdown_flush_seconds
                 )
             except asyncio.TimeoutError:
                 # A bounded shutdown is more important than hanging service teardown.
                 pass
-        worker_tasks = list(self._workers)
-        if self._book_worker_task is not None:
-            worker_tasks.append(self._book_worker_task)
-        for worker in worker_tasks:
+        for worker in self._workers:
             worker.cancel()
-        if worker_tasks:
-            await asyncio.gather(*worker_tasks, return_exceptions=True)
+        if self._workers:
+            await asyncio.gather(*self._workers, return_exceptions=True)
         self._workers.clear()
-        self._book_worker_task = None
-        for queue in (self._queue, self._book_queue):
-            while True:
-                try:
-                    item = queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    break
-                else:
-                    if isinstance(item, tuple) and len(item) == 2:
-                        _, completion = item
-                        self._queue_enqueued_at.pop(id(completion), None)
-                        if not completion.done():
-                            completion.cancel()
-                    self._shutdown_dropped += 1
-                    queue.task_done()
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            else:
+                if isinstance(item, tuple) and len(item) == 2:
+                    _, completion = item
+                    self._queue_enqueued_at.pop(id(completion), None)
+                    if not completion.done():
+                        completion.cancel()
+                self._shutdown_dropped += 1
+                self._queue.task_done()
         self._initialized = False
 
     async def _wait(self, subscription: Subscription) -> None:
@@ -237,13 +203,8 @@ class CanonicalMarketDataPersistenceSink:
             self._filtered += 1
             return
         completion: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        target_queue = (
-            self._book_queue
-            if event.event_type is MarketEventType.BOOK_SNAPSHOT
-            else self._queue
-        )
         try:
-            target_queue.put_nowait((event, completion))
+            self._queue.put_nowait((event, completion))
             self._queue_enqueued_at[id(completion)] = asyncio.get_running_loop().time()
         except asyncio.QueueFull:
             # Fail the Redis handler so the source entry is retried/DLQ'd, never ACKed.
@@ -294,34 +255,22 @@ class CanonicalMarketDataPersistenceSink:
         return completion
 
     def _pending_queue_depth(self) -> int:
-        return self._queue.qsize() + self._book_queue.qsize()
+        return self._queue.qsize()
 
-    async def _worker(
-        self,
-        worker_id: int | str,
-        *,
-        queue: asyncio.Queue[tuple[MarketEvent, asyncio.Future[None]]] | None = None,
-        batch_wait_seconds: float | None = None,
-    ) -> None:
-        worker_queue = queue or self._queue
-        batch_wait = (
-            self._batch_wait
-            if batch_wait_seconds is None
-            else max(0.0, batch_wait_seconds)
-        )
+    async def _worker(self, worker_id: int) -> None:
         while True:
-            event, completion = await worker_queue.get()
+            event, completion = await self._queue.get()
             batch = [event]
             completions = [completion]
             try:
-                deadline = asyncio.get_running_loop().time() + batch_wait
+                deadline = asyncio.get_running_loop().time() + self._batch_wait
                 while len(batch) < self._batch_size:
                     timeout = max(0.0, deadline - asyncio.get_running_loop().time())
                     if timeout == 0:
                         break
                     try:
                         next_event, next_completion = await asyncio.wait_for(
-                            worker_queue.get(), timeout
+                            self._queue.get(), timeout
                         )
                         batch.append(next_event)
                         completions.append(next_completion)
@@ -369,7 +318,7 @@ class CanonicalMarketDataPersistenceSink:
                             future.set_result(None)
             finally:
                 for _ in batch:
-                    worker_queue.task_done()
+                    self._queue.task_done()
 
     async def _record_table_write(self, table: str, writer, payload) -> None:
         started = time.perf_counter()
@@ -523,9 +472,7 @@ class CanonicalMarketDataPersistenceSink:
             "initialized": self._initialized,
             "queue_depth": self._pending_queue_depth(),
             "queue_capacity": self._queue.maxsize,
-            "book_queue_depth": self._book_queue.qsize(),
-            "book_queue_capacity": self._book_queue.maxsize,
-            "total_queue_capacity": self._queue.maxsize + self._book_queue.maxsize,
+            "total_queue_capacity": self._queue.maxsize,
             "queue_wait": self._latency_summary(self._queue_wait_samples_ms),
             "batch_write": self._latency_summary(self._batch_write_samples_ms),
             "table_write_latency": {
@@ -536,13 +483,9 @@ class CanonicalMarketDataPersistenceSink:
             "errors": self._errors,
             "rejected": self._rejected,
             "filtered": self._filtered,
-            "workers": len(self._workers)
-            + int(
-                self._book_worker_task is not None and not self._book_worker_task.done()
-            ),
+            "workers": len(self._workers),
             "batch_size": self._batch_size,
             "batch_wait_seconds": self._batch_wait,
-            "book_batch_wait_seconds": self._book_batch_wait,
             "consumer_max_in_flight": self._consumer_max_in_flight,
             "batches": self._batches,
             "versioned_events": self._versioned_events,
@@ -556,5 +499,5 @@ class CanonicalMarketDataPersistenceSink:
             "historical_book_symbols": sorted(self._historical_books),
             "historical_orderbook_levels": self._historical_orderbook_levels,
             "historical_trade_symbols": sorted(self._historical_trades),
-            "backpressure_policy": "separate_book_snapshot_queue_drop_history_never_block_live",
+            "backpressure_policy": "single_bounded_durable_queue_drop_history_never_block_live",
         }
