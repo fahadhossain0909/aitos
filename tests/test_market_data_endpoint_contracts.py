@@ -118,4 +118,6 @@ def test_testnet_instance_routes_market_streams_to_demo_websocket():
     assert public_url == "wss://demo-fstream.binance.com/public/stream"
     assert public_raw_url == "wss://demo-fstream.binance.com/public/ws"
     # The class-level helper remains a mainnet compatibility contract.
-    assert BinanceFuturesAdapter._ws_base_url(["btcusdt@aggTrade"]) == WS_MARKET_BASE_URL
+    assert (
+        BinanceFuturesAdapter._ws_base_url(["btcusdt@aggTrade"]) == WS_MARKET_BASE_URL
+    )
