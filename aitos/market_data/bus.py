@@ -457,7 +457,7 @@ class MarketDataBus:
                 pass
             return result
 
-        subscribe_kwargs = {
+        subscribe_kwargs: dict[str, Any] = {
             "group": group,
             "start_id": "$" if live_only else "0",
         }
