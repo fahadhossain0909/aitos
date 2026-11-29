@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Fail-closed acceptance checks for live market-data quality in paper staging."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+
+def _records(path: Path, message: str | None = None) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    if not path.exists():
+        return rows
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        start = line.find("{")
+        if start < 0:
+            continue
+        try:
+            item = json.loads(line[start:])
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(item, dict) and (message is None or item.get("message") == message):
+            rows.append(item)
+    return rows
+
+
+def _module(health: dict[str, Any], module_id: str) -> dict[str, Any]:
+    for item in health.get("modules", []):
+        if isinstance(item, dict) and item.get("module_id") == module_id:
+            details = item.get("details", {})
+            return details if isinstance(details, dict) else {}
+    return {}
+
+
+def _percentile(values: list[float], percentile: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = max(0, min(len(ordered) - 1, int((len(ordered) - 1) * percentile + 0.999999)))
+    return ordered[index]
+
+
+def evaluate(
+    health: dict[str, Any],
+    diagnostics: list[dict[str, Any]],
+    runtime_events: list[dict[str, Any]],
+) -> tuple[list[str], list[str]]:
+    blockers: list[str] = []
+    notes: list[str] = []
+    minimum_samples = int(os.getenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10"))
+    min_live_fresh_pct = float(os.getenv("AITOS_ACCEPTANCE_MIN_LIVE_FRESH_PCT", "80"))
+    max_rest_fallback_pct = float(os.getenv("AITOS_ACCEPTANCE_MAX_REST_FALLBACK_PCT", "20"))
+    min_depth_pct = float(os.getenv("AITOS_ACCEPTANCE_MIN_DEPTH_AVAILABLE_PCT", "50"))
+    max_stale_ratio = float(os.getenv("AITOS_ACCEPTANCE_MAX_STALE_RATIO_60S", "10"))
+    max_ws_errors = int(os.getenv("AITOS_ACCEPTANCE_MAX_WS_ERRORS_30M", "3"))
+    max_sequence_gaps = int(os.getenv("AITOS_ACCEPTANCE_MAX_SEQUENCE_GAPS_30M", "3"))
+    max_event_loop_lag = float(os.getenv("AITOS_ACCEPTANCE_MAX_EVENT_LOOP_LAG_MS", "1000"))
+    max_book_handler_p95 = float(os.getenv("AITOS_ACCEPTANCE_MAX_BOOK_HANDLER_P95_MS", "500"))
+    max_trade_handler_p95 = float(os.getenv("AITOS_ACCEPTANCE_MAX_TRADE_HANDLER_P95_MS", "100"))
+
+    if len(diagnostics) < minimum_samples:
+        blockers.append(
+            f"insufficient scanner freshness evidence: {len(diagnostics)} samples "
+            f"(minimum {minimum_samples})"
+        )
+    else:
+        fresh = sum(bool(row.get("live_fresh")) for row in diagnostics)
+        rest = sum(str(row.get("market_source", "")).lower() in {"rest", "rest_fallback"} for row in diagnostics)
+        depth = sum(bool(row.get("depth_ofi_available")) for row in diagnostics)
+        total = len(diagnostics)
+        fresh_pct = 100.0 * fresh / total
+        rest_pct = 100.0 * rest / total
+        depth_pct = 100.0 * depth / total
+        notes.append(
+            f"scanner samples={total} live_fresh={fresh_pct:.1f}% "
+            f"REST_fallback={rest_pct:.1f}% depth_available={depth_pct:.1f}%"
+        )
+        if fresh_pct < min_live_fresh_pct:
+            blockers.append(
+                f"live freshness {fresh_pct:.1f}% is below {min_live_fresh_pct:.1f}%"
+            )
+        if rest_pct > max_rest_fallback_pct:
+            blockers.append(
+                f"REST fallback {rest_pct:.1f}% exceeds {max_rest_fallback_pct:.1f}%"
+            )
+        if depth_pct < min_depth_pct:
+            blockers.append(
+                f"fresh depth/OFI coverage {depth_pct:.1f}% is below {min_depth_pct:.1f}%"
+            )
+
+    ingestion = _module(health, "data-ingestion-service")
+    canonical = ingestion.get("canonical_market_data")
+    if not isinstance(canonical, dict):
+        blockers.append("missing canonical_market_data health evidence")
+        canonical = {}
+    gateway_health = canonical.get("health", {})
+    if not isinstance(gateway_health, dict):
+        blockers.append("missing canonical gateway health counters")
+        gateway_health = {}
+    stale_ratio = gateway_health.get("stale_event_ratio_60s")
+    if not isinstance(stale_ratio, (int, float)):
+        blockers.append("missing rolling 60-second stale-event ratio telemetry")
+    else:
+        notes.append(f"gateway stale_event_ratio_60s={float(stale_ratio) * 100:.2f}%")
+        if float(stale_ratio) * 100 > max_stale_ratio:
+            blockers.append(
+                f"rolling stale-event ratio {float(stale_ratio) * 100:.2f}% "
+                f"exceeds {max_stale_ratio:.2f}%"
+            )
+
+    transport = canonical.get("transport", {})
+    if not isinstance(transport, dict):
+        blockers.append("missing Binance WebSocket transport telemetry")
+        transport = {}
+    transport_state = str(transport.get("state", "unknown")).lower()
+    if transport_state in {"error", "degraded", "reconnecting"}:
+        blockers.append(f"Binance transport state is {transport_state}")
+    abnormal = int(transport.get("abnormal_close_count", 0) or 0)
+    handshakes = int(transport.get("successful_handshakes", 0) or 0)
+    if handshakes and abnormal / handshakes > 0.10:
+        blockers.append(
+            f"abnormal WebSocket close ratio {abnormal}/{handshakes} "
+            f"({100 * abnormal / handshakes:.1f}%) exceeds 10%"
+        )
+
+    ws_errors = sum(
+        1 for row in runtime_events
+        if row.get("message") == "Binance managed websocket error"
+    )
+    sequence_gaps = sum(
+        1 for row in runtime_events
+        if row.get("stage") == "orderbook_sequence_rebootstrap"
+    )
+    notes.append(f"last-window websocket_errors={ws_errors} sequence_reboots={sequence_gaps}")
+    if ws_errors > max_ws_errors:
+        blockers.append(f"WebSocket errors in observation window: {ws_errors} (maximum {max_ws_errors})")
+    if sequence_gaps > max_sequence_gaps:
+        blockers.append(f"order-book sequence reboots in observation window: {sequence_gaps} (maximum {max_sequence_gaps})")
+
+    event_bus = _module(health, "event-bus")
+    e2e = event_bus.get("market_data_e2e", {})
+    if not isinstance(e2e, dict):
+        e2e = {}
+    event_loop = e2e.get("event_loop", {})
+    lag = event_loop.get("max_lag_ms") if isinstance(event_loop, dict) else None
+    if not isinstance(lag, (int, float)):
+        blockers.append("missing event-loop lag telemetry")
+    else:
+        notes.append(f"event_loop_max_lag_ms={float(lag):.1f}")
+        if float(lag) > max_event_loop_lag:
+            blockers.append(f"event-loop max lag {float(lag):.1f}ms exceeds {max_event_loop_lag:.1f}ms")
+
+    traces = e2e.get("recent_traces", [])
+    by_topic: dict[str, list[float]] = {"market.book.snapshot": [], "market.trade": []}
+    if isinstance(traces, list):
+        for trace in traces:
+            if not isinstance(trace, dict):
+                continue
+            topic = trace.get("topic")
+            latency = trace.get("latency_ms")
+            if topic in by_topic and isinstance(latency, (int, float)):
+                by_topic[topic].append(float(latency))
+    for topic, threshold, label in (
+        ("market.book.snapshot", max_book_handler_p95, "book-handler"),
+        ("market.trade", max_trade_handler_p95, "trade-handler"),
+    ):
+        p95 = _percentile(by_topic[topic], 0.95)
+        if p95 is None:
+            blockers.append(f"missing recent {label} latency samples")
+        else:
+            notes.append(f"{label}_recent_p95_ms={p95:.1f} samples={len(by_topic[topic])}")
+            if p95 > threshold:
+                blockers.append(f"{label} p95 {p95:.1f}ms exceeds {threshold:.1f}ms")
+
+    return blockers, notes
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--health", required=True, type=Path)
+    parser.add_argument("--diagnostics", required=True, type=Path)
+    parser.add_argument("--runtime-log", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        health = json.loads(args.health.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"BLOCKER: cannot read health JSON: {exc}")
+        return 2
+    if not isinstance(health, dict):
+        print("BLOCKER: health response is not a JSON object")
+        return 2
+    diagnostics = _records(args.diagnostics, "paper signal diagnostics")
+    runtime_events = _records(args.runtime_log)
+    blockers, notes = evaluate(health, diagnostics, runtime_events)
+    print("=== Market-data runtime acceptance gate ===")
+    for note in notes:
+        print(f"OBSERVATION: {note}")
+    for blocker in blockers:
+        print(f"BLOCKER: {blocker}")
+    if blockers:
+        print(f"FAIL: {len(blockers)} market-data acceptance blocker(s)")
+        return 1
+    print("PASS: market-data freshness, transport and latency acceptance gates passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
