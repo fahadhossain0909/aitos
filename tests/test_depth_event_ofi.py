@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 
 from aitos.exchange.orderbook import DepthUpdate, LocalOrderBook
 from aitos.intelligence.liquidity import depth_event_flow_analysis
+from aitos.intelligence.live_scanner import LiveScannerCache
+from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
 from aitos.market_data.legacy_bridge import book_snapshot_event
 from aitos.models.market import OrderBookSnapshot
 
@@ -248,3 +250,41 @@ def test_order_book_from_dict_preserves_recursively_immutable_depth_event():
     assert restored.depth_event["reductions"] == [
         {"side": "bid", "price": 100.0, "quantity": 2.0}
     ]
+
+
+
+async def test_live_scanner_cache_retains_immutable_depth_event_payload():
+    now = datetime.now(timezone.utc)
+    event = MarketEvent(
+        event_type=MarketEventType.BOOK_SNAPSHOT,
+        exchange="binance",
+        market="futures",
+        market_type="usd_m_futures",
+        symbol="BTCUSDT",
+        event_time=now,
+        ingest_time=now,
+        source=MarketSource.WEBSOCKET,
+        payload={
+            "bids": [{"price": 100.0, "quantity": 10.0}],
+            "asks": [{"price": 100.5, "quantity": 9.0}],
+            "last_update_id": 101,
+            "depth_event": {
+                "event_time_ms": int(now.timestamp() * 1000),
+                "ofi_raw": 1.25,
+                "ofi_scale": 50.0,
+                "reductions": [
+                    {"side": "bid", "price": 100.0, "quantity": 2.0}
+                ],
+            },
+        },
+    )
+    cache = LiveScannerCache(event_bus=None, symbols=["BTCUSDT"])
+
+    await cache._on_book_event(event)
+
+    state = cache.snapshot("BTCUSDT")
+    assert state is not None
+    assert state.order_book is not None
+    assert state.order_book.depth_event is not None
+    assert len(state.depth_event_history) == 1
+    assert state.depth_event_history[0]["ofi_raw"] == 1.25
