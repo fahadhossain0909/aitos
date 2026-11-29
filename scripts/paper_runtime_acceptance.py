@@ -85,8 +85,7 @@ def evaluate(
     else:
         fresh = sum(bool(row.get("live_fresh")) for row in diagnostics)
         rest = sum(
-            str(row.get("market_source", "")).lower()
-            in {"rest", "rest_fallback"}
+            "rest" in str(row.get("market_source", "")).lower()
             for row in diagnostics
         )
         depth = sum(bool(row.get("depth_ofi_available")) for row in diagnostics)
