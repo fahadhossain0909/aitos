@@ -514,8 +514,8 @@ class EventBus(AITOSModule):
         """Subscribe to a Redis Stream.
 
         ``start_id='0'`` preserves replay/durable semantics. ``start_id='$'``
-        explicitly starts at the live tail and never reclaims abandoned PEL
-        entries, which prevents a live scanner from being blocked by old data.
+        explicitly starts at the live tail, skips replay, and removes abandoned
+        PEL entries from idle consumers without delivering that historical data.
         """
         self._require_initialized()
         if (
