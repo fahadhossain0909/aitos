@@ -27,13 +27,12 @@ def test_stale_event_ratio_recovers_as_old_observations_expire():
 
 def test_successful_frame_does_not_mask_persistently_stale_gateway():
     gateway = MarketDataGateway("binance", "usd_m_futures", lambda _: None)
-    gateway.health.record_event()
+    gateway.health.record_event(stale=True)
     gateway.health.record_reject("stale_websocket", "stale")
     gateway.mark_connected()
 
     assert gateway.state is GatewayState.DEGRADED
     assert gateway.health.connected is True
-
 
 
 def test_rolling_stale_window_uses_exchange_source_timestamp():
