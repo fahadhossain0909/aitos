@@ -257,6 +257,7 @@ def install_trade_lifecycle_market_bridge() -> None:
         group: str = "default",
         start_id: str = "0",
         live_only: bool | None = None,
+        max_in_flight: int = 1,
     ):
         """Preserve EventBus.subscribe compatibility while binding the bridge.
 
