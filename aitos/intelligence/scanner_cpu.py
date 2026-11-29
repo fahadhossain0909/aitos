@@ -10,12 +10,25 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import os
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from typing import Any
 
+def _scanner_cpu_worker_count() -> int:
+    raw = os.getenv("AITOS_SCANNER_CPU_WORKERS", "2")
+    try:
+        requested = int(raw)
+    except ValueError as exc:
+        raise ValueError("AITOS_SCANNER_CPU_WORKERS must be an integer") from exc
+    if not 1 <= requested <= 4:
+        raise ValueError("AITOS_SCANNER_CPU_WORKERS must be between 1 and 4")
+    return min(requested, max(1, os.cpu_count() or requested))
+
+
+_SCANNER_CPU_WORKERS = _scanner_cpu_worker_count()
 _EXECUTOR: ProcessPoolExecutor | None = None
-_CPU_SLOT = asyncio.Semaphore(1)
+_CPU_SLOT = asyncio.Semaphore(_SCANNER_CPU_WORKERS)
 
 
 def compute_amt_footprint_features(
@@ -87,7 +100,7 @@ def get_scanner_cpu_executor() -> ProcessPoolExecutor:
     global _EXECUTOR
     if _EXECUTOR is None:
         _EXECUTOR = ProcessPoolExecutor(
-            max_workers=1,
+            max_workers=_SCANNER_CPU_WORKERS,
             mp_context=get_context("spawn"),
         )
     return _EXECUTOR
