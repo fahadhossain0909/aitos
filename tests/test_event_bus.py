@@ -108,7 +108,6 @@ async def test_publish_before_initialize_raises(fake_redis):
         await uninitialized_bus.publish(Event(topic="x", payload={}))
 
 
-
 @pytest.mark.asyncio
 async def test_consumer_dispatches_bounded_batches_concurrently(event_bus):
     events = [
