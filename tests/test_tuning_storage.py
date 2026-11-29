@@ -51,6 +51,7 @@ async def test_clickhouse_bulk_insert_is_split_into_configured_batches():
         ),
     ]
 
+
 @pytest.mark.asyncio
 async def test_market_event_versions_use_durable_async_insert():
     repository = MarketDataRepository(batch_size=2, query_timeout_seconds=5)
@@ -88,4 +89,3 @@ async def test_market_event_versions_use_durable_async_insert():
         "wait_for_async_insert": 1,
     }
     assert repository._last_event_time == event_time.isoformat()
-
