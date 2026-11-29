@@ -55,13 +55,13 @@ from aitos.intelligence.opportunity_outcomes import (
     DirectionalFunnelStore,
     RankingHysteresis,
 )
-from aitos.intelligence.order_flow_engine import OrderFlowEngine
 from aitos.intelligence.orderflow_liquidity_interaction import (
     FlowLiquidityInteractionEngine,
 )
 from aitos.intelligence.rl_policy import NeutralRLScorer, RLPolicyScorer
 from aitos.intelligence.scanner_cpu import (
     compute_amt_footprint_features,
+    compute_scanner_market_features,
     run_scanner_cpu,
 )
 from aitos.logging_setup import get_logger
@@ -1000,20 +1000,36 @@ class OpportunityScanner(AITOSModule):
         funding = await self._exchange.fetch_funding_rate(symbol)
         oi_current = await self._exchange.fetch_open_interest(symbol)
         oi_previous = self._last_oi.get(symbol)
-        atr = indicators.average_true_range(klines)
-        vol_percentile = indicators.atr_percentile(klines)
-        regime = indicators.classify_regime(klines)
-        market_structure = indicators.analyze_market_structure(klines)
+        feature_started = time.perf_counter()
+        (
+            atr,
+            vol_percentile,
+            regime,
+            market_structure,
+            flow_features,
+            candle_cvd,
+        ) = await run_scanner_cpu(
+            compute_scanner_market_features,
+            klines,
+            trades,
+            max(100, self._trade_lookback),
+        )
+        logger.info(
+            "scanner core market features computed in isolated worker",
+            extra={
+                "aitos_extra": {
+                    "symbol": symbol,
+                    "stage": "core_market_features",
+                    "latency_ms": round(
+                        (time.perf_counter() - feature_started) * 1000.0, 3
+                    ),
+                    "worker": "process_pool",
+                }
+            },
+        )
         structure_direction, structure_strength = (
             market_structure.bos_direction,
             market_structure.bos_strength,
-        )
-        flow_features = (
-            OrderFlowEngine(max_trades=max(100, self._trade_lookback)).ingest_many(
-                trades
-            )
-            if trades
-            else None
         )
         try:
             from aitos.forensics.data_flow_hooks import (
@@ -1048,7 +1064,6 @@ class OpportunityScanner(AITOSModule):
             )
         except Exception:
             pass
-        candle_cvd = indicators.cvd_trend_score(klines)
         flow_score = flow_features.bias_score if flow_features else candle_cvd
         direction = determine_direction(
             structure_direction,
