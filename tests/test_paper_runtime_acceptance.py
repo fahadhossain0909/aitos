@@ -84,10 +84,12 @@ def _diagnostics():
     return [
         {
             "message": "paper signal diagnostics",
+            "symbol": symbol,
             "live_fresh": True,
             "market_source": "websocket",
             "depth_ofi_available": True,
         }
+        for symbol in ("BTCUSDT", "ETHUSDT")
         for _ in range(20)
     ]
 
