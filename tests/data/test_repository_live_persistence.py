@@ -118,6 +118,7 @@ async def test_save_versioned_spot_market_event_preserves_revision_and_identity(
     repo = MarketDataRepository.__new__(MarketDataRepository)
     repo._client = FakeClient()
     repo._initialized = True
+    repo._batch_size = 5000
     repo._last_event_time = None
     now = datetime.now(timezone.utc)
     event = MarketEvent(
