@@ -64,14 +64,16 @@ class CanonicalMarketDataPersistenceSink:
         self._queue: asyncio.Queue[tuple[MarketEvent, asyncio.Future[None]]] = (
             asyncio.Queue(maxsize=queue_capacity)
         )
-        self._book_queue: asyncio.Queue[
-            tuple[MarketEvent, asyncio.Future[None]]
-        ] = asyncio.Queue(
-            maxsize=max(
-                1,
-                book_queue_capacity
-                if book_queue_capacity is not None
-                else max(1, queue_capacity // 10),
+        self._book_queue: asyncio.Queue[tuple[MarketEvent, asyncio.Future[None]]] = (
+            asyncio.Queue(
+                maxsize=max(
+                    1,
+                    (
+                        book_queue_capacity
+                        if book_queue_capacity is not None
+                        else max(1, queue_capacity // 10)
+                    ),
+                )
             )
         )
         self._queue_enqueued_at: dict[int, float] = {}
@@ -533,8 +535,7 @@ class CanonicalMarketDataPersistenceSink:
             "filtered": self._filtered,
             "workers": len(self._workers)
             + int(
-                self._book_worker_task is not None
-                and not self._book_worker_task.done()
+                self._book_worker_task is not None and not self._book_worker_task.done()
             ),
             "batch_size": self._batch_size,
             "batch_wait_seconds": self._batch_wait,
