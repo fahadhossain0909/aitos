@@ -109,4 +109,3 @@ async def test_universe_ticker_refreshes_hash_ttl_at_a_bounded_interval():
     await service.on_ticker(ticker("BTCUSDT"))
     await service.on_ticker(ticker("ETHUSDT"))
     assert redis.expire_calls == 1
-
