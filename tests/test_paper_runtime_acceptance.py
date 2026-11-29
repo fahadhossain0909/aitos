@@ -26,12 +26,35 @@ def _healthy_payload():
                             "successful_handshakes": 100,
                             "max_ping_rtt_ms": 100,
                         },
+                    },
+                    "canonical_persistence": {
+                        "queue_wait": {"p95_ms": 20},
+                        "batch_write": {"p95_ms": 100},
+                        "table_write_latency": {
+                            "trade_ticks": {"p95_ms": 20},
+                            "order_book_snapshots": {"p95_ms": 20},
+                        },
+                    },
+                },
+            },
+            {
+                "module_id": "market-os-persistence",
+                "details": {
+                    "table_write_latency": {
+                        "live_analytics_events": {"p95_ms": 20}
                     }
                 },
             },
             {
                 "module_id": "event-bus",
                 "details": {
+                    "publisher": {
+                        "total_latency": {"p95_ms": 20},
+                        "redis_execute_latency": {"p95_ms": 20},
+                    },
+                    "runtime_contention": {
+                        "event_loop": {"p95_ms": 20, "p99_ms": 50}
+                    },
                     "market_data_e2e": {
                         "event_loop": {"max_lag_ms": 50},
                         "recent_traces": [
@@ -156,3 +179,28 @@ def test_acceptance_gate_rejects_insufficient_stale_window_samples(monkeypatch):
         _redis_groups(),
     )
     assert any("insufficient rolling stale-event evidence" in item for item in blockers)
+
+
+
+def test_acceptance_gate_rejects_event_loop_and_storage_tail_latency(monkeypatch):
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
+    health = _healthy_payload()
+    event_bus = health["modules"][3]["details"]
+    event_bus["runtime_contention"]["event_loop"].update(
+        {"p95_ms": 250, "p99_ms": 1200}
+    )
+    event_bus["publisher"]["total_latency"]["p95_ms"] = 400
+    ingestion = health["modules"][0]["details"]
+    ingestion["canonical_persistence"]["queue_wait"]["p95_ms"] = 600
+    ingestion["canonical_persistence"]["batch_write"]["p95_ms"] = 5000
+    analytics = health["modules"][1]["details"]["table_write_latency"]
+    analytics["live_analytics_events"]["p95_ms"] = 3000
+
+    blockers, _ = evaluate(health, _diagnostics(), [], _redis_groups())
+
+    assert any("event-loop p95_ms" in item for item in blockers)
+    assert any("event-loop p99_ms" in item for item in blockers)
+    assert any("Redis publisher p95_ms" in item for item in blockers)
+    assert any("canonical persistence queue p95_ms" in item for item in blockers)
+    assert any("canonical persistence batch p95_ms" in item for item in blockers)
+    assert any("analytics persistence p95_ms" in item for item in blockers)
