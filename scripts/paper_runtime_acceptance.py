@@ -146,7 +146,17 @@ def evaluate(
 ) -> tuple[list[str], list[str]]:
     blockers: list[str] = []
     notes: list[str] = []
-    minimum_samples = int(os.getenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10"))
+    minimum_samples = int(os.getenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "100"))
+    min_core_symbol_samples = int(
+        os.getenv("AITOS_ACCEPTANCE_MIN_CORE_SYMBOL_SAMPLES", "20")
+    )
+    core_symbols = [
+        symbol.strip().upper()
+        for symbol in os.getenv(
+            "AITOS_ACCEPTANCE_CORE_SYMBOLS", "BTCUSDT,ETHUSDT"
+        ).split(",")
+        if symbol.strip()
+    ]
     min_live_fresh_pct = float(os.getenv("AITOS_ACCEPTANCE_MIN_LIVE_FRESH_PCT", "80"))
     max_rest_fallback_pct = float(
         os.getenv("AITOS_ACCEPTANCE_MAX_REST_FALLBACK_PCT", "20")
@@ -229,6 +239,57 @@ def evaluate(
         if depth_pct < min_depth_pct:
             blockers.append(
                 f"fresh depth/OFI coverage {depth_pct:.1f}% is below "
+                f"{min_depth_pct:.1f}%"
+            )
+
+    for symbol in core_symbols:
+        symbol_rows = [
+            row
+            for row in diagnostics
+            if str(row.get("symbol", "")).upper() == symbol
+        ]
+        if len(symbol_rows) < min_core_symbol_samples:
+            blockers.append(
+                f"{symbol} has insufficient scanner evidence: {len(symbol_rows)} "
+                f"samples, requires {min_core_symbol_samples}"
+            )
+            continue
+        symbol_fresh_pct = (
+            100.0
+            * sum(bool(row.get("live_fresh")) for row in symbol_rows)
+            / len(symbol_rows)
+        )
+        symbol_rest_pct = (
+            100.0
+            * sum(
+                "rest" in str(row.get("market_source", "")).lower()
+                for row in symbol_rows
+            )
+            / len(symbol_rows)
+        )
+        symbol_depth_pct = (
+            100.0
+            * sum(bool(row.get("depth_ofi_available")) for row in symbol_rows)
+            / len(symbol_rows)
+        )
+        notes.append(
+            f"{symbol}_fresh={symbol_fresh_pct:.1f}% "
+            f"REST_or_mixed={symbol_rest_pct:.1f}% "
+            f"depth_OFI={symbol_depth_pct:.1f}% samples={len(symbol_rows)}"
+        )
+        if symbol_fresh_pct < min_live_fresh_pct:
+            blockers.append(
+                f"{symbol} live freshness {symbol_fresh_pct:.1f}% is below "
+                f"{min_live_fresh_pct:.1f}%"
+            )
+        if symbol_rest_pct > max_rest_fallback_pct:
+            blockers.append(
+                f"{symbol} REST/mixed fallback {symbol_rest_pct:.1f}% exceeds "
+                f"{max_rest_fallback_pct:.1f}%"
+            )
+        if symbol_depth_pct < min_depth_pct:
+            blockers.append(
+                f"{symbol} depth/OFI coverage {symbol_depth_pct:.1f}% is below "
                 f"{min_depth_pct:.1f}%"
             )
 
