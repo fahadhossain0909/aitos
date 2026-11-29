@@ -34,6 +34,7 @@ CONSUMER_BLOCK_MS = 100
 CONSUMER_BATCH_SIZE = 100
 PENDING_RECLAIM_IDLE_MS = 5_000
 PENDING_RECLAIM_BATCH_SIZE = 100
+LIVE_CONSUMER_CLEANUP_IDLE_MS = 60_000
 
 STREAM_MAXLEN_DEFAULTS = {
     "intelligence.events.normalized": 25_000,
@@ -508,6 +509,7 @@ class EventBus(AITOSModule):
         handler: EventHandler,
         group: str = "default",
         start_id: str = "0",
+        max_in_flight: int = 1,
     ) -> Subscription:
         """Subscribe to a Redis Stream.
 
@@ -516,6 +518,12 @@ class EventBus(AITOSModule):
         entries, which prevents a live scanner from being blocked by old data.
         """
         self._require_initialized()
+        if (
+            isinstance(max_in_flight, bool)
+            or not isinstance(max_in_flight, int)
+            or max_in_flight < 1
+        ):
+            raise ValueError("max_in_flight must be a positive integer")
         consumer_name = f"{group}-{id(handler)}"
         live_only = start_id == "$"
         if "*" in topic:
@@ -526,9 +534,14 @@ class EventBus(AITOSModule):
             resolved_topics = [topic]
             self._known_topics.add(topic)
         for t in resolved_topics or [topic]:
+            stream_key = _stream_key(t)
             await self._ensure_group(
-                _stream_key(t), group, start_id=start_id, reset_existing=live_only
+                stream_key, group, start_id=start_id, reset_existing=live_only
             )
+            if live_only:
+                await self._cleanup_idle_live_consumers(
+                    stream_key, group, consumer_name
+                )
         task = asyncio.create_task(
             self._consume_loop(
                 topic_pattern=topic,
@@ -537,6 +550,7 @@ class EventBus(AITOSModule):
                 handler=handler,
                 live_only=live_only,
                 start_id=start_id,
+                max_in_flight=max_in_flight,
             ),
             name=f"eventbus-{group}-{topic}",
         )
@@ -653,6 +667,61 @@ class EventBus(AITOSModule):
             )
         return []
 
+    async def _cleanup_idle_live_consumers(
+        self, stream_key: str, group: str, active_consumer: str
+    ) -> None:
+        """Discard abandoned PEL entries for live-only subscriptions.
+
+        Live-only consumers intentionally skip historical delivery. Pending
+        entries owned by dead consumer identities are therefore not replayed;
+        remove only consumers that still own pending entries and have been idle
+        beyond the conservative cleanup threshold.
+        """
+        try:
+            consumers = await self._redis.xinfo_consumers(stream_key, group)
+            for item in consumers:
+                name = item.get("name", item.get(b"name"))
+                if isinstance(name, bytes):
+                    name = name.decode()
+                pending = item.get("pending", item.get(b"pending", 0))
+                idle = item.get("idle", item.get(b"idle"))
+                if (
+                    not name
+                    or name == active_consumer
+                    or not isinstance(pending, (int, float))
+                    or pending <= 0
+                    or not isinstance(idle, (int, float))
+                    or idle < LIVE_CONSUMER_CLEANUP_IDLE_MS
+                ):
+                    continue
+                await self._redis.xgroup_delconsumer(stream_key, group, name)
+                logger.info(
+                    "removed abandoned live-only stream consumer",
+                    extra={
+                        "aitos_extra": {
+                            "stream": stream_key,
+                            "group": group,
+                            "consumer": name,
+                            "pending_discarded": int(pending),
+                            "idle_ms": int(idle),
+                        }
+                    },
+                )
+        except (AttributeError, NotImplementedError):
+            return
+        except Exception as exc:
+            self._last_error = str(exc)[:500]
+            logger.warning(
+                "live-only consumer cleanup failed",
+                extra={
+                    "aitos_extra": {
+                        "stream": stream_key,
+                        "group": group,
+                        "error": str(exc),
+                    }
+                },
+            )
+
     async def _consume_loop(
         self,
         topic_pattern: str,
@@ -662,6 +731,7 @@ class EventBus(AITOSModule):
         *,
         live_only: bool = False,
         start_id: str = "0",
+        max_in_flight: int = 1,
     ) -> None:
         streams_seen: set[str] = set()
         try:
@@ -709,34 +779,51 @@ class EventBus(AITOSModule):
                         for stream_key, entries in result
                         for entry_id, fields in entries
                     ]
-                for stream_key, entry_id, fields in batches:
+                async def deliver(entry):
+                    stream_key, entry_id, fields = entry
                     self._consumed_events += 1
                     self._last_consumed_at = datetime.now(timezone.utc).isoformat()
                     try:
                         event = Event.from_wire(fields)
                         response = await handler(event)
-                        await self._redis.xack(stream_key, group, entry_id)
-                        self._acked_events += 1
-                        self._last_acked_at = datetime.now(timezone.utc).isoformat()
-                        if response is not None:
-                            await self._maybe_publish_response(event, response)
+                        return event, response, None
                     except Exception as exc:
-                        self._handler_failures += 1
-                        self._last_error = str(exc)[:500]
-                        logger.exception(
-                            "event handler failed",
-                            extra={
-                                "aitos_extra": {
-                                    "stream": stream_key,
-                                    "group": group,
-                                    "entry_id": entry_id,
-                                    "error": str(exc),
-                                }
-                            },
-                        )
-                        await self._handle_failed_event(
-                            stream_key, group, entry_id, fields, exc
-                        )
+                        return None, None, exc
+
+                for offset in range(0, len(batches), max_in_flight):
+                    chunk = batches[offset : offset + max_in_flight]
+                    outcomes = await asyncio.gather(
+                        *(deliver(entry) for entry in chunk)
+                    )
+                    for entry, outcome in zip(chunk, outcomes):
+                        stream_key, entry_id, fields = entry
+                        event, response, error = outcome
+                        try:
+                            if error is not None:
+                                raise error
+                            await self._redis.xack(stream_key, group, entry_id)
+                            self._acked_events += 1
+                            self._last_acked_at = datetime.now(timezone.utc).isoformat()
+                            if response is not None:
+                                await self._maybe_publish_response(event, response)
+                        except Exception as exc:
+                            self._handler_failures += 1
+                            self._last_error = str(exc)[:500]
+                            logger.error(
+                                "event handler failed",
+                                exc_info=(type(exc), exc, exc.__traceback__),
+                                extra={
+                                    "aitos_extra": {
+                                        "stream": stream_key,
+                                        "group": group,
+                                        "entry_id": entry_id,
+                                        "error": str(exc),
+                                    }
+                                },
+                            )
+                            await self._handle_failed_event(
+                                stream_key, group, entry_id, fields, exc
+                            )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
