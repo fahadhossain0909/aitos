@@ -138,3 +138,19 @@ def test_acceptance_gate_fails_closed_on_incomplete_redis_metrics(monkeypatch):
         "incomplete Redis consumer-group pending/lag evidence" in item
         for item in blockers
     )
+
+
+
+def test_acceptance_gate_rejects_insufficient_stale_window_samples(monkeypatch):
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
+    health = _healthy_payload()
+    health["modules"][0]["details"]["canonical_market_data"]["health"][
+        "stale_window_samples"
+    ] = 10
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+    )
+    assert any("insufficient rolling stale-event evidence" in item for item in blockers)
