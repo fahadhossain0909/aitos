@@ -23,7 +23,9 @@ def _records(path: Path, message: str | None = None) -> list[dict[str, Any]]:
             item = json.loads(line[start:])
         except (json.JSONDecodeError, TypeError):
             continue
-        if isinstance(item, dict) and (message is None or item.get("message") == message):
+        if isinstance(item, dict) and (
+            message is None or item.get("message") == message
+        ):
             rows.append(item)
     return rows
 
@@ -106,7 +108,8 @@ def evaluate(
             )
         if depth_pct < min_depth_pct:
             blockers.append(
-                f"fresh depth/OFI coverage {depth_pct:.1f}% is below {min_depth_pct:.1f}%"
+                f"fresh depth/OFI coverage {depth_pct:.1f}% is below "
+                f"{min_depth_pct:.1f}%"
             )
 
     ingestion = _module(health, "data-ingestion-service")
@@ -152,7 +155,10 @@ def evaluate(
         1 for row in runtime_events
         if row.get("stage") == "orderbook_sequence_rebootstrap"
     )
-    notes.append(f"last-window websocket_errors={ws_errors} sequence_reboots={sequence_gaps}")
+    notes.append(
+        f"last-window websocket_errors={ws_errors} "
+        f"sequence_reboots={sequence_gaps}"
+    )
     if ws_errors > max_ws_errors:
         blockers.append(
             f"WebSocket errors in observation window: {ws_errors} "
