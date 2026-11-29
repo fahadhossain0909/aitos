@@ -55,9 +55,7 @@ def test_binance_routes_market_and_high_frequency_public_streams_separately():
         assert BinanceFuturesAdapter._ws_base_url([stream]) == WS_PUBLIC_BASE_URL
 
     with pytest.raises(ValueError, match="separate WebSocket connection"):
-        BinanceFuturesAdapter._ws_base_url(
-            ["btcusdt@aggTrade", "btcusdt@depth@100ms"]
-        )
+        BinanceFuturesAdapter._ws_base_url(["btcusdt@aggTrade", "btcusdt@depth@100ms"])
 
 
 def test_binance_all_market_streams_are_partitioned_below_venue_limit():
