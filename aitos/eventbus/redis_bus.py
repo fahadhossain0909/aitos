@@ -779,6 +779,7 @@ class EventBus(AITOSModule):
                         for stream_key, entries in result
                         for entry_id, fields in entries
                     ]
+
                 async def deliver(entry):
                     stream_key, entry_id, fields = entry
                     self._consumed_events += 1
