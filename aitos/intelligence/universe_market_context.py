@@ -38,7 +38,6 @@ class UniverseMarketContext:
                 self.on_ticker,
                 group="hmie-universe-context-v1",
                 live_only=True,
-                max_in_flight=4,
             )
 
     async def stop(self):
