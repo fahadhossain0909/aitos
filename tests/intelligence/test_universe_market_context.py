@@ -78,7 +78,7 @@ def test_universe_score_is_bounded_and_finite():
 
 
 @pytest.mark.asyncio
-async def test_universe_ticker_refreshes_hash_ttl_at_a_bounded_interval(monkeypatch):
+async def test_universe_ticker_refreshes_hash_ttl_at_a_bounded_interval():
     redis = FakeRedis()
     service = UniverseMarketContext(redis, ttl_seconds=30)
     service._redis_expire_interval = 10.0
@@ -118,7 +118,7 @@ async def test_universe_context_subscribes_with_bounded_ticker_concurrency():
         def __init__(self):
             self.kwargs = None
 
-        async def subscribe(self, event_type, handler, **kwargs):
+        async def subscribe(self, _event_type, _handler, **kwargs):
             self.kwargs = kwargs
             return object()
 
