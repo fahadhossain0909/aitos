@@ -402,7 +402,7 @@ async def test_gateway_microbatches_events_with_a_bounded_collection_window():
             self.single = []
             self.batches = []
 
-        async def __call__(self, event):
+        async def publish(self, event):
             self.single.append(event.sequence)
 
         async def publish_many(self, events):
@@ -412,7 +412,7 @@ async def test_gateway_microbatches_events_with_a_bounded_collection_window():
     gateway = MarketDataGateway(
         "binance",
         "usd_m_futures",
-        publisher,
+        publisher.publish,
         GatewayConfig(
             queue_capacity=8,
             publish_batch_size=8,
