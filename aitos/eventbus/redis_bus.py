@@ -35,6 +35,7 @@ CONSUMER_BATCH_SIZE = 100
 PENDING_RECLAIM_IDLE_MS = 15_000
 PENDING_RECLAIM_BATCH_SIZE = 100
 LIVE_CONSUMER_CLEANUP_IDLE_MS = 60_000
+MAX_EVENTBUS_IN_FLIGHT = 32
 
 STREAM_MAXLEN_DEFAULTS = {
     "intelligence.events.normalized": 25_000,
@@ -522,8 +523,11 @@ class EventBus(AITOSModule):
             isinstance(max_in_flight, bool)
             or not isinstance(max_in_flight, int)
             or max_in_flight < 1
+            or max_in_flight > MAX_EVENTBUS_IN_FLIGHT
         ):
-            raise ValueError("max_in_flight must be a positive integer")
+            raise ValueError(
+                f"max_in_flight must be between 1 and {MAX_EVENTBUS_IN_FLIGHT}"
+            )
         consumer_name = f"{group}-{id(handler)}"
         live_only = start_id == "$"
         if "*" in topic:
