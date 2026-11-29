@@ -315,7 +315,7 @@ class MarketDataRepository(AITOSModule):
         await self.save_market_events_versioned([event])
 
     async def save_market_events_versioned(self, events: list[Any]) -> None:
-        """Insert a canonical event batch with one ClickHouse round trip."""
+        """Insert canonical event batches with durable server-side async inserts."""
         self._require_initialized()
         if not events:
             return
