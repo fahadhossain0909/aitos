@@ -35,9 +35,7 @@ def test_storage_bootstrap_supports_optional_sudo_password_without_persisting_it
     assert "printf '%s\\n' \"$AITOS_SUDO_PASSWORD\"" in SCRIPT
     assert "AITOS_SUDO_PASSWORD" not in ENV
     assert "unset AITOS_SUDO_PASSWORD" in DEPLOY_SCRIPT
-    env_block = DEPLOY_SCRIPT.split("cat > .env << ENVEOF", 1)[1].split(
-        "ENVEOF", 1
-    )[0]
+    env_block = DEPLOY_SCRIPT.split("cat > .env << ENVEOF", 1)[1].split("ENVEOF", 1)[0]
     assert "AITOS_SUDO_PASSWORD" not in env_block
 
 
