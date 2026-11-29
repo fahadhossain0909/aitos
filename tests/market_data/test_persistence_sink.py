@@ -430,7 +430,6 @@ async def test_persistence_failure_propagates_to_redis_handler_for_retry():
         await asyncio.gather(worker, return_exceptions=True)
 
 
-
 @pytest.mark.asyncio
 async def test_book_snapshots_batch_on_separate_historical_queue():
     repo = FakeRepository()
