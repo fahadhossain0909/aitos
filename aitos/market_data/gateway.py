@@ -31,6 +31,7 @@ class GatewayState(str, Enum):
 class GatewayConfig:
     queue_capacity: int = 8192
     max_source_age_seconds: float = 15.0
+    max_future_skew_seconds: float = 2.0
     max_queue_age_seconds: float = 10.0
     publish_timeout_seconds: float = 5.0
     backpressure_poll_seconds: float = 0.005
@@ -81,7 +82,7 @@ class MarketDataGateway:
     @staticmethod
     def _source_freshness_age_seconds(event: MarketEvent) -> float:
         """Return the wall-clock age of the exchange event itself."""
-        return max(0.0, (datetime.now(timezone.utc) - event.event_time).total_seconds())
+        return (datetime.now(timezone.utc) - event.event_time).total_seconds()
 
     def _data_flow_symbol(self, event: MarketEvent) -> str:
         return str(getattr(event, "symbol", "") or "")
@@ -155,6 +156,22 @@ class MarketDataGateway:
             )
         except Exception:
             pass
+        # Binance kline events use candle close_time, which is expected to be
+        # ahead of wall-clock time while the candle is still forming. All other
+        # exchange event timestamps must remain within the measured clock-skew
+        # tolerance; clamping negative ages to zero would make bad timestamps
+        # look fresh.
+        future_skew_limit = max(0.0, self.config.max_future_skew_seconds)
+        if event.event_type != MarketEventType.KLINE and age < -future_skew_limit:
+            future_skew = -age
+            self.health.record_reject(
+                "future_timestamp",
+                f"source timestamp {future_skew:.3f}s ahead of clock exceeds "
+                f"{future_skew_limit:.3f}s tolerance",
+            )
+            self.state = GatewayState.DEGRADED
+            self.health.degraded = True
+            return False
         if (
             event.source == MarketSource.WEBSOCKET
             and age > self.config.max_source_age_seconds
