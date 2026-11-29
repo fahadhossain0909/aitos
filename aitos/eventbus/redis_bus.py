@@ -683,14 +683,15 @@ class EventBus(AITOSModule):
                 name = item.get("name", item.get(b"name"))
                 if isinstance(name, bytes):
                     name = name.decode()
-                pending = item.get("pending", item.get(b"pending", 0))
-                idle = item.get("idle", item.get(b"idle"))
+                try:
+                    pending = int(item.get("pending", item.get(b"pending", 0)))
+                    idle = int(item.get("idle", item.get(b"idle", -1)))
+                except (TypeError, ValueError):
+                    continue
                 if (
                     not name
                     or name == active_consumer
-                    or not isinstance(pending, (int, float))
                     or pending <= 0
-                    or not isinstance(idle, (int, float))
                     or idle < LIVE_CONSUMER_CLEANUP_IDLE_MS
                 ):
                     continue
