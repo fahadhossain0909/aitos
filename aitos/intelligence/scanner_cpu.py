@@ -50,6 +50,38 @@ def compute_amt_footprint_features(
     return amt_context, signals
 
 
+def compute_scanner_market_features(
+    klines: list[Any], trades: list[Any], max_trades: int
+) -> tuple[Any, Any, Any, Any, Any, float]:
+    """Compute the scanner's synchronous market-feature bundle off-loop.
+
+    This function is intentionally pure: it receives bounded snapshots and
+    returns immutable feature values. Network I/O, caches, funnel writes and
+    trade/risk decisions remain in the async parent process.
+    """
+    from aitos.intelligence import indicators
+    from aitos.intelligence.order_flow_engine import OrderFlowEngine
+
+    atr = indicators.average_true_range(klines)
+    volatility_percentile = indicators.atr_percentile(klines)
+    regime = indicators.classify_regime(klines)
+    market_structure = indicators.analyze_market_structure(klines)
+    flow_features = (
+        OrderFlowEngine(max_trades=max(100, int(max_trades))).ingest_many(trades)
+        if trades
+        else None
+    )
+    candle_cvd = indicators.cvd_trend_score(klines)
+    return (
+        atr,
+        volatility_percentile,
+        regime,
+        market_structure,
+        flow_features,
+        candle_cvd,
+    )
+
+
 def get_scanner_cpu_executor() -> ProcessPoolExecutor:
     """Return the process-wide, bounded scanner CPU executor."""
     global _EXECUTOR
