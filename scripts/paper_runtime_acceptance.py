@@ -40,7 +40,10 @@ def _percentile(values: list[float], percentile: float) -> float | None:
     if not values:
         return None
     ordered = sorted(values)
-    index = max(0, min(len(ordered) - 1, int((len(ordered) - 1) * percentile + 0.999999)))
+    index = max(
+        0,
+        min(len(ordered) - 1, int((len(ordered) - 1) * percentile + 0.999999)),
+    )
     return ordered[index]
 
 
@@ -52,15 +55,25 @@ def evaluate(
     blockers: list[str] = []
     notes: list[str] = []
     minimum_samples = int(os.getenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10"))
-    min_live_fresh_pct = float(os.getenv("AITOS_ACCEPTANCE_MIN_LIVE_FRESH_PCT", "80"))
-    max_rest_fallback_pct = float(os.getenv("AITOS_ACCEPTANCE_MAX_REST_FALLBACK_PCT", "20"))
+    min_live_fresh_pct = float(
+        os.getenv("AITOS_ACCEPTANCE_MIN_LIVE_FRESH_PCT", "80")
+    )
+    max_rest_fallback_pct = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_REST_FALLBACK_PCT", "20")
+    )
     min_depth_pct = float(os.getenv("AITOS_ACCEPTANCE_MIN_DEPTH_AVAILABLE_PCT", "50"))
     max_stale_ratio = float(os.getenv("AITOS_ACCEPTANCE_MAX_STALE_RATIO_60S", "10"))
     max_ws_errors = int(os.getenv("AITOS_ACCEPTANCE_MAX_WS_ERRORS_30M", "3"))
     max_sequence_gaps = int(os.getenv("AITOS_ACCEPTANCE_MAX_SEQUENCE_GAPS_30M", "3"))
-    max_event_loop_lag = float(os.getenv("AITOS_ACCEPTANCE_MAX_EVENT_LOOP_LAG_MS", "1000"))
-    max_book_handler_p95 = float(os.getenv("AITOS_ACCEPTANCE_MAX_BOOK_HANDLER_P95_MS", "500"))
-    max_trade_handler_p95 = float(os.getenv("AITOS_ACCEPTANCE_MAX_TRADE_HANDLER_P95_MS", "100"))
+    max_event_loop_lag = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_EVENT_LOOP_LAG_MS", "1000")
+    )
+    max_book_handler_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_BOOK_HANDLER_P95_MS", "500")
+    )
+    max_trade_handler_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_TRADE_HANDLER_P95_MS", "100")
+    )
 
     if len(diagnostics) < minimum_samples:
         blockers.append(
@@ -69,7 +82,11 @@ def evaluate(
         )
     else:
         fresh = sum(bool(row.get("live_fresh")) for row in diagnostics)
-        rest = sum(str(row.get("market_source", "")).lower() in {"rest", "rest_fallback"} for row in diagnostics)
+        rest = sum(
+            str(row.get("market_source", "")).lower()
+            in {"rest", "rest_fallback"}
+            for row in diagnostics
+        )
         depth = sum(bool(row.get("depth_ofi_available")) for row in diagnostics)
         total = len(diagnostics)
         fresh_pct = 100.0 * fresh / total
@@ -137,9 +154,15 @@ def evaluate(
     )
     notes.append(f"last-window websocket_errors={ws_errors} sequence_reboots={sequence_gaps}")
     if ws_errors > max_ws_errors:
-        blockers.append(f"WebSocket errors in observation window: {ws_errors} (maximum {max_ws_errors})")
+        blockers.append(
+            f"WebSocket errors in observation window: {ws_errors} "
+            f"(maximum {max_ws_errors})"
+        )
     if sequence_gaps > max_sequence_gaps:
-        blockers.append(f"order-book sequence reboots in observation window: {sequence_gaps} (maximum {max_sequence_gaps})")
+        blockers.append(
+            f"order-book sequence reboots in observation window: {sequence_gaps} "
+            f"(maximum {max_sequence_gaps})"
+        )
 
     event_bus = _module(health, "event-bus")
     e2e = event_bus.get("market_data_e2e", {})
@@ -152,7 +175,10 @@ def evaluate(
     else:
         notes.append(f"event_loop_max_lag_ms={float(lag):.1f}")
         if float(lag) > max_event_loop_lag:
-            blockers.append(f"event-loop max lag {float(lag):.1f}ms exceeds {max_event_loop_lag:.1f}ms")
+            blockers.append(
+                f"event-loop max lag {float(lag):.1f}ms exceeds "
+                f"{max_event_loop_lag:.1f}ms"
+            )
 
     traces = e2e.get("recent_traces", [])
     by_topic: dict[str, list[float]] = {"market.book.snapshot": [], "market.trade": []}
@@ -172,9 +198,14 @@ def evaluate(
         if p95 is None:
             blockers.append(f"missing recent {label} latency samples")
         else:
-            notes.append(f"{label}_recent_p95_ms={p95:.1f} samples={len(by_topic[topic])}")
+            notes.append(
+                f"{label}_recent_p95_ms={p95:.1f} "
+                f"samples={len(by_topic[topic])}"
+            )
             if p95 > threshold:
-                blockers.append(f"{label} p95 {p95:.1f}ms exceeds {threshold:.1f}ms")
+                blockers.append(
+                    f"{label} p95 {p95:.1f}ms exceeds {threshold:.1f}ms"
+                )
 
     return blockers, notes
 
