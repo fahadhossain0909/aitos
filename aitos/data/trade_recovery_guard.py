@@ -12,6 +12,7 @@ from aitos.logging_setup import get_logger
 logger = get_logger("aitos.data.trade_recovery_guard")
 
 DEFAULT_MAX_SOURCE_AGE_SECONDS = 15.0
+DEFAULT_MAX_FUTURE_SKEW_SECONDS = 2.0
 
 
 def _utc(value: datetime) -> datetime:
@@ -26,6 +27,7 @@ def validate_recovery_window(
     previous_trade_id: int = -1,
     previous_source_timestamp: datetime | None = None,
     max_source_age_seconds: float = DEFAULT_MAX_SOURCE_AGE_SECONDS,
+    max_future_skew_seconds: float = DEFAULT_MAX_FUTURE_SKEW_SECONDS,
     now: datetime | None = None,
 ) -> tuple[list[Any], int]:
     """Accept only fresh, ID- and timestamp-monotonic recovery trades."""
@@ -49,7 +51,11 @@ def validate_recovery_window(
         if last_timestamp is not None and timestamp < last_timestamp:
             rejected += 1
             continue
-        if (reference - timestamp).total_seconds() > max_source_age_seconds:
+        age_seconds = (reference - timestamp).total_seconds()
+        if age_seconds < -max(0.0, max_future_skew_seconds):
+            rejected += 1
+            continue
+        if age_seconds > max_source_age_seconds:
             rejected += 1
             continue
         accepted.append(trade)
