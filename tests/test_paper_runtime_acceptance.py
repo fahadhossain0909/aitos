@@ -112,7 +112,6 @@ def test_acceptance_gate_rejects_transport_churn_and_latency(monkeypatch):
     assert any("event-loop max lag" in item for item in blockers)
 
 
-
 def test_acceptance_gate_rejects_redis_pending_and_lag(monkeypatch):
     monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
     groups = _redis_groups()
