@@ -548,6 +548,12 @@ class OpportunityScanner(AITOSModule):
         self._initialized = True
 
     async def health_check(self) -> HealthStatus:
+        now = datetime.now(timezone.utc)
+        live_states = {
+            symbol: state
+            for symbol in self._symbols
+            if (state := self._live_cache.snapshot(symbol)) is not None
+        }
         return HealthStatus(
             module_id=self.module_id,
             status=(
@@ -561,19 +567,41 @@ class OpportunityScanner(AITOSModule):
                 "symbols_tracked": len(self._symbols),
                 "footprint_tick_sizes_loaded": len(self._footprint_tick_sizes),
                 "amt_symbols": len(self._amt_engines),
-                "live_state_symbols": sum(
-                    1 for s in self._symbols if self._live_cache.snapshot(s) is not None
-                ),
-                "live_state_symbols_by_symbol": [
-                    symbol
-                    for symbol in self._symbols
-                    if self._live_cache.snapshot(symbol) is not None
-                ],
+                "live_state_symbols": len(live_states),
+                "live_state_symbols_by_symbol": list(live_states),
                 "live_trade_events_by_symbol": {
                     symbol: len(state.trades)
-                    for symbol in self._symbols
-                    if (state := self._live_cache.snapshot(symbol)) is not None
-                    and state.trades
+                    for symbol, state in live_states.items()
+                    if state.trades
+                },
+                "live_book_symbols": [
+                    symbol
+                    for symbol, state in live_states.items()
+                    if state.order_book is not None
+                ],
+                "live_book_age_ms_by_symbol": {
+                    symbol: round(
+                        max(
+                            0.0,
+                            (
+                                now - (state.last_book_source_at or state.last_book_at)
+                            ).total_seconds()
+                            * 1000.0,
+                        ),
+                        3,
+                    )
+                    for symbol, state in live_states.items()
+                    if state.last_book_source_at is not None or state.last_book_at is not None
+                },
+                "depth_event_history_by_symbol": {
+                    symbol: len(state.depth_event_history)
+                    for symbol, state in live_states.items()
+                    if state.depth_event_history
+                },
+                "stale_book_rejections_by_symbol": {
+                    symbol: state.stale_book_rejections
+                    for symbol, state in live_states.items()
+                    if state.stale_book_rejections
                 },
                 "hawkes_models": self._a_stat_bridge.engine.hawkes_model_status(),
                 "live_hawkes": {
