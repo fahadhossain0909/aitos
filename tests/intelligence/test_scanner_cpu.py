@@ -115,8 +115,8 @@ async def test_spawned_cpu_worker_matches_inline_feature_results():
     assert actual == expected
 
 
-def test_scanner_cpu_executor_is_bounded_to_one_spawned_worker():
-    assert get_scanner_cpu_executor()._max_workers == 1
+def test_scanner_cpu_executor_matches_bounded_scan_parallelism():
+    assert get_scanner_cpu_executor()._max_workers == 2
 
 
 @pytest.mark.asyncio
