@@ -173,11 +173,6 @@ class DataIngestionService(_LegacyDataIngestionService):
                 book_interval_seconds=1.0,
                 historical_orderbook_levels=historical_orderbook_levels,
                 historical_trade_symbols=DEEP_HISTORICAL_SYMBOLS,
-                # One durable writer coalesces the shared queue before ClickHouse.
-                # Multiple workers split low-volume streams into singleton INSERTs
-                # and amplify server contention under event-loop pressure.
-                workers=1,
-                batch_wait_seconds=0.1,
             )
             if self._deep_history_enabled:
                 deep_adapter = BinanceCanonicalMarketDataAdapter(
