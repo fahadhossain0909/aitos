@@ -167,7 +167,7 @@ async def test_only_btc_ltc_books_enter_history_queue():
     )
 
     assert sink.snapshot()["queue_depth"] == 1
-    assert sink._book_queue.get_nowait()[0].symbol == "BTCUSDT"
+    assert sink._queue.get_nowait()[0].symbol == "BTCUSDT"
 
 
 @pytest.mark.asyncio
@@ -429,51 +429,3 @@ async def test_persistence_failure_propagates_to_redis_handler_for_retry():
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 
-
-@pytest.mark.asyncio
-async def test_book_snapshots_batch_on_separate_historical_queue():
-    repo = FakeRepository()
-    sink = CanonicalMarketDataPersistenceSink(
-        None,
-        repo,
-        workers=1,
-        book_batch_wait_seconds=0.02,
-        book_interval_seconds=0.1,
-    )
-    worker = asyncio.create_task(
-        sink._worker(
-            "book-snapshot",
-            queue=sink._book_queue,
-            batch_wait_seconds=sink._book_batch_wait,
-        )
-    )
-    try:
-        first = event(
-            MarketEventType.BOOK_SNAPSHOT,
-            {
-                "bids": [{"price": 99.0, "quantity": 2.0}],
-                "asks": [{"price": 101.0, "quantity": 2.0}],
-                "last_update_id": 21,
-            },
-            symbol="BTCUSDT",
-        )
-        second = event(
-            MarketEventType.BOOK_SNAPSHOT,
-            {
-                "bids": [{"price": 1999.0, "quantity": 2.0}],
-                "asks": [{"price": 2001.0, "quantity": 2.0}],
-                "last_update_id": 22,
-            },
-            symbol="LTCUSDT",
-        )
-        first_done = await sink._enqueue(first)
-        second_done = await sink._enqueue(second)
-        await asyncio.gather(first_done, second_done)
-
-        assert repo.versioned_batch_calls == 1
-        assert repo.versioned_events == [first, second]
-        assert len(repo.books) == 2
-        assert sink.snapshot()["book_queue_depth"] == 0
-    finally:
-        worker.cancel()
-        await asyncio.gather(worker, return_exceptions=True)
