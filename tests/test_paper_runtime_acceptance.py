@@ -128,4 +128,7 @@ def test_acceptance_gate_fails_closed_on_incomplete_redis_metrics(monkeypatch):
     groups = _redis_groups()
     groups[0]["lag"] = None
     blockers, _ = evaluate(_healthy_payload(), _diagnostics(), [], groups)
-    assert any("incomplete Redis consumer-group pending/lag evidence" in item for item in blockers)
+    assert any(
+        "incomplete Redis consumer-group pending/lag evidence" in item
+        for item in blockers
+    )
