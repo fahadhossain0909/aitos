@@ -191,9 +191,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                             chunk = messages[offset : offset + max_in_flight]
                             await asyncio.gather(
                                 *(
-                                    _process_entry(
-                                        returned_stream, entry_id, fields
-                                    )
+                                    _process_entry(returned_stream, entry_id, fields)
                                     for entry_id, fields in chunk
                                 )
                             )
