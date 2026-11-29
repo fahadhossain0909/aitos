@@ -116,6 +116,28 @@ def _redis_group_metrics() -> tuple[list[dict[str, Any]] | None, str | None]:
     return groups, None
 
 
+def _check_latency(
+    blockers: list[str],
+    notes: list[str],
+    label: str,
+    stats: Any,
+    threshold_ms: float,
+    metric: str = "p95_ms",
+) -> None:
+    if not isinstance(stats, dict):
+        blockers.append(f"missing {label} latency evidence")
+        return
+    value = stats.get(metric)
+    if not isinstance(value, (int, float)):
+        blockers.append(f"missing {label} {metric} telemetry")
+        return
+    notes.append(f"{label}_{metric}={float(value):.1f}ms")
+    if float(value) > threshold_ms:
+        blockers.append(
+            f"{label} {metric} {float(value):.1f}ms exceeds {threshold_ms:.1f}ms"
+        )
+
+
 def evaluate(
     health: dict[str, Any],
     diagnostics: list[dict[str, Any]],
@@ -145,7 +167,34 @@ def evaluate(
     )
     max_redis_pending = int(os.getenv("AITOS_ACCEPTANCE_MAX_REDIS_PENDING", "500"))
     max_redis_lag = int(os.getenv("AITOS_ACCEPTANCE_MAX_REDIS_LAG", "1000"))
-    max_ws_ping_rtt = float(os.getenv("AITOS_ACCEPTANCE_MAX_WS_PING_RTT_MS", "15000"))
+    max_ws_ping_rtt = float(os.getenv("AITOS_ACCEPTANCE_MAX_WS_PING_RTT_MS", "5000"))
+    max_event_loop_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_EVENT_LOOP_P95_MS", "100")
+    )
+    max_event_loop_p99 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_EVENT_LOOP_P99_MS", "500")
+    )
+    max_redis_publish_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_REDIS_PUBLISH_P95_MS", "100")
+    )
+    max_redis_execute_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_REDIS_EXECUTE_P95_MS", "100")
+    )
+    max_persistence_queue_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_PERSISTENCE_QUEUE_P95_MS", "250")
+    )
+    max_persistence_batch_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_PERSISTENCE_BATCH_P95_MS", "2000")
+    )
+    max_trade_persist_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_TRADE_PERSIST_P95_MS", "1500")
+    )
+    max_book_persist_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_BOOK_PERSIST_P95_MS", "2000")
+    )
+    max_analytics_persist_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_ANALYTICS_PERSIST_P95_MS", "1500")
+    )
 
     if len(diagnostics) < minimum_samples:
         blockers.append(
@@ -303,6 +352,87 @@ def evaluate(
                 f"event-loop max lag {float(lag):.1f}ms exceeds "
                 f"{max_event_loop_lag:.1f}ms"
             )
+
+    contention = event_bus.get("runtime_contention", {})
+    contention_loop = (
+        contention.get("event_loop", {}) if isinstance(contention, dict) else {}
+    )
+    _check_latency(
+        blockers, notes, "event-loop", contention_loop, max_event_loop_p95
+    )
+    _check_latency(
+        blockers,
+        notes,
+        "event-loop",
+        contention_loop,
+        max_event_loop_p99,
+        metric="p99_ms",
+    )
+
+    publisher = event_bus.get("publisher", {})
+    if not isinstance(publisher, dict):
+        publisher = {}
+    _check_latency(
+        blockers,
+        notes,
+        "Redis publisher",
+        publisher.get("total_latency"),
+        max_redis_publish_p95,
+    )
+    _check_latency(
+        blockers,
+        notes,
+        "Redis execute",
+        publisher.get("redis_execute_latency"),
+        max_redis_execute_p95,
+    )
+
+    ingestion = _module(health, "data-ingestion-service")
+    persistence = ingestion.get("canonical_persistence", {})
+    if not isinstance(persistence, dict):
+        persistence = {}
+    _check_latency(
+        blockers,
+        notes,
+        "canonical persistence queue",
+        persistence.get("queue_wait"),
+        max_persistence_queue_p95,
+    )
+    _check_latency(
+        blockers,
+        notes,
+        "canonical persistence batch",
+        persistence.get("batch_write"),
+        max_persistence_batch_p95,
+    )
+    table_latency = persistence.get("table_write_latency", {})
+    if not isinstance(table_latency, dict):
+        table_latency = {}
+    _check_latency(
+        blockers,
+        notes,
+        "trade persistence",
+        table_latency.get("trade_ticks"),
+        max_trade_persist_p95,
+    )
+    _check_latency(
+        blockers,
+        notes,
+        "order-book persistence",
+        table_latency.get("order_book_snapshots"),
+        max_book_persist_p95,
+    )
+    analytics_persistence = _module(health, "market-os-persistence")
+    analytics_tables = analytics_persistence.get("table_write_latency", {})
+    if not isinstance(analytics_tables, dict):
+        analytics_tables = {}
+    _check_latency(
+        blockers,
+        notes,
+        "analytics persistence",
+        analytics_tables.get("live_analytics_events"),
+        max_analytics_persist_p95,
+    )
 
     traces = e2e.get("recent_traces", [])
     by_topic: dict[str, list[float]] = {"market.book.snapshot": [], "market.trade": []}
