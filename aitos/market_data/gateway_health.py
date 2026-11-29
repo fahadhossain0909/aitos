@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 
 @dataclass(slots=True)
@@ -32,6 +33,8 @@ class GatewayHealth:
     last_accepted_at: datetime | None = None
     last_published_at: datetime | None = None
     last_error: str | None = None
+    _stale_window: deque[tuple[datetime, bool]] = field(default_factory=deque, repr=False)
+    _stale_window_seconds: float = field(default=60.0, repr=False)
     _idle_timeout_reconnect_pending: bool = field(default=False, repr=False)
     _updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -41,7 +44,22 @@ class GatewayHealth:
         self.last_event_at = now
         if source_at is not None:
             self.last_event_source_at = source_at
+        self._stale_window.append((now, False))
+        self._prune_stale_window(now)
         self._updated_at = now
+
+    def _prune_stale_window(self, now: datetime) -> None:
+        cutoff = now - timedelta(seconds=self._stale_window_seconds)
+        while self._stale_window and self._stale_window[0][0] < cutoff:
+            self._stale_window.popleft()
+
+    @property
+    def stale_event_ratio_60s(self) -> float:
+        now = datetime.now(timezone.utc)
+        self._prune_stale_window(now)
+        if not self._stale_window:
+            return 0.0
+        return sum(1 for _, stale in self._stale_window if stale) / len(self._stale_window)
 
     def record_accept(self) -> None:
         self.accepted_events += 1
@@ -52,6 +70,11 @@ class GatewayHealth:
         self.rejected_events += 1
         if stage == "stale_websocket":
             self.stale_events += 1
+            now = datetime.now(timezone.utc)
+            self._prune_stale_window(now)
+            if self._stale_window:
+                timestamp, _ = self._stale_window[-1]
+                self._stale_window[-1] = (timestamp, True)
         self.record_error(stage, message)
 
     def record_freshness_drop(self, message: str) -> None:
@@ -129,6 +152,8 @@ class GatewayHealth:
             "freshness_drops": self.freshness_drops,
             "backpressure_events": self.backpressure_events,
             "stale_events": self.stale_events,
+            "stale_window_samples": len(self._stale_window),
+            "stale_event_ratio_60s": self.stale_event_ratio_60s,
             "source_age_ms": self._age_ms(
                 now, self.last_event_source_at or self.last_event_at
             ),
