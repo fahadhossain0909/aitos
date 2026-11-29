@@ -57,6 +57,7 @@ class EventBusProtocol(Protocol):
         handler: EventHandler,
         group: str = "default",
         start_id: str = "0",
+        max_in_flight: int = 1,
     ) -> SubscriptionProtocol: ...
 
     async def request_reply(
