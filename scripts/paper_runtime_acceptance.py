@@ -144,6 +144,9 @@ def evaluate(
     )
     max_redis_pending = int(os.getenv("AITOS_ACCEPTANCE_MAX_REDIS_PENDING", "500"))
     max_redis_lag = int(os.getenv("AITOS_ACCEPTANCE_MAX_REDIS_LAG", "1000"))
+    max_ws_ping_rtt = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_WS_PING_RTT_MS", "15000")
+    )
 
     if len(diagnostics) < minimum_samples:
         blockers.append(
@@ -203,16 +206,30 @@ def evaluate(
         blockers.append("missing Binance WebSocket transport telemetry")
         transport = {}
     transport_state = str(transport.get("state", "unknown")).lower()
-    if transport_state in {"error", "degraded", "reconnecting"}:
+    if transport_state != "connected":
         blockers.append(f"Binance transport state is {transport_state}")
-    abnormal = int(transport.get("abnormal_close_count", 0) or 0)
-    handshakes = int(transport.get("successful_handshakes", 0) or 0)
-    if handshakes and abnormal / handshakes > 0.10:
+    abnormal = transport.get("abnormal_close_count")
+    handshakes = transport.get("successful_handshakes")
+    if not isinstance(abnormal, (int, float)) or not isinstance(
+        handshakes, (int, float)
+    ) or handshakes <= 0:
+        blockers.append("missing Binance WebSocket handshake/close counters")
+    elif abnormal / handshakes > 0.10:
         blockers.append(
-            f"abnormal WebSocket close ratio {abnormal}/{handshakes} "
+            f"abnormal WebSocket close ratio {int(abnormal)}/{int(handshakes)} "
             f"({100 * abnormal / handshakes:.1f}%) exceeds 10%"
         )
+    ping_rtt = transport.get("max_ping_rtt_ms")
+    if not isinstance(ping_rtt, (int, float)):
+        blockers.append("missing maximum WebSocket ping RTT telemetry")
+    elif float(ping_rtt) > max_ws_ping_rtt:
+        blockers.append(
+            f"maximum WebSocket ping RTT {float(ping_rtt):.1f}ms exceeds "
+            f"{max_ws_ping_rtt:.1f}ms"
+        )
 
+    if not runtime_events:
+        blockers.append("missing structured runtime log evidence")
     ws_errors = sum(
         1
         for row in runtime_events
