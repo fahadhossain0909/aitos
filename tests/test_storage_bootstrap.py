@@ -4,6 +4,7 @@ from pathlib import Path
 SCRIPT = Path("scripts/bootstrap_storage.sh").read_text(encoding="utf-8")
 ENV = Path(".env.example").read_text(encoding="utf-8")
 WORKFLOW = Path(".github/workflows/staging-cd.yml").read_text(encoding="utf-8")
+DEPLOY_SCRIPT = Path("scripts/deploy_staging_remote.sh").read_text(encoding="utf-8")
 
 
 def test_storage_bootstrap_selects_root_or_external_uuid_without_implicit_fallback() -> (
@@ -33,10 +34,11 @@ def test_storage_bootstrap_supports_optional_sudo_password_without_persisting_it
     assert "sudo -S -p ''" in SCRIPT
     assert "printf '%s\\n' \"$AITOS_SUDO_PASSWORD\"" in SCRIPT
     assert "AITOS_SUDO_PASSWORD" not in ENV
-    assert (
-        "AITOS_SUDO_PASSWORD"
-        not in WORKFLOW.split("cat > .env << ENVEOF", 1)[1].split("ENVEOF", 1)[0]
-    )
+    assert "unset AITOS_SUDO_PASSWORD" in DEPLOY_SCRIPT
+    env_block = DEPLOY_SCRIPT.split("cat > .env << ENVEOF", 1)[1].split(
+        "ENVEOF", 1
+    )[0]
+    assert "AITOS_SUDO_PASSWORD" not in env_block
 
 
 def test_storage_environment_contract_exists() -> None:
@@ -55,12 +57,16 @@ def test_storage_environment_contract_exists() -> None:
 def test_staging_workflow_accepts_optional_external_uuid_and_sudo_secret() -> None:
     assert "AITOS_DATA_DISK_UUID: ${{ secrets.AITOS_DATA_DISK_UUID }}" in WORKFLOW
     assert "AITOS_SUDO_PASSWORD: ${{ secrets.AITOS_SUDO_PASSWORD }}" in WORKFLOW
-    assert "AITOS_DATA_DISK_UUID:=}" in WORKFLOW
-    assert "Storage mode: OS root filesystem UUID" in WORKFLOW
-    assert "Storage mode: external UUID" in WORKFLOW
-    assert '[ "$DATA_UUID" = "$ROOT_UUID" ]' in WORKFLOW
-    assert '[ "$DATA_UUID" = "$AITOS_DATA_DISK_UUID" ]' in WORKFLOW
+    assert "envs: AITOS_DATA_ROOT" in WORKFLOW
+    assert "script_path: scripts/deploy_staging_remote.sh" in WORKFLOW
+    assert "${{ github.sha }}" in WORKFLOW
+    assert "AITOS_DATA_DISK_UUID:=}" in DEPLOY_SCRIPT
+    assert "Storage mode: OS root filesystem UUID" in DEPLOY_SCRIPT
+    assert "Storage mode: external UUID" in DEPLOY_SCRIPT
+    assert '[ "$DATA_UUID" = "$ROOT_UUID" ]' in DEPLOY_SCRIPT
+    assert '[ "$DATA_UUID" = "$AITOS_DATA_DISK_UUID" ]' in DEPLOY_SCRIPT
     assert "AITOS_ALLOW_BOOT_DISK_DATA" not in WORKFLOW
+    assert "AITOS_ALLOW_BOOT_DISK_DATA" not in DEPLOY_SCRIPT
 
 
 def test_staging_enable_switch_requires_manual_confirmation() -> None:
