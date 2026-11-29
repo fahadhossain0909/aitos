@@ -402,8 +402,9 @@ class MarketDataBus:
             isinstance(max_in_flight, bool)
             or not isinstance(max_in_flight, int)
             or max_in_flight < 1
+            or max_in_flight > 32
         ):
-            raise ValueError("max_in_flight must be a positive integer")
+            raise ValueError("max_in_flight must be between 1 and 32")
         channel = channel_for(event_type, market_type)
 
         async def _handle(event: Event) -> Any:
