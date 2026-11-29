@@ -205,3 +205,23 @@ def test_acceptance_gate_rejects_event_loop_and_storage_tail_latency(monkeypatch
     assert any("canonical persistence queue p95_ms" in item for item in blockers)
     assert any("canonical persistence batch p95_ms" in item for item in blockers)
     assert any("analytics persistence p95_ms" in item for item in blockers)
+
+
+
+def test_acceptance_gate_requires_core_symbol_sample_coverage(monkeypatch):
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_CORE_SYMBOL_SAMPLES", "5")
+    diagnostics = [
+        {
+            "message": "paper signal diagnostics",
+            "symbol": "BTCUSDT",
+            "live_fresh": True,
+            "market_source": "websocket",
+            "depth_ofi_available": True,
+        }
+        for _ in range(10)
+    ]
+    blockers, _ = evaluate(
+        _healthy_payload(), diagnostics, [], _redis_groups()
+    )
+    assert any("ETHUSDT has insufficient scanner evidence" in item for item in blockers)
