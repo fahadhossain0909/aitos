@@ -120,3 +120,12 @@ def test_acceptance_gate_rejects_redis_pending_and_lag(monkeypatch):
     blockers, _ = evaluate(_healthy_payload(), _diagnostics(), [], groups)
     assert any("Redis consumer-group pending" in item for item in blockers)
     assert any("Redis consumer-group lag" in item for item in blockers)
+
+
+
+def test_acceptance_gate_fails_closed_on_incomplete_redis_metrics(monkeypatch):
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
+    groups = _redis_groups()
+    groups[0]["lag"] = None
+    blockers, _ = evaluate(_healthy_payload(), _diagnostics(), [], groups)
+    assert any("incomplete Redis consumer-group pending/lag evidence" in item for item in blockers)
