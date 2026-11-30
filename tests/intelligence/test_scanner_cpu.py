@@ -144,7 +144,6 @@ async def test_event_loop_lag_probe_detects_synchronous_scan_stall():
     assert lag_ms >= 30.0
 
 
-
 @pytest.mark.asyncio
 async def test_cpu_executor_stage_timings_are_observable():
     from aitos.forensics.data_flow_registry import get_data_flow_registry
