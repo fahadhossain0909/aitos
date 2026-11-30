@@ -428,4 +428,3 @@ async def test_persistence_failure_propagates_to_redis_handler_for_retry():
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
-
