@@ -1,8 +1,8 @@
 from dataclasses import replace
+from datetime import datetime, timezone
 from types import MappingProxyType
 
 import pytest
-from datetime import datetime, timezone
 
 from aitos.exchange.orderbook import DepthUpdate, LocalOrderBook
 from aitos.intelligence.liquidity import depth_event_flow_analysis
