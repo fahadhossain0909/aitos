@@ -30,16 +30,26 @@ class AsyncTTLCache(Generic[K, V]):
         self._inflight: dict[K, asyncio.Task[V]] = {}
 
     async def get_or_fetch(self, key: K, fetch: Callable[[], Awaitable[V]]) -> V:
+        value, _ = await self.get_or_fetch_with_status(key, fetch)
+        return value
+
+    async def get_or_fetch_with_status(
+        self, key: K, fetch: Callable[[], Awaitable[V]]
+    ) -> tuple[V, str]:
+        """Return the value plus hit/miss/coalesced status for telemetry."""
         cached = self._values.get(key)
         if cached is not None and time.monotonic() < cached[0]:
             self._values.move_to_end(key)
-            return cached[1]
+            return cached[1], "hit"
         task = self._inflight.get(key)
         if task is None:
+            status = "miss"
             task = asyncio.create_task(fetch(), name="aitos-context-cache-fetch")
             self._inflight[key] = task
             task.add_done_callback(lambda completed: self._finish_fetch(key, completed))
-        return await asyncio.shield(task)
+        else:
+            status = "coalesced"
+        return await asyncio.shield(task), status
 
     def _finish_fetch(self, key: K, task: asyncio.Task[V]) -> None:
         """Store successful results and clear single-flight state after completion."""

@@ -544,3 +544,46 @@ async def test_scan_symbol_cancels_idle_event_loop_lag_probe(monkeypatch, event_
     assert probe_cancelled.is_set()
 
     await scanner.shutdown()
+
+
+
+@pytest.mark.asyncio
+async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+
+    registry = get_data_flow_registry()
+    registry.reset()
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+    )
+    await scanner.initialize({})
+
+    await scanner.scan_symbol("BTCUSDT")
+    stages = {
+        "scanner_rest_klines",
+        "scanner_rest_trades",
+        "scanner_rest_order_book",
+        "scanner_funding_context",
+        "scanner_open_interest_context",
+    }
+    snapshots = {stage: registry.snapshot_stage(stage, "BTCUSDT") for stage in stages}
+    assert snapshots["scanner_rest_klines"].latency_sample_count == 1
+    assert snapshots["scanner_rest_trades"].latency_sample_count == 1
+    assert snapshots["scanner_rest_order_book"].latency_sample_count == 1
+    assert snapshots["scanner_funding_context"].latency_sample_count == 1
+    assert snapshots["scanner_open_interest_context"].latency_sample_count == 1
+
+    await scanner.scan_symbol("BTCUSDT")
+    funding = registry.recent_traces(limit=20, symbol="BTCUSDT")
+    funding_statuses = [
+        item.get("cache_status")
+        for item in funding
+        if item.get("stage") == "scanner_funding_context"
+    ]
+    assert "miss" in funding_statuses
+    assert "hit" in funding_statuses
+
+    await scanner.shutdown()

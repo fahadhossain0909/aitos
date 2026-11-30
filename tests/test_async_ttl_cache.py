@@ -82,3 +82,52 @@ async def test_cancelled_waiter_does_not_poison_completed_fetch():
     await asyncio.sleep(0)
     assert await cache.get_or_fetch("BTCUSDT", fetch) == 13
     assert calls == 1
+
+
+
+@pytest.mark.asyncio
+async def test_cache_reports_miss_then_hit():
+    cache = AsyncTTLCache[str, int](ttl_seconds=1.0)
+    calls = 0
+
+    async def fetch():
+        nonlocal calls
+        calls += 1
+        return 21
+
+    first, first_status = await cache.get_or_fetch_with_status("BTCUSDT", fetch)
+    second, second_status = await cache.get_or_fetch_with_status("BTCUSDT", fetch)
+
+    assert (first, second) == (21, 21)
+    assert first_status == "miss"
+    assert second_status == "hit"
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_cache_reports_coalesced_concurrent_miss():
+    cache = AsyncTTLCache[str, int](ttl_seconds=1.0)
+    release = asyncio.Event()
+    started = asyncio.Event()
+    statuses = []
+
+    async def fetch():
+        started.set()
+        await release.wait()
+        return 34
+
+    first = asyncio.create_task(
+        cache.get_or_fetch_with_status("BTCUSDT", fetch)
+    )
+    await started.wait()
+    second = asyncio.create_task(
+        cache.get_or_fetch_with_status("BTCUSDT", fetch)
+    )
+    await asyncio.sleep(0)
+    release.set()
+    values = await asyncio.gather(first, second)
+    statuses.extend(status for _, status in values)
+
+    assert [value for value, _ in values] == [34, 34]
+    assert statuses.count("miss") == 1
+    assert statuses.count("coalesced") == 1

@@ -90,6 +90,98 @@ async def _measure_event_loop_lag(
 
 
 _ACTIVE_SCAN_TRACE_ID: ContextVar[str] = ContextVar("aitos_scan_trace_id", default="")
+
+def _record_scanner_stage(
+    stage: str,
+    symbol: str,
+    latency_ms: float,
+    *,
+    failed: bool = False,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    """Record bounded scanner-stage timings; diagnostics never affect results."""
+    try:
+        from aitos.forensics.data_flow_hooks import (
+            note_trace,
+            record_error,
+            record_input,
+            record_output,
+        )
+
+        record_input(stage, symbol=symbol)
+        record_output(stage, symbol=symbol, latency_ms=max(0.0, latency_ms))
+        if failed:
+            record_error(stage, symbol=symbol, issue="processing_error")
+        trace_extra = {"phase": "failed" if failed else "completed"}
+        if extra:
+            trace_extra.update(extra)
+        note_trace(
+            trace_id=_ACTIVE_SCAN_TRACE_ID.get() or None,
+            stage=stage,
+            symbol=symbol,
+            latency_ms=max(0.0, latency_ms),
+            extra=trace_extra,
+        )
+    except Exception:
+        pass
+
+
+async def _timed_scanner_await(
+    stage: str,
+    symbol: str,
+    awaitable: Any,
+    *,
+    extra: dict[str, Any] | None = None,
+) -> Any:
+    """Time one exchange I/O call while preserving original exceptions."""
+    started = time.perf_counter()
+    try:
+        result = await awaitable
+    except Exception:
+        _record_scanner_stage(
+            stage,
+            symbol,
+            (time.perf_counter() - started) * 1000.0,
+            failed=True,
+            extra=extra,
+        )
+        raise
+    _record_scanner_stage(
+        stage,
+        symbol,
+        (time.perf_counter() - started) * 1000.0,
+        extra=extra,
+    )
+    return result
+
+
+async def _timed_scanner_context(
+    stage: str,
+    symbol: str,
+    cache: AsyncTTLCache[str, Any],
+    fetch: Any,
+) -> Any:
+    """Measure cache wait/fetch and retain cache-hit provenance in trace data."""
+    started = time.perf_counter()
+    try:
+        value, cache_status = await cache.get_or_fetch_with_status(symbol, fetch)
+    except Exception:
+        _record_scanner_stage(
+            stage,
+            symbol,
+            (time.perf_counter() - started) * 1000.0,
+            failed=True,
+        )
+        raise
+    _record_scanner_stage(
+        stage,
+        symbol,
+        (time.perf_counter() - started) * 1000.0,
+        extra={"cache_status": cache_status},
+    )
+    return value
+
+
 TOPIC_SCAN_COMPLETE = "market.opportunity_scanned"
 DEFAULT_WEIGHTS: dict[str, float] = {
     "trend_strength": 0.10,
@@ -953,8 +1045,13 @@ class OpportunityScanner(AITOSModule):
         self, symbol: str, reference_klines: list | None = None
     ) -> ScanCandidate | None:
         self._require_initialized()
-        klines = await self._exchange.fetch_klines(
-            symbol, self._timeframe, limit=self._kline_lookback
+        klines = await _timed_scanner_await(
+            "scanner_rest_klines",
+            symbol,
+            self._exchange.fetch_klines(
+                symbol, self._timeframe, limit=self._kline_lookback
+            ),
+            extra={"timeframe": self._timeframe},
         )
         # REST may return the currently-forming candle. Structural signals
         # must be evaluated only on completed bars, irrespective of source.
@@ -1022,25 +1119,45 @@ class OpportunityScanner(AITOSModule):
                 order_book = live_book
                 market_source = "websocket_live_state"
             else:
-                order_book = await self._exchange.fetch_order_book(symbol, limit=20)
+                order_book = await _timed_scanner_await(
+                    "scanner_rest_order_book",
+                    symbol,
+                    self._exchange.fetch_order_book(symbol, limit=20),
+                    extra={"market_source": "websocket_trades_rest_book"},
+                )
                 market_source = "websocket_trades_rest_book"
         else:
-            trades = await self._exchange.fetch_recent_trades(
-                symbol, limit=self._trade_lookback
+            trades = await _timed_scanner_await(
+                "scanner_rest_trades",
+                symbol,
+                self._exchange.fetch_recent_trades(
+                    symbol, limit=self._trade_lookback
+                ),
             )
             if live_book_fresh and live_book is not None:
                 order_book = live_book
                 market_source = "rest_trades_websocket_book"
             else:
-                order_book = await self._exchange.fetch_order_book(symbol, limit=20)
+                order_book = await _timed_scanner_await(
+                    "scanner_rest_order_book",
+                    symbol,
+                    self._exchange.fetch_order_book(symbol, limit=20),
+                    extra={"market_source": "rest_fallback"},
+                )
                 market_source = "rest_fallback"
         # Per-symbol TTL caches coalesce concurrent scans and remove repeated REST I/O.
         funding, oi_current = await asyncio.gather(
-            self._funding_cache.get_or_fetch(
-                symbol, lambda: self._exchange.fetch_funding_rate(symbol)
+            _timed_scanner_context(
+                "scanner_funding_context",
+                symbol,
+                self._funding_cache,
+                lambda: self._exchange.fetch_funding_rate(symbol),
             ),
-            self._open_interest_cache.get_or_fetch(
-                symbol, lambda: self._exchange.fetch_open_interest(symbol)
+            _timed_scanner_context(
+                "scanner_open_interest_context",
+                symbol,
+                self._open_interest_cache,
+                lambda: self._exchange.fetch_open_interest(symbol),
             ),
         )
         oi_previous = self._last_oi.get(symbol)
