@@ -262,3 +262,24 @@ async def test_live_state_handler_latency_is_recorded_when_event_is_rejected():
     stage = registry.snapshot_stage("live_state_trade_handler", "BTCUSDT")
     assert stage.latency_sample_count == 1
     assert cache.snapshot("BTCUSDT").stale_trade_rejections == 1
+
+
+
+@pytest.mark.asyncio
+async def test_live_cache_order_flow_snapshot_tracks_only_accepted_trades():
+    cache = LiveScannerCache(None, ["BTCUSDT"], max_trades=2)
+    now = datetime.now(timezone.utc)
+    accepted = [
+        TradeTick("BTCUSDT", 1, 100.0, 2.0, TradeSide.BUY, False, now),
+        TradeTick("BTCUSDT", 2, 101.0, 1.0, TradeSide.SELL, True, now),
+        TradeTick("BTCUSDT", 3, 102.0, 3.0, TradeSide.BUY, False, now),
+    ]
+
+    for item in accepted:
+        await cache.accept_live_trade(item)
+
+    state = cache.snapshot("BTCUSDT")
+    assert state is not None
+    assert state.order_flow.trades == tuple(list(state.trades))
+    assert state.order_flow.snapshot().trade_count == 2
+    assert state.order_flow.snapshot().delta == pytest.approx(2.0)

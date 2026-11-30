@@ -66,7 +66,10 @@ def compute_amt_footprint_features(
 
 
 def compute_scanner_market_features(
-    klines: list[Any], trades: list[Any], max_trades: int
+    klines: list[Any],
+    trades: list[Any],
+    max_trades: int,
+    flow_features_override: Any | None = None,
 ) -> tuple[Any, Any, Any, Any, Any, float]:
     """Compute the scanner's synchronous market-feature bundle off-loop.
 
@@ -81,11 +84,11 @@ def compute_scanner_market_features(
     volatility_percentile = indicators.atr_percentile(klines)
     regime = indicators.classify_regime(klines)
     market_structure = indicators.analyze_market_structure(klines)
-    flow_features = (
-        OrderFlowEngine(max_trades=max(100, int(max_trades))).ingest_many(trades)
-        if trades
-        else None
-    )
+    flow_features = flow_features_override
+    if flow_features is None and trades:
+        flow_features = OrderFlowEngine(
+            max_trades=max(100, int(max_trades))
+        ).ingest_many(trades)
     candle_cvd = indicators.cvd_trend_score(klines)
     return (
         atr,
@@ -108,6 +111,7 @@ def compute_scanner_feature_bundle(
     ib_minutes: int,
     imbalance_threshold: float,
     min_level_volume: float,
+    flow_features_override: Any | None = None,
 ) -> tuple[Any, Any, Any, Any, Any, float, Any, Any]:
     """Compute all per-symbol CPU features in one process-pool round-trip.
 
@@ -116,7 +120,9 @@ def compute_scanner_feature_bundle(
     consolidates input serialization and worker scheduling without moving
     network I/O or mutable scanner state into the worker.
     """
-    core = compute_scanner_market_features(klines, trades, max_trades)
+    core = compute_scanner_market_features(
+        klines, trades, max_trades, flow_features_override
+    )
     if tick_size is None or not trades:
         return (*core, None, None)
     amt_context, footprint_signals = compute_amt_footprint_features(

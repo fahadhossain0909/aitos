@@ -217,3 +217,32 @@ async def test_spawned_worker_matches_consolidated_scanner_feature_bundle():
     actual = await run_scanner_cpu(compute_scanner_feature_bundle, *args)
 
     assert actual == expected
+
+
+
+def test_scanner_cpu_bundle_uses_precomputed_live_order_flow_features(monkeypatch):
+    from aitos.intelligence.order_flow_engine import OrderFlowEngine
+
+    klines, trades = _klines(), _trades()
+    engine = OrderFlowEngine(max_trades=500)
+    expected = engine.ingest_many(trades)
+
+    def unexpected_replay(*_args, **_kwargs):
+        raise AssertionError("live order-flow snapshot should avoid batch replay")
+
+    monkeypatch.setattr(OrderFlowEngine, "ingest_many", unexpected_replay)
+    bundle = compute_scanner_feature_bundle(
+        klines,
+        trades,
+        500,
+        None,
+        None,
+        None,
+        0.70,
+        60,
+        0.60,
+        0.0,
+        expected,
+    )
+
+    assert bundle[4] == expected

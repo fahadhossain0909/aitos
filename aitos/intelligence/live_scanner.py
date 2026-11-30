@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from aitos.core.contracts import Event
 from aitos.eventbus.redis_bus import EventBus, Subscription
 from aitos.intelligence.trade_depth_matcher import TradeDepthMatcher
+from aitos.intelligence.order_flow_engine import OrderFlowEngine
 from aitos.logging_setup import get_logger
 from aitos.market_data.bus import MarketDataBus, market_event_from_wire
 from aitos.market_data.contracts import MarketEventType, MarketSource
@@ -73,6 +74,7 @@ class LiveSymbolCache:
     depth_event_history: deque = field(default_factory=lambda: deque(maxlen=200))
     depth_history_gap_at_ms: int | None = None
     trade_depth_matcher: TradeDepthMatcher = field(default_factory=TradeDepthMatcher)
+    order_flow: OrderFlowEngine = field(default_factory=OrderFlowEngine)
     stale_trade_rejections: int = 0
     stale_book_rejections: int = 0
     duplicate_trade_rejections: int = 0
@@ -107,7 +109,10 @@ class LiveScannerCache:
     def _cache(self, symbol: str) -> LiveSymbolCache:
         symbol = symbol.upper()
         if symbol not in self._state:
-            self._state[symbol] = LiveSymbolCache(trades=deque(maxlen=self._max_trades))
+            self._state[symbol] = LiveSymbolCache(
+                trades=deque(maxlen=self._max_trades),
+                order_flow=OrderFlowEngine(max_trades=self._max_trades),
+            )
         return self._state[symbol]
 
     def snapshot(self, symbol: str) -> LiveSymbolCache | None:
@@ -287,6 +292,7 @@ class LiveScannerCache:
                 pass
             return
         state.trades.append(trade)
+        state.order_flow.ingest(trade)
         state.trade_depth_matcher.add_trade(trade)
         self._observe_hawkes_trade(trade, state)
         state.last_trade_at = received_at
@@ -425,6 +431,7 @@ class LiveScannerCache:
             state.duplicate_trade_rejections += 1
             return
         state.trades.append(trade)
+        state.order_flow.ingest(trade)
         state.trade_depth_matcher.add_trade(trade)
         self._observe_hawkes_trade(trade, state)
         state.last_trade_at = received_at
