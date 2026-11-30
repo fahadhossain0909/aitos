@@ -228,7 +228,6 @@ def test_legacy_depth_events_keep_diagnostic_score_but_are_not_live_available():
     assert result["freshness_ms"] == -1.0
 
 
-
 def test_order_book_from_dict_preserves_recursively_immutable_depth_event():
     book = _seed_book()
     depth_event = MappingProxyType(
@@ -237,9 +236,7 @@ def test_order_book_from_dict_preserves_recursively_immutable_depth_event():
             "ofi_raw": 1.25,
             "ofi_scale": 50.0,
             "reductions": (
-                MappingProxyType(
-                    {"side": "bid", "price": 100.0, "quantity": 2.0}
-                ),
+                MappingProxyType({"side": "bid", "price": 100.0, "quantity": 2.0}),
             ),
         }
     )
@@ -252,8 +249,6 @@ def test_order_book_from_dict_preserves_recursively_immutable_depth_event():
     assert restored.depth_event["reductions"] == [
         {"side": "bid", "price": 100.0, "quantity": 2.0}
     ]
-
-
 
 @pytest.mark.asyncio
 async def test_live_scanner_cache_retains_immutable_depth_event_payload():
@@ -275,9 +270,7 @@ async def test_live_scanner_cache_retains_immutable_depth_event_payload():
                 "event_time_ms": int(now.timestamp() * 1000),
                 "ofi_raw": 1.25,
                 "ofi_scale": 50.0,
-                "reductions": [
-                    {"side": "bid", "price": 100.0, "quantity": 2.0}
-                ],
+                "reductions": [{"side": "bid", "price": 100.0, "quantity": 2.0}],
             },
         },
     )
