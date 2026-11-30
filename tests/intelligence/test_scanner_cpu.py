@@ -142,3 +142,23 @@ async def test_event_loop_lag_probe_detects_synchronous_scan_stall():
     lag_ms = await lag_task
 
     assert lag_ms >= 30.0
+
+
+
+@pytest.mark.asyncio
+async def test_cpu_executor_stage_timings_are_observable():
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+
+    registry = get_data_flow_registry()
+    registry.reset()
+    args = (_klines(), _trades(), 500)
+    await run_scanner_cpu(compute_scanner_market_features, *args)
+
+    slot_wait = registry.snapshot_stage("scanner_cpu_slot_wait")
+    roundtrip = registry.snapshot_stage("scanner_cpu_executor_roundtrip")
+    assert slot_wait.output_count >= 1
+    assert slot_wait.latency_sample_count >= 1
+    assert slot_wait.latency_p50_ms is not None
+    assert roundtrip.output_count >= 1
+    assert roundtrip.latency_sample_count >= 1
+    assert roundtrip.latency_p50_ms is not None
