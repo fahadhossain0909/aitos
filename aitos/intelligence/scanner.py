@@ -551,7 +551,7 @@ class OpportunityScanner(AITOSModule):
             event_bus,
             self._symbols,
             max_trades=max(5000, trade_lookback),
-            order_flow_max_trades=max(100, trade_lookback),
+            order_flow_max_trades=max(1, trade_lookback),
             hawkes_engine=self._a_stat_bridge.engine,
         )
         self._last_scan_at = None

@@ -282,6 +282,6 @@ async def test_live_cache_order_flow_snapshot_tracks_only_accepted_trades():
 
     state = cache.snapshot("BTCUSDT")
     assert state is not None
-    assert state.order_flow.trades == tuple(list(state.trades))
+    assert state.order_flow.trades == tuple(list(state.trades)[-2:])
     assert state.order_flow.snapshot().trade_count == 2
     assert state.order_flow.snapshot().delta == pytest.approx(2.0)
