@@ -65,7 +65,11 @@ class CanonicalMarketDataPersistenceSink:
         )
         self._queue_enqueued_at: dict[int, float] = {}
         self._queue_wait_samples_ms: deque[float] = deque(maxlen=2048)
+        self._batch_fill_wait_samples_ms: deque[float] = deque(maxlen=2048)
         self._batch_write_samples_ms: deque[float] = deque(maxlen=2048)
+        self._durable_completion_samples_ms: deque[float] = deque(maxlen=2048)
+        self._failed_completion_samples_ms: deque[float] = deque(maxlen=2048)
+        self._batch_size_samples: deque[int] = deque(maxlen=2048)
         self._table_write_samples_ms: dict[str, deque[float]] = defaultdict(
             lambda: deque(maxlen=2048)
         )
@@ -260,38 +264,65 @@ class CanonicalMarketDataPersistenceSink:
     async def _worker(self, worker_id: int) -> None:
         while True:
             event, completion = await self._queue.get()
+            loop = asyncio.get_running_loop()
+            first_dequeued_at = loop.time()
+            first_queued_at = self._queue_enqueued_at.pop(
+                id(completion), first_dequeued_at
+            )
+            queued_at_values = [first_queued_at]
+            self._queue_wait_samples_ms.append(
+                max(0.0, first_dequeued_at - first_queued_at) * 1000.0
+            )
             batch = [event]
             completions = [completion]
             try:
-                deadline = asyncio.get_running_loop().time() + self._batch_wait
+                deadline = first_dequeued_at + self._batch_wait
                 while len(batch) < self._batch_size:
-                    timeout = max(0.0, deadline - asyncio.get_running_loop().time())
+                    timeout = max(0.0, deadline - loop.time())
                     if timeout == 0:
                         break
                     try:
                         next_event, next_completion = await asyncio.wait_for(
                             self._queue.get(), timeout
                         )
+                        next_dequeued_at = loop.time()
+                        next_queued_at = self._queue_enqueued_at.pop(
+                            id(next_completion), next_dequeued_at
+                        )
+                        self._queue_wait_samples_ms.append(
+                            max(0.0, next_dequeued_at - next_queued_at) * 1000.0
+                        )
+                        queued_at_values.append(next_queued_at)
                         batch.append(next_event)
                         completions.append(next_completion)
                     except asyncio.TimeoutError:
                         break
-                loop_now = asyncio.get_running_loop().time()
-                for future in completions:
-                    queued_at = self._queue_enqueued_at.pop(id(future), loop_now)
-                    self._queue_wait_samples_ms.append(
-                        max(0.0, loop_now - queued_at) * 1000.0
-                    )
+                write_started_at = loop.time()
+                self._batch_fill_wait_samples_ms.append(
+                    max(0.0, write_started_at - first_dequeued_at) * 1000.0
+                )
+                self._batch_size_samples.append(len(batch))
                 write_started = time.perf_counter()
                 try:
                     await self._persist_batch(batch)
                 except asyncio.CancelledError:
+                    failure = RuntimeError(
+                        "persistence worker cancelled before durable completion"
+                    )
+                    for future in completions:
+                        if not future.done():
+                            future.set_exception(failure)
                     raise
                 except Exception as exc:
                     self._batch_write_samples_ms.append(
                         (time.perf_counter() - write_started) * 1000.0
                     )
                     self._errors += len(batch)
+                    completed_at = loop.time()
+                    for queued_at in queued_at_values:
+                        self._failed_completion_samples_ms.append(
+                            max(0.0, completed_at - queued_at) * 1000.0
+                        )
                     for future in completions:
                         if not future.done():
                             future.set_exception(exc)
@@ -311,6 +342,11 @@ class CanonicalMarketDataPersistenceSink:
                     self._batch_write_samples_ms.append(
                         (time.perf_counter() - write_started) * 1000.0
                     )
+                    completed_at = loop.time()
+                    for queued_at in queued_at_values:
+                        self._durable_completion_samples_ms.append(
+                            max(0.0, completed_at - queued_at) * 1000.0
+                        )
                     self._processed += len(batch)
                     self._batches += 1
                     for future in completions:
@@ -474,7 +510,25 @@ class CanonicalMarketDataPersistenceSink:
             "queue_capacity": self._queue.maxsize,
             "total_queue_capacity": self._queue.maxsize,
             "queue_wait": self._latency_summary(self._queue_wait_samples_ms),
+            "batch_fill_wait": self._latency_summary(
+                self._batch_fill_wait_samples_ms
+            ),
             "batch_write": self._latency_summary(self._batch_write_samples_ms),
+            "durable_completion": self._latency_summary(
+                self._durable_completion_samples_ms
+            ),
+            "failed_completion": self._latency_summary(
+                self._failed_completion_samples_ms
+            ),
+            "batch_size_observed": {
+                "count": len(self._batch_size_samples),
+                "min": min(self._batch_size_samples)
+                if self._batch_size_samples
+                else None,
+                "max": max(self._batch_size_samples)
+                if self._batch_size_samples
+                else None,
+            },
             "table_write_latency": {
                 table: self._latency_summary(samples)
                 for table, samples in self._table_write_samples_ms.items()
