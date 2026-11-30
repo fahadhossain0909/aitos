@@ -445,7 +445,6 @@ def test_mark_connected_preserves_degraded_state_until_stale_ratio_recovers():
     assert gateway.state is GatewayState.CONNECTED
 
 
-
 @pytest.mark.asyncio
 async def test_gateway_separates_per_event_queue_wait_from_batch_fill_window():
     async def publish(_event):
