@@ -317,7 +317,6 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
     event_bus_cls._ordered_concurrency_installed = True
 
 
-
 def _record_consumer_timing(
     stage: str,
     latency_ms: float,
@@ -328,7 +327,11 @@ def _record_consumer_timing(
 ) -> None:
     """Best-effort stage timing; never let diagnostics affect event handling."""
     try:
-        from aitos.forensics.data_flow_hooks import note_trace, record_input, record_output
+        from aitos.forensics.data_flow_hooks import (
+            note_trace,
+            record_input,
+            record_output,
+        )
 
         symbol = str(
             getattr(event, "symbol", "")
