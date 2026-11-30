@@ -36,6 +36,7 @@ def test_compose_ci_validates_normalized_model_not_only_yaml_syntax():
     assert "scripts/validate_compose_policy.py" in source
     assert "AITOS_REQUIRE_DIGEST_IMAGES=true" in source
 
+
 def test_staging_validation_is_opt_in_with_short_default_and_bounded_profiles():
     source = (ROOT / ".github/workflows/staging-cd.yml").read_text(encoding="utf-8")
 
