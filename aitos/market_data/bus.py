@@ -166,17 +166,21 @@ class MarketDataBus:
             await dispatcher(event)
         except Exception:
             self._local_dispatch_errors += 1
-            logger.exception(
-                "in-process market-data fast path failed; Redis consumer remains fallback",
-                extra={
-                    "aitos_extra": {
-                        "symbol": symbol,
-                        "event_id": event.event_id,
-                        "event_type": event.event_type.value,
-                        "local_dispatch_errors": self._local_dispatch_errors,
-                    }
-                },
-            )
+            if (
+                self._local_dispatch_errors == 1
+                or self._local_dispatch_errors % 100 == 0
+            ):
+                logger.exception(
+                    "in-process market-data fast path failed; Redis consumer remains fallback",
+                    extra={
+                        "aitos_extra": {
+                            "symbol": symbol,
+                            "event_id": event.event_id,
+                            "event_type": event.event_type.value,
+                            "local_dispatch_errors": self._local_dispatch_errors,
+                        }
+                    },
+                )
             try:
                 from aitos.forensics.data_flow_hooks import record_error
 
@@ -312,22 +316,21 @@ class MarketDataBus:
                 schema_version=event.schema_version,
             )
         )
-        await self._dispatch_local(event)
+        redis_latency_ms = (time.perf_counter() - started) * 1000.0
         try:
             from aitos.forensics.data_flow_hooks import note_trace, record_output
             from aitos.forensics.data_flow_schema import PipelineStage
 
-            latency_ms = (time.perf_counter() - started) * 1000.0
             record_output(
                 PipelineStage.REDIS_PUBLISH.value,
                 symbol=symbol,
-                latency_ms=latency_ms,
+                latency_ms=redis_latency_ms,
             )
             note_trace(
                 trace_id=event.trace_id,
                 stage=PipelineStage.REDIS_PUBLISH.value,
                 symbol=symbol,
-                latency_ms=latency_ms,
+                latency_ms=redis_latency_ms,
                 event_id=event.event_id,
                 extra={
                     "event_type": event.event_type.value,
@@ -336,6 +339,7 @@ class MarketDataBus:
             )
         except Exception:
             pass
+        await self._dispatch_local(event)
 
     async def publish_many(self, events: list[MarketEvent]) -> None:
         """Validate and publish a gateway batch through the transport pipeline."""
@@ -439,9 +443,7 @@ class MarketDataBus:
                 )
             )
         await batch_publisher(prepared)
-        for event in events:
-            await self._dispatch_local(event)
-        latency_ms = (time.perf_counter() - started) * 1000.0
+        redis_latency_ms = (time.perf_counter() - started) * 1000.0
         for event in events:
             try:
                 from aitos.forensics.data_flow_hooks import note_trace, record_output
@@ -451,13 +453,13 @@ class MarketDataBus:
                 record_output(
                     PipelineStage.REDIS_PUBLISH.value,
                     symbol=symbol,
-                    latency_ms=latency_ms,
+                    latency_ms=redis_latency_ms,
                 )
                 note_trace(
                     trace_id=event.trace_id,
                     stage=PipelineStage.REDIS_PUBLISH.value,
                     symbol=symbol,
-                    latency_ms=latency_ms,
+                    latency_ms=redis_latency_ms,
                     event_id=event.event_id,
                     extra={
                         "event_type": event.event_type.value,
@@ -467,6 +469,8 @@ class MarketDataBus:
                 )
             except Exception:
                 pass
+        for event in events:
+            await self._dispatch_local(event)
 
     async def subscribe(
         self,
