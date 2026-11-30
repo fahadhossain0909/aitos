@@ -1056,6 +1056,7 @@ class OpportunityScanner(AITOSModule):
         self, symbol: str, reference_klines: list | None = None
     ) -> ScanCandidate | None:
         self._require_initialized()
+
         async def fetch_completed_candle_context() -> tuple[Any, ...]:
             candles = await _timed_scanner_await(
                 "scanner_rest_klines",
