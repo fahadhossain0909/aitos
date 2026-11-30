@@ -532,6 +532,9 @@ class OpportunityScanner(AITOSModule):
         # Slow-changing context is cached outside the live market-data path.
         self._funding_cache = AsyncTTLCache[str, Any](ttl_seconds=30.0)
         self._open_interest_cache = AsyncTTLCache[str, Any](ttl_seconds=15.0)
+        # Completed candles change slowly relative to scanner cadence. Keep
+        # this TTL short so a newly closed bar reaches decisions within 1s.
+        self._klines_cache = AsyncTTLCache[str, tuple[Any, ...]](ttl_seconds=1.0)
         self._htf_cache = HigherTimeframeCandleCache(
             max_requests=self._tuning.scanner.htf_request_budget_per_minute,
             window_seconds=60.0,
@@ -1053,13 +1056,24 @@ class OpportunityScanner(AITOSModule):
         self, symbol: str, reference_klines: list | None = None
     ) -> ScanCandidate | None:
         self._require_initialized()
-        klines = await _timed_scanner_await(
-            "scanner_rest_klines",
-            symbol,
-            self._exchange.fetch_klines(
-                symbol, self._timeframe, limit=self._kline_lookback
-            ),
-            extra={"timeframe": self._timeframe},
+        async def fetch_completed_candle_context() -> tuple[Any, ...]:
+            candles = await _timed_scanner_await(
+                "scanner_rest_klines",
+                symbol,
+                self._exchange.fetch_klines(
+                    symbol, self._timeframe, limit=self._kline_lookback
+                ),
+                extra={"timeframe": self._timeframe},
+            )
+            return tuple(candles)
+
+        klines = list(
+            await _timed_scanner_context(
+                "scanner_kline_context",
+                symbol,
+                self._klines_cache,
+                fetch_completed_candle_context,
+            )
         )
         # REST may return the currently-forming candle. Structural signals
         # must be evaluated only on completed bars, irrespective of source.

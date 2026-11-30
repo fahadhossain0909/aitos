@@ -551,16 +551,30 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
 
     registry = get_data_flow_registry()
     registry.reset()
+    exchange = FakeScannerExchange()
+    fetch_klines_calls = 0
+    original_fetch_klines = exchange.fetch_klines
+
+    async def counted_fetch_klines(symbol, timeframe, limit=500):
+        nonlocal fetch_klines_calls
+        fetch_klines_calls += 1
+        return await original_fetch_klines(symbol, timeframe, limit=limit)
+
+    exchange.fetch_klines = counted_fetch_klines
     scanner = OpportunityScanner(
         event_bus=event_bus,
-        exchange=FakeScannerExchange(),
+        exchange=exchange,
         symbols=["BTCUSDT"],
         reference_symbol="",
     )
+    # Avoid wall-clock test flakiness from process-pool cold-start; production
+    # uses the 1-second default, while this test asserts hit/miss behavior.
+    scanner._klines_cache.ttl_seconds = 60.0
     await scanner.initialize({})
 
     await scanner.scan_symbol("BTCUSDT")
     stages = {
+        "scanner_kline_context",
         "scanner_rest_klines",
         "scanner_rest_trades",
         "scanner_rest_order_book",
@@ -568,6 +582,7 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
         "scanner_open_interest_context",
     }
     snapshots = {stage: registry.snapshot_stage(stage, "BTCUSDT") for stage in stages}
+    assert snapshots["scanner_kline_context"].latency_sample_count == 1
     assert snapshots["scanner_rest_klines"].latency_sample_count == 1
     assert snapshots["scanner_rest_trades"].latency_sample_count == 1
     assert snapshots["scanner_rest_order_book"].latency_sample_count == 1
@@ -575,13 +590,24 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
     assert snapshots["scanner_open_interest_context"].latency_sample_count == 1
 
     await scanner.scan_symbol("BTCUSDT")
-    funding = registry.recent_traces(limit=20, symbol="BTCUSDT")
+    assert fetch_klines_calls == 1
+    assert registry.snapshot_stage(
+        "scanner_kline_context", "BTCUSDT"
+    ).latency_sample_count == 2
+    funding = registry.recent_traces(limit=40, symbol="BTCUSDT")
     funding_statuses = [
         item.get("cache_status")
         for item in funding
         if item.get("stage") == "scanner_funding_context"
     ]
+    kline_statuses = [
+        item.get("cache_status")
+        for item in funding
+        if item.get("stage") == "scanner_kline_context"
+    ]
     assert "miss" in funding_statuses
     assert "hit" in funding_statuses
+    assert "miss" in kline_statuses
+    assert "hit" in kline_statuses
 
     await scanner.shutdown()
