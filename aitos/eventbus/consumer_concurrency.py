@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import os
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -75,9 +76,26 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
 
                 event = Event.from_wire(fields)
 
+            handler_started = time.perf_counter()
             try:
                 response = await handler(event)
+                handler_latency_ms = (time.perf_counter() - handler_started) * 1000.0
+                _record_consumer_timing(
+                    "redis_consumer_handler",
+                    handler_latency_ms,
+                    event=event,
+                    stream=stream_key,
+                    group=group,
+                )
+                ack_started = time.perf_counter()
                 await self._redis.xack(stream_key, group, entry_id)
+                _record_consumer_timing(
+                    "redis_consumer_ack",
+                    (time.perf_counter() - ack_started) * 1000.0,
+                    event=event,
+                    stream=stream_key,
+                    group=group,
+                )
                 self._acked_events += 1
                 self._last_acked_at = datetime.now(timezone.utc).isoformat()
                 if (
@@ -87,6 +105,13 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                 ):
                     await self._maybe_publish_response(event, response)
             except Exception as exc:
+                _record_consumer_error(
+                    "redis_consumer_handler",
+                    (time.perf_counter() - handler_started) * 1000.0,
+                    event=event,
+                    stream=stream_key,
+                    group=group,
+                )
                 self._handler_failures += 1
                 self._last_error = str(exc)[:500]
                 logger.exception(
@@ -130,7 +155,15 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
         async def _process_entry(
             stream_key: str, entry_id: Any, fields: dict[str, Any]
         ) -> None:
+            wait_started = time.perf_counter()
             async with semaphore:
+                wait_ms = (time.perf_counter() - wait_started) * 1000.0
+                _record_consumer_timing(
+                    "redis_consumer_semaphore_wait",
+                    wait_ms,
+                    stream=stream_key,
+                    group=group,
+                )
                 await self._process_message(
                     stream_key, entry_id, fields, group, handler
                 )
@@ -282,3 +315,72 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
 
     event_bus_cls._consume_loop = _consume_loop
     event_bus_cls._ordered_concurrency_installed = True
+
+
+
+def _record_consumer_timing(
+    stage: str,
+    latency_ms: float,
+    *,
+    event: Any | None = None,
+    stream: str = "",
+    group: str = "",
+) -> None:
+    """Best-effort stage timing; never let diagnostics affect event handling."""
+    try:
+        from aitos.forensics.data_flow_hooks import note_trace, record_input, record_output
+
+        symbol = str(
+            getattr(event, "symbol", "")
+            or getattr(getattr(event, "data", None), "symbol", "")
+            or ""
+        ).upper()
+        trace_id = getattr(event, "trace_id", None) if event is not None else None
+        record_input(stage, symbol=symbol)
+        record_output(stage, symbol=symbol, latency_ms=max(0.0, latency_ms))
+        note_trace(
+            trace_id=trace_id,
+            stage=stage,
+            symbol=symbol,
+            latency_ms=max(0.0, latency_ms),
+            extra={"stream": stream, "group": group},
+        )
+    except Exception:
+        pass
+
+
+def _record_consumer_error(
+    stage: str,
+    latency_ms: float,
+    *,
+    event: Any | None = None,
+    stream: str = "",
+    group: str = "",
+) -> None:
+    """Record handler failure timing without changing the ACK/retry behavior."""
+    try:
+        from aitos.forensics.data_flow_hooks import (
+            note_trace,
+            record_error,
+            record_input,
+            record_output,
+        )
+
+        symbol = str(
+            getattr(event, "symbol", "")
+            or getattr(getattr(event, "data", None), "symbol", "")
+            or ""
+        ).upper()
+        trace_id = getattr(event, "trace_id", None) if event is not None else None
+        record_input(stage, symbol=symbol)
+        record_output(stage, symbol=symbol, latency_ms=max(0.0, latency_ms))
+        record_error(stage, symbol=symbol, issue="processing_error")
+        note_trace(
+            trace_id=trace_id,
+            stage=stage,
+            symbol=symbol,
+            latency_ms=max(0.0, latency_ms),
+            extra={"stream": stream, "group": group, "outcome": "error"},
+        )
+    except Exception:
+        pass
