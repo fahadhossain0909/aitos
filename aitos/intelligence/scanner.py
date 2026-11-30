@@ -26,6 +26,7 @@ from aitos.eventbus.redis_bus import EventBus
 from aitos.exchange.base import ExchangeAdapter
 from aitos.intelligence import indicators
 from aitos.intelligence.a_stat_bridge import AStatBridge
+from aitos.intelligence.async_ttl_cache import AsyncTTLCache
 from aitos.intelligence.amt.engine import AMTContext, AMTEngine
 from aitos.intelligence.auction import auction_context_score
 from aitos.intelligence.candidate_rotation import CandidateRotationManager
@@ -436,6 +437,9 @@ class OpportunityScanner(AITOSModule):
         self._amt_ib_minutes = amt_ib_minutes
         self._initialized = False
         self._last_oi = {}
+        # Slow-changing context is cached outside the live market-data path.
+        self._funding_cache = AsyncTTLCache[str, Any](ttl_seconds=30.0)
+        self._open_interest_cache = AsyncTTLCache[str, Any](ttl_seconds=15.0)
         self._htf_cache = HigherTimeframeCandleCache(
             max_requests=self._tuning.scanner.htf_request_budget_per_minute,
             window_seconds=60.0,
@@ -1026,8 +1030,15 @@ class OpportunityScanner(AITOSModule):
             else:
                 order_book = await self._exchange.fetch_order_book(symbol, limit=20)
                 market_source = "rest_fallback"
-        funding = await self._exchange.fetch_funding_rate(symbol)
-        oi_current = await self._exchange.fetch_open_interest(symbol)
+        # Per-symbol TTL caches coalesce concurrent scans and remove repeated REST I/O.
+        funding, oi_current = await asyncio.gather(
+            self._funding_cache.get_or_fetch(
+                symbol, lambda: self._exchange.fetch_funding_rate(symbol)
+            ),
+            self._open_interest_cache.get_or_fetch(
+                symbol, lambda: self._exchange.fetch_open_interest(symbol)
+            ),
+        )
         oi_previous = self._last_oi.get(symbol)
         feature_started = time.perf_counter()
         (
