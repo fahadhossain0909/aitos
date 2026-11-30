@@ -106,7 +106,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     await self._maybe_publish_response(event, response)
             except Exception as exc:
                 _record_consumer_error(
-                    "redis_consumer_handler",
+                    "redis_consumer_processing_error",
                     (time.perf_counter() - handler_started) * 1000.0,
                     event=event,
                     stream=stream_key,
