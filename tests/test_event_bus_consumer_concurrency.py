@@ -120,4 +120,4 @@ def test_consumer_stage_timing_hooks_record_latency_and_trace(monkeypatch):
     trace = registry.recent_traces(limit=1, symbol="BTCUSDT")
     assert trace
     assert trace[0]["trace_id"] == "md:BTCUSDT:42"
-    assert trace[0]["extra"]["stream"] == "stream:market.trade.BTCUSDT"
+    assert trace[0]["stream"] == "stream:market.trade.BTCUSDT"
