@@ -84,7 +84,6 @@ async def test_cancelled_waiter_does_not_poison_completed_fetch():
     assert calls == 1
 
 
-
 @pytest.mark.asyncio
 async def test_cache_reports_miss_then_hit():
     cache = AsyncTTLCache[str, int](ttl_seconds=1.0)
@@ -116,13 +115,9 @@ async def test_cache_reports_coalesced_concurrent_miss():
         await release.wait()
         return 34
 
-    first = asyncio.create_task(
-        cache.get_or_fetch_with_status("BTCUSDT", fetch)
-    )
+    first = asyncio.create_task(cache.get_or_fetch_with_status("BTCUSDT", fetch))
     await started.wait()
-    second = asyncio.create_task(
-        cache.get_or_fetch_with_status("BTCUSDT", fetch)
-    )
+    second = asyncio.create_task(cache.get_or_fetch_with_status("BTCUSDT", fetch))
     await asyncio.sleep(0)
     release.set()
     values = await asyncio.gather(first, second)

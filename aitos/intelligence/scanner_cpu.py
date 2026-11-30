@@ -97,7 +97,6 @@ def compute_scanner_market_features(
     )
 
 
-
 def compute_scanner_feature_bundle(
     klines: list[Any],
     trades: list[Any],

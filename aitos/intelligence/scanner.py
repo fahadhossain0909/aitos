@@ -91,6 +91,7 @@ async def _measure_event_loop_lag(
 
 _ACTIVE_SCAN_TRACE_ID: ContextVar[str] = ContextVar("aitos_scan_trace_id", default="")
 
+
 def _record_scanner_stage(
     stage: str,
     symbol: str,
@@ -980,9 +981,7 @@ class OpportunityScanner(AITOSModule):
                 await asyncio.sleep(0)
                 if not lag_task.done():
                     lag_task.cancel()
-                lag_result = await asyncio.gather(
-                    lag_task, return_exceptions=True
-                )
+                lag_result = await asyncio.gather(lag_task, return_exceptions=True)
                 loop_lag_ms = lag_result[0]
                 if isinstance(loop_lag_ms, (int, float)) and loop_lag_ms >= 50.0:
                     logger.warning(
@@ -1130,9 +1129,7 @@ class OpportunityScanner(AITOSModule):
             trades = await _timed_scanner_await(
                 "scanner_rest_trades",
                 symbol,
-                self._exchange.fetch_recent_trades(
-                    symbol, limit=self._trade_lookback
-                ),
+                self._exchange.fetch_recent_trades(symbol, limit=self._trade_lookback),
             )
             if live_book_fresh and live_book is not None:
                 order_book = live_book

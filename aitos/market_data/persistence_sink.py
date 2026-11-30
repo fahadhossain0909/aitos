@@ -510,9 +510,7 @@ class CanonicalMarketDataPersistenceSink:
             "queue_capacity": self._queue.maxsize,
             "total_queue_capacity": self._queue.maxsize,
             "queue_wait": self._latency_summary(self._queue_wait_samples_ms),
-            "batch_fill_wait": self._latency_summary(
-                self._batch_fill_wait_samples_ms
-            ),
+            "batch_fill_wait": self._latency_summary(self._batch_fill_wait_samples_ms),
             "batch_write": self._latency_summary(self._batch_write_samples_ms),
             "durable_completion": self._latency_summary(
                 self._durable_completion_samples_ms
@@ -522,12 +520,12 @@ class CanonicalMarketDataPersistenceSink:
             ),
             "batch_size_observed": {
                 "count": len(self._batch_size_samples),
-                "min": min(self._batch_size_samples)
-                if self._batch_size_samples
-                else None,
-                "max": max(self._batch_size_samples)
-                if self._batch_size_samples
-                else None,
+                "min": (
+                    min(self._batch_size_samples) if self._batch_size_samples else None
+                ),
+                "max": (
+                    max(self._batch_size_samples) if self._batch_size_samples else None
+                ),
             },
             "table_write_latency": {
                 table: self._latency_summary(samples)

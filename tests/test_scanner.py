@@ -514,7 +514,6 @@ async def test_financial_ml_candidate_identity_flows_through_shadow_scanner(even
     await scanner.shutdown()
 
 
-
 @pytest.mark.asyncio
 async def test_scan_symbol_cancels_idle_event_loop_lag_probe(monkeypatch, event_bus):
     from aitos.intelligence import scanner as scanner_module
@@ -544,7 +543,6 @@ async def test_scan_symbol_cancels_idle_event_loop_lag_probe(monkeypatch, event_
     assert probe_cancelled.is_set()
 
     await scanner.shutdown()
-
 
 
 @pytest.mark.asyncio

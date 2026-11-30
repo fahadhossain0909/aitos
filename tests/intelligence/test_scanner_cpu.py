@@ -168,7 +168,6 @@ async def test_cpu_executor_stage_timings_are_observable():
     assert executor_overhead.latency_sample_count >= 1
 
 
-
 def test_consolidated_scanner_bundle_matches_two_original_feature_functions():
     klines, trades = _klines(), _trades()
     order_book = None
