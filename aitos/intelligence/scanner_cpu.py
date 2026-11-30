@@ -124,7 +124,6 @@ async def run_scanner_cpu(function, *args):
         future = loop.run_in_executor(get_scanner_cpu_executor(), function, *args)
     except BaseException:
         _CPU_SLOT.release()
-        _record_cpu_timing("scanner_cpu_slot_wait", slot_wait_ms)
         raise
 
     release_on_completion = False
