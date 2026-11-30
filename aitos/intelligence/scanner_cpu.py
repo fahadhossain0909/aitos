@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import os
+import time
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from typing import Any
@@ -108,8 +109,16 @@ def get_scanner_cpu_executor() -> ProcessPoolExecutor:
 
 
 async def run_scanner_cpu(function, *args):
-    """Submit at most one CPU task and retain the slot after caller cancellation."""
+    """Submit bounded CPU work and expose semaphore wait vs executor round-trip.
+
+    Executor round-trip includes serialization, executor queue wait, worker
+    compute and result serialization; it is deliberately not mislabeled as
+    pure compute time. Metrics are observational and must never affect results.
+    """
+    slot_wait_started = time.perf_counter()
     await _CPU_SLOT.acquire()
+    slot_wait_ms = (time.perf_counter() - slot_wait_started) * 1000.0
+    executor_started = time.perf_counter()
     loop = asyncio.get_running_loop()
     try:
         future = loop.run_in_executor(get_scanner_cpu_executor(), function, *args)
@@ -119,9 +128,15 @@ async def run_scanner_cpu(function, *args):
 
     release_on_completion = False
     try:
-        return await asyncio.shield(future)
+        result = await asyncio.shield(future)
+        _record_cpu_timing(
+            "scanner_cpu_executor_roundtrip",
+            (time.perf_counter() - executor_started) * 1000.0,
+        )
+        return result
     except asyncio.CancelledError:
         release_on_completion = True
+        _record_cpu_timing("scanner_cpu_cancelled", None)
 
         def release_slot(done) -> None:
             try:
@@ -132,9 +147,37 @@ async def run_scanner_cpu(function, *args):
 
         future.add_done_callback(release_slot)
         raise
+    except Exception:
+        _record_cpu_timing(
+            "scanner_cpu_executor_error",
+            (time.perf_counter() - executor_started) * 1000.0,
+            failed=True,
+        )
+        raise
     finally:
+        _record_cpu_timing("scanner_cpu_slot_wait", slot_wait_ms)
         if not release_on_completion:
             _CPU_SLOT.release()
+
+
+def _record_cpu_timing(
+    stage: str, latency_ms: float | None, *, failed: bool = False
+) -> None:
+    """Best-effort low-overhead timing hook; metrics cannot fail CPU work."""
+    try:
+        from aitos.forensics.data_flow_hooks import (
+            record_error,
+            record_input,
+            record_output,
+        )
+
+        record_input(stage)
+        if latency_ms is not None:
+            record_output(stage, latency_ms=max(0.0, latency_ms))
+        if failed:
+            record_error(stage, issue="processing_error")
+    except Exception:
+        pass
 
 
 def shutdown_scanner_cpu_executor() -> None:
