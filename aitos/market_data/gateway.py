@@ -209,9 +209,7 @@ class MarketDataGateway:
                 pass
             return False
         if event.source == MarketSource.REST:
-            self.health.record_error(
-                "rest_fallback", "REST fallback source is active"
-            )
+            self.health.record_error("rest_fallback", "REST fallback source is active")
             if self.state == GatewayState.CONNECTED:
                 self.state = GatewayState.DEGRADED
         return True
