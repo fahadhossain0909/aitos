@@ -130,7 +130,7 @@ def test_acceptance_gate_rejects_transport_churn_and_latency(monkeypatch):
     canonical["transport"].update(
         {"state": "error", "abnormal_close_count": 90, "successful_handshakes": 100}
     )
-    health["modules"][1]["details"]["market_data_e2e"]["event_loop"][
+    health["modules"][2]["details"]["market_data_e2e"]["event_loop"][
         "max_lag_ms"
     ] = 3000
     runtime = [{"message": "Binance managed websocket error"} for _ in range(5)] + [
