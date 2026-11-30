@@ -15,6 +15,7 @@ from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from typing import Any
 
+
 def _scanner_cpu_worker_count() -> int:
     raw = os.getenv("AITOS_SCANNER_CPU_WORKERS", "2")
     try:
