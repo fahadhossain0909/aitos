@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -131,6 +132,7 @@ def market_event_from_wire(payload: dict[str, Any]) -> MarketEvent:
 
 
 MarketEventHandler = Callable[[MarketEvent], Awaitable[Any]]
+logger = logging.getLogger(__name__)
 
 
 class MarketDataBus:
@@ -138,6 +140,81 @@ class MarketDataBus:
 
     def __init__(self, event_bus: EventBusProtocol) -> None:
         self._event_bus = event_bus
+        self._local_dispatcher: MarketEventHandler | None = None
+        self._local_dispatch_errors = 0
+
+    def set_local_dispatcher(self, dispatcher: MarketEventHandler | None) -> None:
+        """Attach a best-effort in-process fast path after transport acceptance.
+
+        Redis publication remains first and authoritative for cross-process
+        delivery/recovery. The local dispatcher is an acceleration path only;
+        failures are counted and left for the existing Redis consumer to retry.
+        """
+        self._local_dispatcher = dispatcher
+
+    @property
+    def local_dispatch_errors(self) -> int:
+        return self._local_dispatch_errors
+
+    async def _dispatch_local(self, event: MarketEvent) -> None:
+        dispatcher = self._local_dispatcher
+        if dispatcher is None:
+            return
+        started = time.perf_counter()
+        symbol = str(event.symbol or "")
+        try:
+            await dispatcher(event)
+        except Exception:
+            self._local_dispatch_errors += 1
+            logger.exception(
+                "in-process market-data fast path failed; Redis consumer remains fallback",
+                extra={
+                    "aitos_extra": {
+                        "symbol": symbol,
+                        "event_id": event.event_id,
+                        "event_type": event.event_type.value,
+                        "local_dispatch_errors": self._local_dispatch_errors,
+                    }
+                },
+            )
+            try:
+                from aitos.forensics.data_flow_hooks import record_error
+
+                record_error(
+                    "market_data_local_dispatch",
+                    symbol=symbol,
+                    issue="local_dispatch_error",
+                )
+            except Exception:
+                pass
+        finally:
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            try:
+                from aitos.forensics.data_flow_hooks import (
+                    note_trace,
+                    record_input,
+                    record_output,
+                )
+
+                record_input("market_data_local_dispatch", symbol=symbol)
+                record_output(
+                    "market_data_local_dispatch",
+                    symbol=symbol,
+                    latency_ms=latency_ms,
+                )
+                note_trace(
+                    trace_id=event.trace_id,
+                    stage="market_data_local_dispatch",
+                    symbol=symbol,
+                    event_id=event.event_id,
+                    latency_ms=latency_ms,
+                    extra={
+                        "event_type": event.event_type.value,
+                        "source": event.source.value,
+                    },
+                )
+            except Exception:
+                pass
 
     @property
     def event_bus(self) -> EventBusProtocol:
@@ -235,6 +312,7 @@ class MarketDataBus:
                 schema_version=event.schema_version,
             )
         )
+        await self._dispatch_local(event)
         try:
             from aitos.forensics.data_flow_hooks import note_trace, record_output
             from aitos.forensics.data_flow_schema import PipelineStage
@@ -361,6 +439,8 @@ class MarketDataBus:
                 )
             )
         await batch_publisher(prepared)
+        for event in events:
+            await self._dispatch_local(event)
         latency_ms = (time.perf_counter() - started) * 1000.0
         for event in events:
             try:
