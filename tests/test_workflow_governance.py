@@ -35,3 +35,23 @@ def test_compose_ci_validates_normalized_model_not_only_yaml_syntax():
     assert "docker compose config --format json" in source
     assert "scripts/validate_compose_policy.py" in source
     assert "AITOS_REQUIRE_DIGEST_IMAGES=true" in source
+
+def test_staging_validation_is_opt_in_with_short_default_and_bounded_profiles():
+    source = (ROOT / ".github/workflows/staging-cd.yml").read_text(encoding="utf-8")
+
+    assert "workflow_dispatch:" in source
+    assert "confirm_deploy:" in source
+    assert "default: false" in source
+    assert "test_profile:" in source
+    assert "default: smoke" in source
+    assert "- smoke" in source
+    assert "- standard" in source
+    assert "- extended" in source
+    assert "'300'" in source
+    assert "'1800'" in source
+    assert "'5400'" in source
+    assert "DEADLINE=$((START + DURATION_SECONDS))" in source
+    assert "envs: SOAK_DURATION_SECONDS" in source
+    assert "pull_request:" not in source.split("permissions:", 1)[0]
+    assert "push:" not in source.split("permissions:", 1)[0]
+    assert "DEADLINE=$((START + 5400))" not in source
