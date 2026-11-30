@@ -551,6 +551,7 @@ class OpportunityScanner(AITOSModule):
             event_bus,
             self._symbols,
             max_trades=max(5000, trade_lookback),
+            order_flow_max_trades=max(100, trade_lookback),
             hawkes_engine=self._a_stat_bridge.engine,
         )
         self._last_scan_at = None
@@ -871,11 +872,13 @@ class OpportunityScanner(AITOSModule):
         tick = self._footprint_tick_sizes.get(symbol)
         return tick if tick is not None and tick > 0 else None
 
-    def _live_market_data(self, symbol: str) -> tuple[list, Any, bool, bool]:
-        """Return independently fresh trade and order-book cache state."""
+    def _live_market_data(
+        self, symbol: str
+    ) -> tuple[list, Any, bool, bool, Any | None]:
+        """Return a consistent snapshot of fresh trades, book and order flow."""
         state = self._live_cache.snapshot(symbol)
         if state is None:
-            return [], None, False, False
+            return [], None, False, False, None
         now = datetime.now(timezone.utc)
         trade_fresh = (
             state.last_trade_at is not None
@@ -888,11 +891,17 @@ class OpportunityScanner(AITOSModule):
             and (now - state.last_book_at).total_seconds()
             <= self._live_state_stale_seconds
         )
+        flow = (
+            state.order_flow.snapshot()
+            if trade_fresh and getattr(state, "order_flow", None) is not None
+            else None
+        )
         return (
             list(state.trades) if trade_fresh else [],
             state.order_book if book_fresh else None,
             trade_fresh,
             book_fresh,
+            flow,
         )
 
     def _analyze_amt(
@@ -1088,6 +1097,7 @@ class OpportunityScanner(AITOSModule):
             live_book,
             live_trade_fresh,
             live_book_fresh,
+            live_order_flow_features,
         ) = self._live_market_data(symbol)
         live_inputs_fresh = (
             live_trade_fresh
@@ -1182,10 +1192,8 @@ class OpportunityScanner(AITOSModule):
             self._footprint_signal_engine.imbalance_threshold,
             self._footprint_signal_engine.min_level_volume,
             (
-                self._live_cache.snapshot(symbol).order_flow.snapshot()
-                if live_trade_fresh
-                and self._live_cache.snapshot(symbol) is not None
-                and live_trades
+                live_order_flow_features
+                if live_trade_fresh and live_trades
                 else None
             ),
         )

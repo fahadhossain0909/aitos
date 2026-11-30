@@ -10,8 +10,8 @@ from datetime import datetime, timezone
 
 from aitos.core.contracts import Event
 from aitos.eventbus.redis_bus import EventBus, Subscription
-from aitos.intelligence.trade_depth_matcher import TradeDepthMatcher
 from aitos.intelligence.order_flow_engine import OrderFlowEngine
+from aitos.intelligence.trade_depth_matcher import TradeDepthMatcher
 from aitos.logging_setup import get_logger
 from aitos.market_data.bus import MarketDataBus, market_event_from_wire
 from aitos.market_data.contracts import MarketEventType, MarketSource
@@ -95,6 +95,7 @@ class LiveScannerCache:
         symbols: list[str],
         max_trades: int = 5000,
         *,
+        order_flow_max_trades: int | None = None,
         hawkes_engine=None,
     ) -> None:
         self._event_bus = event_bus
@@ -102,6 +103,14 @@ class LiveScannerCache:
         self._hawkes_engine = hawkes_engine
         self._symbols = {s.upper() for s in symbols}
         self._max_trades = max(100, max_trades)
+        self._order_flow_max_trades = max(
+            1,
+            int(
+                order_flow_max_trades
+                if order_flow_max_trades is not None
+                else self._max_trades
+            ),
+        )
         self._state: dict[str, LiveSymbolCache] = {}
         self._subscriptions: list[Subscription] = []
         self._initialized = False
@@ -111,7 +120,7 @@ class LiveScannerCache:
         if symbol not in self._state:
             self._state[symbol] = LiveSymbolCache(
                 trades=deque(maxlen=self._max_trades),
-                order_flow=OrderFlowEngine(max_trades=self._max_trades),
+                order_flow=OrderFlowEngine(max_trades=self._order_flow_max_trades),
             )
         return self._state[symbol]
 

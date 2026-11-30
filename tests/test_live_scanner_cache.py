@@ -267,7 +267,9 @@ async def test_live_state_handler_latency_is_recorded_when_event_is_rejected():
 
 @pytest.mark.asyncio
 async def test_live_cache_order_flow_snapshot_tracks_only_accepted_trades():
-    cache = LiveScannerCache(None, ["BTCUSDT"], max_trades=2)
+    cache = LiveScannerCache(
+        None, ["BTCUSDT"], max_trades=100, order_flow_max_trades=2
+    )
     now = datetime.now(timezone.utc)
     accepted = [
         TradeTick("BTCUSDT", 1, 100.0, 2.0, TradeSide.BUY, False, now),
