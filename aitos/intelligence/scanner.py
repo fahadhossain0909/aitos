@@ -1191,11 +1191,7 @@ class OpportunityScanner(AITOSModule):
             self._amt_ib_minutes,
             self._footprint_signal_engine.imbalance_threshold,
             self._footprint_signal_engine.min_level_volume,
-            (
-                live_order_flow_features
-                if live_trade_fresh and live_trades
-                else None
-            ),
+            (live_order_flow_features if live_trade_fresh and live_trades else None),
         )
         if amt_context is not None:
             self._last_amt_profile[symbol] = amt_context.profile

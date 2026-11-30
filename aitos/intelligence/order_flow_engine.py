@@ -128,11 +128,7 @@ class OrderFlowEngine:
         buy_ratio = self._buy_volume / total if total else 0.5
         aggression = round(abs(self._cvd) / total, 4) if total else 0.0
         imbalance = round(aggression * 10.0, 2)
-        vwap = (
-            self._notional_volume / total
-            if total
-            else last_trade.price
-        )
+        vwap = self._notional_volume / total if total else last_trade.price
         direction = (
             "long" if buy_ratio > 0.55 else "short" if buy_ratio < 0.45 else "neutral"
         )

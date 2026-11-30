@@ -67,7 +67,6 @@ def test_cvd_is_bounded_to_the_same_window_as_rolling_trades():
     assert engine.snapshot().cvd == 0.0
 
 
-
 def test_ingest_many_computes_features_once_for_the_whole_batch(monkeypatch):
     engine = OrderFlowEngine(max_trades=5000)
     calls = 0
@@ -120,14 +119,10 @@ def test_incremental_rolling_aggregates_match_reference_window_after_eviction():
         window = engine.trades
         features = engine.features()
         buy = sum(
-            abs(item.quantity)
-            for item in window
-            if OrderFlowEngine._signed(item) > 0
+            abs(item.quantity) for item in window if OrderFlowEngine._signed(item) > 0
         )
         sell = sum(
-            abs(item.quantity)
-            for item in window
-            if OrderFlowEngine._signed(item) < 0
+            abs(item.quantity) for item in window if OrderFlowEngine._signed(item) < 0
         )
         total = buy + sell
 

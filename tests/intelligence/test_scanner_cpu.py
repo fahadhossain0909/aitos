@@ -219,7 +219,6 @@ async def test_spawned_worker_matches_consolidated_scanner_feature_bundle():
     assert actual == expected
 
 
-
 def test_scanner_cpu_bundle_uses_precomputed_live_order_flow_features(monkeypatch):
     from aitos.intelligence.order_flow_engine import OrderFlowEngine
 

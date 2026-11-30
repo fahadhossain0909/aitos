@@ -180,7 +180,6 @@ async def test_live_cache_keeps_bounded_trade_history():
     assert len(snapshot.trades) == 100
 
 
-
 @pytest.mark.asyncio
 async def test_live_state_trade_and_book_handlers_record_end_to_end_latency(event_bus):
     from datetime import datetime, timezone
@@ -214,9 +213,7 @@ async def test_live_state_trade_and_book_handlers_record_end_to_end_latency(even
     await cache.accept_live_order_book(book)
 
     trade_stage = registry.snapshot_stage("live_state_trade_handler", "BTCUSDT")
-    book_stage = registry.snapshot_stage(
-        "live_state_order_book_handler", "BTCUSDT"
-    )
+    book_stage = registry.snapshot_stage("live_state_order_book_handler", "BTCUSDT")
     assert trade_stage.latency_sample_count == 1
     assert trade_stage.latency_p50_ms is not None
     assert book_stage.latency_sample_count == 1
@@ -264,12 +261,9 @@ async def test_live_state_handler_latency_is_recorded_when_event_is_rejected():
     assert cache.snapshot("BTCUSDT").stale_trade_rejections == 1
 
 
-
 @pytest.mark.asyncio
 async def test_live_cache_order_flow_snapshot_tracks_only_accepted_trades():
-    cache = LiveScannerCache(
-        None, ["BTCUSDT"], max_trades=100, order_flow_max_trades=2
-    )
+    cache = LiveScannerCache(None, ["BTCUSDT"], max_trades=100, order_flow_max_trades=2)
     now = datetime.now(timezone.utc)
     accepted = [
         TradeTick("BTCUSDT", 1, 100.0, 2.0, TradeSide.BUY, False, now),
