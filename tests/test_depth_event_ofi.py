@@ -250,6 +250,7 @@ def test_order_book_from_dict_preserves_recursively_immutable_depth_event():
         {"side": "bid", "price": 100.0, "quantity": 2.0}
     ]
 
+
 @pytest.mark.asyncio
 async def test_live_scanner_cache_retains_immutable_depth_event_payload():
     now = datetime.now(timezone.utc)
