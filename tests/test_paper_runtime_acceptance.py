@@ -41,9 +41,7 @@ def _healthy_payload():
             {
                 "module_id": "market-os-persistence",
                 "details": {
-                    "table_write_latency": {
-                        "live_analytics_events": {"p95_ms": 20}
-                    }
+                    "table_write_latency": {"live_analytics_events": {"p95_ms": 20}}
                 },
             },
             {
@@ -53,16 +51,14 @@ def _healthy_payload():
                         "total_latency": {"p95_ms": 20},
                         "redis_execute_latency": {"p95_ms": 20},
                     },
-                    "runtime_contention": {
-                        "event_loop": {"p95_ms": 20, "p99_ms": 50}
-                    },
+                    "runtime_contention": {"event_loop": {"p95_ms": 20, "p99_ms": 50}},
                     "market_data_e2e": {
                         "event_loop": {"max_lag_ms": 50},
                         "recent_traces": [
                             {"topic": "market.book.snapshot", "latency_ms": 30},
                             {"topic": "market.trade", "latency_ms": 5},
                         ],
-                    }
+                    },
                 },
             },
         ]
@@ -184,7 +180,6 @@ def test_acceptance_gate_rejects_insufficient_stale_window_samples(monkeypatch):
     assert any("insufficient rolling stale-event evidence" in item for item in blockers)
 
 
-
 def test_acceptance_gate_rejects_event_loop_and_storage_tail_latency(monkeypatch):
     monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
     health = _healthy_payload()
@@ -209,7 +204,6 @@ def test_acceptance_gate_rejects_event_loop_and_storage_tail_latency(monkeypatch
     assert any("analytics persistence p95_ms" in item for item in blockers)
 
 
-
 def test_acceptance_gate_requires_core_symbol_sample_coverage(monkeypatch):
     monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
     monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_CORE_SYMBOL_SAMPLES", "5")
@@ -223,7 +217,5 @@ def test_acceptance_gate_requires_core_symbol_sample_coverage(monkeypatch):
         }
         for _ in range(10)
     ]
-    blockers, _ = evaluate(
-        _healthy_payload(), diagnostics, [], _redis_groups()
-    )
+    blockers, _ = evaluate(_healthy_payload(), diagnostics, [], _redis_groups())
     assert any("ETHUSDT has insufficient scanner evidence" in item for item in blockers)
