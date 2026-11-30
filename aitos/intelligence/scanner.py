@@ -591,7 +591,8 @@ class OpportunityScanner(AITOSModule):
                         3,
                     )
                     for symbol, state in live_states.items()
-                    if state.last_book_source_at is not None or state.last_book_at is not None
+                    if state.last_book_source_at is not None
+                    or state.last_book_at is not None
                 },
                 "depth_event_history_by_symbol": {
                     symbol: len(state.depth_event_history)
