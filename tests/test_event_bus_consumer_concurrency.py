@@ -96,8 +96,8 @@ async def test_parallelizes_independent_streams_but_preserves_order(monkeypatch)
 def test_consumer_stage_timing_hooks_record_latency_and_trace():
     from types import SimpleNamespace
 
-    from aitos.forensics.data_flow_registry import get_data_flow_registry
     from aitos.eventbus.consumer_concurrency import _record_consumer_timing
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
 
     registry = get_data_flow_registry()
     registry.reset()
