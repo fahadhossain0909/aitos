@@ -97,6 +97,50 @@ def compute_scanner_market_features(
     )
 
 
+
+def compute_scanner_feature_bundle(
+    klines: list[Any],
+    trades: list[Any],
+    max_trades: int,
+    order_book: Any,
+    previous_profile: Any,
+    tick_size: float | None,
+    value_area_pct: float,
+    ib_minutes: int,
+    imbalance_threshold: float,
+    min_level_volume: float,
+) -> tuple[Any, Any, Any, Any, Any, float, Any, Any]:
+    """Compute all per-symbol CPU features in one process-pool round-trip.
+
+    The first six values preserve the core market-feature output. AMT/footprint
+    outputs are appended when tick-size and trade inputs exist. This
+    consolidates input serialization and worker scheduling without moving
+    network I/O or mutable scanner state into the worker.
+    """
+    core = compute_scanner_market_features(klines, trades, max_trades)
+    if tick_size is None or not trades:
+        return (*core, None, None)
+    amt_context, footprint_signals = compute_amt_footprint_features(
+        trades,
+        klines,
+        order_book,
+        previous_profile,
+        tick_size,
+        value_area_pct,
+        ib_minutes,
+        imbalance_threshold,
+        min_level_volume,
+    )
+    return (*core, amt_context, footprint_signals)
+
+
+def _execute_timed(function, args):
+    """Measure worker execution separately from parent round-trip time."""
+    started = time.perf_counter()
+    result = function(*args)
+    return result, (time.perf_counter() - started) * 1000.0
+
+
 def get_scanner_cpu_executor() -> ProcessPoolExecutor:
     """Return the process-wide, bounded scanner CPU executor."""
     global _EXECUTOR
@@ -118,20 +162,24 @@ async def run_scanner_cpu(function, *args):
     slot_wait_started = time.perf_counter()
     await _CPU_SLOT.acquire()
     slot_wait_ms = (time.perf_counter() - slot_wait_started) * 1000.0
+    executor = get_scanner_cpu_executor()
     executor_started = time.perf_counter()
     loop = asyncio.get_running_loop()
     try:
-        future = loop.run_in_executor(get_scanner_cpu_executor(), function, *args)
+        future = loop.run_in_executor(executor, _execute_timed, function, args)
     except BaseException:
         _CPU_SLOT.release()
         raise
 
     release_on_completion = False
     try:
-        result = await asyncio.shield(future)
+        result, worker_compute_ms = await asyncio.shield(future)
+        roundtrip_ms = (time.perf_counter() - executor_started) * 1000.0
+        _record_cpu_timing("scanner_cpu_worker_compute", worker_compute_ms)
+        _record_cpu_timing("scanner_cpu_executor_roundtrip", roundtrip_ms)
         _record_cpu_timing(
-            "scanner_cpu_executor_roundtrip",
-            (time.perf_counter() - executor_started) * 1000.0,
+            "scanner_cpu_executor_overhead",
+            max(0.0, roundtrip_ms - worker_compute_ms),
         )
         return result
     except asyncio.CancelledError:

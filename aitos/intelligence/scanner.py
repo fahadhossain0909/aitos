@@ -61,8 +61,7 @@ from aitos.intelligence.orderflow_liquidity_interaction import (
 )
 from aitos.intelligence.rl_policy import NeutralRLScorer, RLPolicyScorer
 from aitos.intelligence.scanner_cpu import (
-    compute_amt_footprint_features,
-    compute_scanner_market_features,
+    compute_scanner_feature_bundle,
     run_scanner_cpu,
 )
 from aitos.logging_setup import get_logger
@@ -884,11 +883,16 @@ class OpportunityScanner(AITOSModule):
             try:
                 result = await scan_task
             finally:
-                # Give the lag sampler one turn to observe a synchronous stall
-                # immediately before scan completion.
+                # Let an already-due probe observe a synchronous stall, but
+                # cancel an idle 10ms timer instead of adding it to every scan.
                 await asyncio.sleep(0)
-                loop_lag_ms = await lag_task
-                if loop_lag_ms >= 50.0:
+                if not lag_task.done():
+                    lag_task.cancel()
+                lag_result = await asyncio.gather(
+                    lag_task, return_exceptions=True
+                )
+                loop_lag_ms = lag_result[0]
+                if isinstance(loop_lag_ms, (int, float)) and loop_lag_ms >= 50.0:
                     logger.warning(
                         "scanner analysis delayed the event loop",
                         extra={
@@ -1040,6 +1044,7 @@ class OpportunityScanner(AITOSModule):
             ),
         )
         oi_previous = self._last_oi.get(symbol)
+        tick_size = self._footprint_tick_size(symbol)
         feature_started = time.perf_counter()
         (
             atr,
@@ -1048,22 +1053,35 @@ class OpportunityScanner(AITOSModule):
             market_structure,
             flow_features,
             candle_cvd,
+            amt_context,
+            footprint_signals,
         ) = await run_scanner_cpu(
-            compute_scanner_market_features,
+            compute_scanner_feature_bundle,
             klines,
             trades,
             max(100, self._trade_lookback),
+            order_book,
+            self._last_amt_profile.get(symbol),
+            tick_size,
+            self._amt_value_area_pct,
+            self._amt_ib_minutes,
+            self._footprint_signal_engine.imbalance_threshold,
+            self._footprint_signal_engine.min_level_volume,
         )
+        if amt_context is not None:
+            self._last_amt_profile[symbol] = amt_context.profile
+            self._last_amt_context[symbol] = amt_context
         logger.debug(
-            "scanner core market features computed in isolated worker",
+            "scanner feature bundle computed in one isolated worker round-trip",
             extra={
                 "aitos_extra": {
                     "symbol": symbol,
-                    "stage": "core_market_features",
+                    "stage": "scanner_feature_bundle",
                     "latency_ms": round(
                         (time.perf_counter() - feature_started) * 1000.0, 3
                     ),
                     "worker": "process_pool",
+                    "amt_footprint_included": amt_context is not None,
                 }
             },
         )
@@ -1578,37 +1596,6 @@ class OpportunityScanner(AITOSModule):
             if live_fresh
             else 5.0
         )
-        tick_size = self._footprint_tick_size(symbol)
-        footprint_signals = None
-        amt_context = None
-        if tick_size is not None and trades:
-            cpu_started = time.perf_counter()
-            amt_context, footprint_signals = await run_scanner_cpu(
-                compute_amt_footprint_features,
-                trades,
-                klines,
-                order_book,
-                self._last_amt_profile.get(symbol),
-                tick_size,
-                self._amt_value_area_pct,
-                self._amt_ib_minutes,
-                self._footprint_signal_engine.imbalance_threshold,
-                self._footprint_signal_engine.min_level_volume,
-            )
-            self._last_amt_profile[symbol] = amt_context.profile
-            self._last_amt_context[symbol] = amt_context
-            cpu_latency_ms = (time.perf_counter() - cpu_started) * 1000.0
-            logger.info(
-                "scanner CPU features computed in isolated worker",
-                extra={
-                    "aitos_extra": {
-                        "symbol": symbol,
-                        "stage": "amt_footprint",
-                        "latency_ms": round(cpu_latency_ms, 3),
-                        "worker": "process_pool",
-                    }
-                },
-            )
         if amt_context is not None:
             location_score = (
                 5.0 + (amt_context.price_location - 0.5) * 4.0

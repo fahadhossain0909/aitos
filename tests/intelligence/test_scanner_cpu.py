@@ -11,6 +11,7 @@ from aitos.intelligence.scanner import _measure_event_loop_lag
 from aitos.intelligence.scanner_cpu import (
     _SCANNER_CPU_WORKERS,
     compute_amt_footprint_features,
+    compute_scanner_feature_bundle,
     compute_scanner_market_features,
     get_scanner_cpu_executor,
     run_scanner_cpu,
@@ -155,9 +156,65 @@ async def test_cpu_executor_stage_timings_are_observable():
 
     slot_wait = registry.snapshot_stage("scanner_cpu_slot_wait")
     roundtrip = registry.snapshot_stage("scanner_cpu_executor_roundtrip")
+    worker_compute = registry.snapshot_stage("scanner_cpu_worker_compute")
+    executor_overhead = registry.snapshot_stage("scanner_cpu_executor_overhead")
     assert slot_wait.output_count >= 1
     assert slot_wait.latency_sample_count >= 1
     assert slot_wait.latency_p50_ms is not None
     assert roundtrip.output_count >= 1
     assert roundtrip.latency_sample_count >= 1
     assert roundtrip.latency_p50_ms is not None
+    assert worker_compute.latency_sample_count >= 1
+    assert executor_overhead.latency_sample_count >= 1
+
+
+
+def test_consolidated_scanner_bundle_matches_two_original_feature_functions():
+    klines, trades = _klines(), _trades()
+    order_book = None
+    previous_profile = None
+    core = compute_scanner_market_features(klines, trades, 500)
+    amt = compute_amt_footprint_features(
+        trades, klines, order_book, previous_profile, 0.1, 0.70, 60, 0.60, 0.0
+    )
+
+    actual = compute_scanner_feature_bundle(
+        klines,
+        trades,
+        500,
+        order_book,
+        previous_profile,
+        0.1,
+        0.70,
+        60,
+        0.60,
+        0.0,
+    )
+
+    assert actual == (*core, *amt)
+
+
+def test_consolidated_scanner_bundle_skips_amt_when_inputs_are_unavailable():
+    klines, trades = _klines(), _trades()
+    core = compute_scanner_market_features(klines, trades, 500)
+
+    no_tick_size = compute_scanner_feature_bundle(
+        klines, trades, 500, None, None, None, 0.70, 60, 0.60, 0.0
+    )
+    no_trades = compute_scanner_feature_bundle(
+        klines, [], 500, None, None, 0.1, 0.70, 60, 0.60, 0.0
+    )
+
+    assert no_tick_size == (*core, None, None)
+    assert no_trades == (*compute_scanner_market_features(klines, [], 500), None, None)
+
+
+@pytest.mark.asyncio
+async def test_spawned_worker_matches_consolidated_scanner_feature_bundle():
+    klines, trades = _klines(), _trades()
+    args = (klines, trades, 500, None, None, 0.1, 0.70, 60, 0.60, 0.0)
+    expected = compute_scanner_feature_bundle(*args)
+
+    actual = await run_scanner_cpu(compute_scanner_feature_bundle, *args)
+
+    assert actual == expected

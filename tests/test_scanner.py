@@ -512,3 +512,35 @@ async def test_financial_ml_candidate_identity_flows_through_shadow_scanner(even
     assert opportunity.agent_consensus["financial_ml_meta"]["mode"] == "shadow"
 
     await scanner.shutdown()
+
+
+
+@pytest.mark.asyncio
+async def test_scan_symbol_cancels_idle_event_loop_lag_probe(monkeypatch, event_bus):
+    from aitos.intelligence import scanner as scanner_module
+
+    probe_cancelled = asyncio.Event()
+
+    async def idle_probe(_task, *, interval_seconds=0.01):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            probe_cancelled.set()
+
+    monkeypatch.setattr(scanner_module, "_measure_event_loop_lag", idle_probe)
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+    )
+    await scanner.initialize({})
+
+    async def no_op_scan(_symbol, _reference_klines=None):
+        return None
+
+    monkeypatch.setattr(scanner, "_scan_symbol_impl", no_op_scan)
+    assert await scanner.scan_symbol("BTCUSDT") is None
+    assert probe_cancelled.is_set()
+
+    await scanner.shutdown()
