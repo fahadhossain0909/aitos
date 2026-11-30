@@ -144,7 +144,6 @@ async def test_market_data_bus_batch_preserves_market_event_identity():
     ]
 
 
-
 @pytest.mark.asyncio
 async def test_market_data_bus_local_dispatch_runs_after_transport_publish():
     calls = []

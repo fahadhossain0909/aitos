@@ -279,3 +279,75 @@ async def test_live_cache_order_flow_snapshot_tracks_only_accepted_trades():
     assert state.order_flow.trades == tuple(list(state.trades)[-2:])
     assert state.order_flow.snapshot().trade_count == 2
     assert state.order_flow.snapshot().delta == pytest.approx(2.0)
+
+
+
+@pytest.mark.asyncio
+async def test_market_data_bus_fast_path_and_redis_consumer_duplicate_are_idempotent():
+    from aitos.market_data.bus import MarketDataBus
+    from aitos.market_data.contracts import MarketEvent, MarketEventType
+
+    class FakeTransport:
+        def __init__(self):
+            self.published = []
+
+        async def publish(self, event):
+            self.published.append(event)
+
+    now = datetime.now(timezone.utc)
+    cache = LiveScannerCache(None, ["BTCUSDT"], max_trades=100)
+    transport = FakeTransport()
+    market_bus = MarketDataBus(transport)
+
+    async def dispatch(event):
+        if event.event_type == MarketEventType.TRADE:
+            await cache._on_trade_event(event)
+        elif event.event_type == MarketEventType.BOOK_SNAPSHOT:
+            await cache._on_book_event(event)
+
+    market_bus.set_local_dispatcher(dispatch)
+    trade = TradeTick("BTCUSDT", 77, 100.0, 2.0, TradeSide.BUY, False, now)
+    book = OrderBookSnapshot("BTCUSDT", ((99.0, 5.0),), ((101.0, 4.0),), 700, now)
+    events = (
+        MarketEvent(
+            event_type=MarketEventType.TRADE,
+            exchange="binance",
+            market="usd_m_futures",
+            market_type="usd_m_futures",
+            symbol="BTCUSDT",
+            event_time=now,
+            payload=trade.to_dict(),
+            source=MarketSource.WEBSOCKET,
+            event_id="trade-77",
+        ),
+        MarketEvent(
+            event_type=MarketEventType.BOOK_SNAPSHOT,
+            exchange="binance",
+            market="usd_m_futures",
+            market_type="usd_m_futures",
+            symbol="BTCUSDT",
+            event_time=now,
+            payload=book.to_dict(),
+            source=MarketSource.WEBSOCKET,
+            event_id="book-700",
+        ),
+    )
+
+    await market_bus.publish_many(list(events))
+
+    # Simulate delivery of the same committed Redis stream entries to the
+    # existing consumer group after the local fast path has updated state.
+    await cache._on_trade_event(events[0])
+    await cache._on_book_event(events[1])
+
+    state = cache.snapshot("BTCUSDT")
+    assert state is not None
+    assert [item.trade_id for item in state.trades] == [77]
+    assert state.order_flow.snapshot().trade_count == 1
+    assert state.order_flow.snapshot().delta == pytest.approx(2.0)
+    assert state.duplicate_trade_rejections == 1
+    assert state.order_book is not None
+    assert state.order_book.last_update_id == 700
+    assert state.duplicate_book_rejections == 1
+    assert len(transport.published) == 2
+    assert market_bus.local_dispatch_errors == 0
