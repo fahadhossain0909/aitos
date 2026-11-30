@@ -91,3 +91,33 @@ async def test_parallelizes_independent_streams_but_preserves_order(monkeypatch)
     eth = [entry_id for stream, entry_id in bus.processed if "ETHUSDT" in stream]
     assert btc == ["1-0", "2-0"]
     assert eth == ["1-0", "2-0"]
+
+
+
+def test_consumer_stage_timing_hooks_record_latency_and_trace(monkeypatch):
+    from types import SimpleNamespace
+
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+    from aitos.eventbus.consumer_concurrency import _record_consumer_timing
+
+    registry = get_data_flow_registry()
+    registry.reset()
+    event = SimpleNamespace(symbol="BTCUSDT", trace_id="md:BTCUSDT:42")
+
+    _record_consumer_timing(
+        "redis_consumer_handler",
+        12.5,
+        event=event,
+        stream="stream:market.trade.BTCUSDT",
+        group="test-group",
+    )
+
+    snapshot = registry.snapshot_stage("redis_consumer_handler", "BTCUSDT")
+    assert snapshot.input_count == 1
+    assert snapshot.output_count == 1
+    assert snapshot.latency_sample_count == 1
+    assert snapshot.latency_p50_ms == pytest.approx(12.5)
+    trace = registry.recent_traces(limit=1, symbol="BTCUSDT")
+    assert trace
+    assert trace[0]["trace_id"] == "md:BTCUSDT:42"
+    assert trace[0]["extra"]["stream"] == "stream:market.trade.BTCUSDT"
