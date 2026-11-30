@@ -244,9 +244,7 @@ def evaluate(
 
     for symbol in core_symbols:
         symbol_rows = [
-            row
-            for row in diagnostics
-            if str(row.get("symbol", "")).upper() == symbol
+            row for row in diagnostics if str(row.get("symbol", "")).upper() == symbol
         ]
         if len(symbol_rows) < min_core_symbol_samples:
             blockers.append(
@@ -421,9 +419,7 @@ def evaluate(
     contention_loop = (
         contention.get("event_loop", {}) if isinstance(contention, dict) else {}
     )
-    _check_latency(
-        blockers, notes, "event-loop", contention_loop, max_event_loop_p95
-    )
+    _check_latency(blockers, notes, "event-loop", contention_loop, max_event_loop_p95)
     _check_latency(
         blockers,
         notes,
