@@ -432,7 +432,7 @@ async def test_gateway_microbatches_events_with_a_bounded_collection_window():
 
 def test_mark_connected_preserves_degraded_state_until_stale_ratio_recovers():
     gateway = MarketDataGateway("binance", "usd_m_futures", lambda _: None)
-    gateway.health.record_event()
+    gateway.health.record_event(stale=True)
     gateway.health.record_reject("stale_websocket", "stale")
     gateway.mark_connected()
     assert gateway.state is GatewayState.DEGRADED
