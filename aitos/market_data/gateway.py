@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -61,6 +61,9 @@ class MarketDataGateway:
         self._transport_snapshot_provider = transport_snapshot_provider
         self._publisher_latency_samples_ms: deque[float] = deque(maxlen=2048)
         self._publisher_slow_operations = 0
+        self._queue_enqueued_monotonic: OrderedDict[int, float] = OrderedDict()
+        self._queue_wait_samples_ms: deque[float] = deque(maxlen=2048)
+        self._batch_fill_samples_ms: deque[float] = deque(maxlen=2048)
 
     def begin_connect(self) -> None:
         self.state = GatewayState.CONNECTING
@@ -240,6 +243,19 @@ class MarketDataGateway:
         if accepted:
             self.health.record_accept()
             symbol = self._data_flow_symbol(event)
+            # Keep enqueue metadata bounded even when coalescing/overflow evicts
+            # queued events before the drain owner can consume them.
+            self._queue_enqueued_monotonic[id(event)] = time.monotonic()
+            self._queue_enqueued_monotonic.move_to_end(id(event))
+            max_metadata = max(self.config.queue_capacity * 2, 128)
+            while len(self._queue_enqueued_monotonic) > max_metadata:
+                self._queue_enqueued_monotonic.popitem(last=False)
+            try:
+                from aitos.forensics.data_flow_hooks import record_input
+
+                record_input("gateway_event_queue_wait", symbol=symbol)
+            except Exception:
+                pass
             try:
                 from aitos.forensics.data_flow_hooks import (
                     note_trace,
@@ -332,6 +348,30 @@ class MarketDataGateway:
             except Exception:
                 pass
 
+    def _record_event_queue_wait(self, event: MarketEvent) -> None:
+        enqueued_at = self._queue_enqueued_monotonic.pop(id(event), None)
+        if enqueued_at is None:
+            return
+        latency_ms = max(0.0, time.monotonic() - enqueued_at) * 1000.0
+        self._queue_wait_samples_ms.append(latency_ms)
+        try:
+            from aitos.forensics.data_flow_hooks import record_output, note_trace
+
+            symbol = self._data_flow_symbol(event)
+            record_output(
+                "gateway_event_queue_wait", symbol=symbol, latency_ms=latency_ms
+            )
+            note_trace(
+                trace_id=event.trace_id,
+                stage="gateway_event_queue_wait",
+                symbol=symbol,
+                event_id=event.event_id,
+                latency_ms=latency_ms,
+                extra={"queue_depth_after_dequeue": self.queue.qsize()},
+            )
+        except Exception:
+            pass
+
     async def drain_once(self) -> bool:
         """Serialize bounded queue drains to preserve FIFO publication order."""
         async with self._drain_lock:
@@ -348,6 +388,9 @@ class MarketDataGateway:
         except asyncio.CancelledError:
             raise
         events.append(first)
+        self._record_event_queue_wait(first)
+        self._record_drain_stage("queue_get", queue_started)
+        batch_fill_started = time.perf_counter()
         batch_limit = max(1, self.config.publish_batch_size)
         # A tiny bounded coalescing window allows adjacent frames to share a
         # Redis pipeline without imposing a meaningful market-data delay.
@@ -355,19 +398,32 @@ class MarketDataGateway:
         deadline = asyncio.get_running_loop().time() + window_seconds
         while len(events) < batch_limit:
             try:
-                events.append(self.queue.get_nowait())
+                next_event = self.queue.get_nowait()
+                events.append(next_event)
+                self._record_event_queue_wait(next_event)
                 continue
             except asyncio.QueueEmpty:
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
                     break
             try:
-                events.append(
-                    await asyncio.wait_for(self.queue.get(), timeout=remaining)
+                next_event = await asyncio.wait_for(
+                    self.queue.get(), timeout=remaining
                 )
+                events.append(next_event)
+                self._record_event_queue_wait(next_event)
             except asyncio.TimeoutError:
                 break
-        self._record_drain_stage("queue_get", queue_started)
+        batch_fill_ms = max(0.0, time.perf_counter() - batch_fill_started) * 1000.0
+        self._batch_fill_samples_ms.append(batch_fill_ms)
+        self._record_drain_stage("batch_fill", batch_fill_started)
+        try:
+            from aitos.forensics.data_flow_hooks import record_input, record_output
+
+            record_input("gateway_batch_fill")
+            record_output("gateway_batch_fill", latency_ms=batch_fill_ms)
+        except Exception:
+            pass
         publishable: list[MarketEvent] = []
         for event in events:
             symbol = self._data_flow_symbol(event)
@@ -523,6 +579,9 @@ class MarketDataGateway:
                 "slow_threshold_ms": 100.0,
                 "measurement": "one gateway publish call; may contain a multi-event batch",
             },
+            "queue_wait_latency": self._latency_summary(self._queue_wait_samples_ms),
+            "batch_fill_latency": self._latency_summary(self._batch_fill_samples_ms),
+            "queue_wait_metadata_pending": len(self._queue_enqueued_monotonic),
             "queue": self.queue.snapshot(),
             "health": self.health.snapshot(),
             "freshness_policy": {
