@@ -407,9 +407,7 @@ class MarketDataGateway:
                 if remaining <= 0:
                     break
             try:
-                next_event = await asyncio.wait_for(
-                    self.queue.get(), timeout=remaining
-                )
+                next_event = await asyncio.wait_for(self.queue.get(), timeout=remaining)
                 events.append(next_event)
                 self._record_event_queue_wait(next_event)
             except asyncio.TimeoutError:
