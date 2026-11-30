@@ -178,3 +178,87 @@ async def test_live_cache_keeps_bounded_trade_history():
     snapshot = cache.snapshot("BTCUSDT")
     assert snapshot is not None
     assert len(snapshot.trades) == 100
+
+
+
+@pytest.mark.asyncio
+async def test_live_state_trade_and_book_handlers_record_end_to_end_latency(event_bus):
+    from datetime import datetime, timezone
+
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+    from aitos.intelligence.live_scanner import LiveScannerCache
+    from aitos.models.market import OrderBookSnapshot, TradeSide, TradeTick
+
+    registry = get_data_flow_registry()
+    registry.reset()
+    cache = LiveScannerCache(event_bus, ["BTCUSDT"])
+    now = datetime.now(timezone.utc)
+    trade = TradeTick(
+        symbol="BTCUSDT",
+        trade_id=1,
+        price=90_000.0,
+        quantity=0.01,
+        side=TradeSide.BUY,
+        is_buyer_maker=False,
+        timestamp=now,
+    )
+    book = OrderBookSnapshot(
+        symbol="BTCUSDT",
+        bids=((89_999.0, 1.0),),
+        asks=((90_001.0, 1.0),),
+        last_update_id=1,
+        timestamp=now,
+    )
+
+    await cache.accept_live_trade(trade)
+    await cache.accept_live_order_book(book)
+
+    trade_stage = registry.snapshot_stage("live_state_trade_handler", "BTCUSDT")
+    book_stage = registry.snapshot_stage(
+        "live_state_order_book_handler", "BTCUSDT"
+    )
+    assert trade_stage.latency_sample_count == 1
+    assert trade_stage.latency_p50_ms is not None
+    assert book_stage.latency_sample_count == 1
+    assert book_stage.latency_p50_ms is not None
+
+
+@pytest.mark.asyncio
+async def test_live_state_handler_latency_is_recorded_when_event_is_rejected():
+    from datetime import datetime, timedelta, timezone
+
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+    from aitos.intelligence.live_scanner import LiveScannerCache
+    from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
+
+    registry = get_data_flow_registry()
+    registry.reset()
+    cache = LiveScannerCache(None, ["BTCUSDT"])
+    stale_time = datetime.now(timezone.utc) - timedelta(seconds=60)
+    event = MarketEvent(
+        event_type=MarketEventType.TRADE,
+        exchange="binance",
+        market="usd_m_futures",
+        market_type="usd_m_futures",
+        symbol="BTCUSDT",
+        event_time=stale_time,
+        payload={
+            "symbol": "BTCUSDT",
+            "trade_id": 11,
+            "price": 90_000.0,
+            "quantity": 0.01,
+            "side": "BUY",
+            "is_buyer_maker": False,
+            "timestamp": stale_time.isoformat(),
+        },
+        source=MarketSource.WEBSOCKET,
+        ingest_time=datetime.now(timezone.utc),
+        event_id="stale-trade-11",
+        trace_id="trace-stale-trade-11",
+    )
+
+    await cache._on_trade_event(event)
+
+    stage = registry.snapshot_stage("live_state_trade_handler", "BTCUSDT")
+    assert stage.latency_sample_count == 1
+    assert cache.snapshot("BTCUSDT").stale_trade_rejections == 1
