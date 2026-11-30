@@ -281,7 +281,6 @@ async def test_live_cache_order_flow_snapshot_tracks_only_accepted_trades():
     assert state.order_flow.snapshot().delta == pytest.approx(2.0)
 
 
-
 @pytest.mark.asyncio
 async def test_market_data_bus_fast_path_and_redis_consumer_duplicate_are_idempotent():
     from aitos.market_data.bus import MarketDataBus
