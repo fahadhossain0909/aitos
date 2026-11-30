@@ -137,7 +137,7 @@ async def run_scanner_cpu(function, *args):
         return result
     except asyncio.CancelledError:
         release_on_completion = True
-        _record_cpu_timing("scanner_cpu_cancelled", 0.0)
+        _record_cpu_timing("scanner_cpu_cancelled", None)
 
         def release_slot(done) -> None:
             try:
@@ -152,6 +152,7 @@ async def run_scanner_cpu(function, *args):
         _record_cpu_timing(
             "scanner_cpu_executor_error",
             (time.perf_counter() - executor_started) * 1000.0,
+            failed=True,
         )
         raise
     finally:
@@ -160,19 +161,22 @@ async def run_scanner_cpu(function, *args):
             _CPU_SLOT.release()
 
 
-def _record_cpu_timing(stage: str, latency_ms: float) -> None:
+def _record_cpu_timing(
+    stage: str, latency_ms: float | None, *, failed: bool = False
+) -> None:
     """Best-effort low-overhead timing hook; metrics cannot fail CPU work."""
     try:
-        from aitos.forensics.data_flow_hooks import note_trace, record_input, record_output
+        from aitos.forensics.data_flow_hooks import (
+            record_error,
+            record_input,
+            record_output,
+        )
 
         record_input(stage)
-        record_output(stage, latency_ms=max(0.0, latency_ms))
-        note_trace(
-            trace_id=None,
-            stage=stage,
-            latency_ms=max(0.0, latency_ms),
-            extra={"measurement": "parent_wall_clock"},
-        )
+        if latency_ms is not None:
+            record_output(stage, latency_ms=max(0.0, latency_ms))
+        if failed:
+            record_error(stage, issue="processing_error")
     except Exception:
         pass
 
