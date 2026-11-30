@@ -10,6 +10,15 @@ on:
         required: true
         default: false
         type: boolean
+      test_profile:
+        description: "Select the staging observation window after deployment"
+        required: true
+        default: smoke
+        type: choice
+        options:
+          - smoke
+          - standard
+          - extended
 
 permissions:
   contents: read
@@ -134,14 +143,17 @@ jobs:
           envs: AITOS_DATA_ROOT,BOOT_FREE_RESERVE_BYTES,DATA_DISK_MIN_FREE_GB,AITOS_DATA_DISK_UUID,AITOS_SUDO_PASSWORD,REDIS_PASSWORD,CLICKHOUSE_PASSWORD,NEO4J_PASSWORD,GHCR_USERNAME,GHCR_TOKEN,AITOS_RUNTIME_IMAGE,AITOS_REPO,AITOS_COMMIT
           script_path: scripts/deploy_staging_remote.sh
 
-      - name: 90-minute staging paper soak
+      - name: ${{ inputs.test_profile }} staging paper validation
         id: staging_soak
         uses: appleboy/ssh-action@v1.2.5
+        env:
+          SOAK_DURATION_SECONDS: ${{ inputs.test_profile == 'smoke' && '300' || inputs.test_profile == 'standard' && '1800' || '5400' }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key_path: /tmp/aitos_staging_key
           command_timeout: 100m
+          envs: SOAK_DURATION_SECONDS
           script: |
             set -Eeuo pipefail
             cd /opt/aitos-staging
@@ -151,7 +163,13 @@ jobs:
             START=0
             DEADLINE=0
             CYCLE=0
-            printf 'AITOS staging paper soak started: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$REPORT"
+            DURATION_SECONDS="${SOAK_DURATION_SECONDS:-300}"
+            case "$DURATION_SECONDS" in
+              300|1800|5400) ;;
+              *) echo "::error::Unsupported staging observation duration: $DURATION_SECONDS"; exit 2 ;;
+            esac
+            DURATION_MINUTES=$((DURATION_SECONDS / 60))
+            printf 'AITOS staging paper validation started: %s profile=%s duration_seconds=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${{ inputs.test_profile }}" "$DURATION_SECONDS" > "$REPORT"
             PAPER_STARTUP_TIMEOUT_SECONDS="${PAPER_STARTUP_TIMEOUT_SECONDS:-600}"
             echo "=== WAITING FOR PAPER STARTUP (max ${PAPER_STARTUP_TIMEOUT_SECONDS} seconds) ===" | tee -a "$REPORT"
             READY_DEADLINE=$((SECONDS + PAPER_STARTUP_TIMEOUT_SECONDS))
@@ -181,13 +199,13 @@ jobs:
               exit 1
             fi
             START="$(date +%s)"
-            DEADLINE=$((START + 5400))
+            DEADLINE=$((START + DURATION_SECONDS))
             declare -A BASELINE_RESTARTS
             for container in aitos-redis aitos-clickhouse aitos-neo4j aitos-paper aitos-learning aitos-storage-maintenance aitos-redis-dlq-retention aitos-redis-stream-archive; do
               BASELINE_RESTARTS["$container"]="$(docker inspect --format '{{.RestartCount}}' "$container" 2>/dev/null || echo 0)"
               printf 'baseline_restart_count %s=%s\n' "$container" "${BASELINE_RESTARTS[$container]}" | tee -a "$REPORT"
             done
-            echo "Paper health endpoint is ready; beginning 90-minute observation." | tee -a "$REPORT"
+            echo "Paper health endpoint is ready; beginning ${DURATION_MINUTES}-minute observation." | tee -a "$REPORT"
             while [ "$(date +%s)" -lt "$DEADLINE" ]; do
               CYCLE=$((CYCLE + 1))
               {
@@ -225,11 +243,12 @@ jobs:
               remaining=$((DEADLINE - $(date +%s)))
               if [ "$remaining" -gt 0 ]; then
                 sleep_for=300
+                [ "$DURATION_SECONDS" -eq 300 ] && sleep_for=60
                 [ "$remaining" -lt "$sleep_for" ] && sleep_for="$remaining"
                 sleep "$sleep_for"
               fi
             done
-            printf '\nSOAK_COMPLETE=true cycles=%s elapsed_seconds=%s completed_at=%s\n' "$CYCLE" "$(( $(date +%s) - START ))" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | tee -a "$REPORT"
+            printf '\nSOAK_COMPLETE=true profile=%s requested_duration_seconds=%s cycles=%s elapsed_seconds=%s completed_at=%s\n' "${{ inputs.test_profile }}" "$DURATION_SECONDS" "$CYCLE" "$(( $(date +%s) - START ))" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | tee -a "$REPORT"
 
       - name: Capture staging startup diagnostics
         if: always()
@@ -325,7 +344,7 @@ jobs:
             printf '99\n' > aitos-staging-audit/exit_code
           fi
           if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/soak.txt" aitos-staging-audit/soak.txt; then
-            printf '90-minute soak did not produce a report.\n' > aitos-staging-audit/soak.txt
+            printf 'Selected staging validation did not produce a report.\n' > aitos-staging-audit/soak.txt
           fi
           if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/startup-diagnostics.txt" aitos-staging-audit/startup-diagnostics.txt; then
             printf 'Startup diagnostics unavailable.\n' > aitos-staging-audit/startup-diagnostics.txt
@@ -353,7 +372,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${{ steps.staging_soak.outcome }}" != "success" ]; then
-            echo "90-minute staging soak did not complete successfully."
+            echo "Selected staging validation did not complete successfully."
             exit 1
           fi
           status="$(tr -d '[:space:]' < aitos-staging-audit/exit_code)"
