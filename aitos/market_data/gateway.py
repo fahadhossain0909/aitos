@@ -355,7 +355,7 @@ class MarketDataGateway:
         latency_ms = max(0.0, time.monotonic() - enqueued_at) * 1000.0
         self._queue_wait_samples_ms.append(latency_ms)
         try:
-            from aitos.forensics.data_flow_hooks import record_output, note_trace
+            from aitos.forensics.data_flow_hooks import note_trace, record_output
 
             symbol = self._data_flow_symbol(event)
             record_output(
