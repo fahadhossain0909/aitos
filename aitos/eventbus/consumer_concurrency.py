@@ -13,6 +13,7 @@ from aitos.logging_setup import get_logger
 
 from .redis_bus import (
     CONSUMER_BLOCK_MS,
+    PENDING_RECLAIM_BATCH_SIZE,
     POLL_INTERVAL_SECONDS,
 )
 
@@ -20,6 +21,10 @@ logger = get_logger("aitos.eventbus")
 
 DEFAULT_CONSUMER_CONCURRENCY = 8
 MAX_CONSUMER_CONCURRENCY = 32
+# Revisit the Pending Entries List while a consumer is running. A one-time
+# startup reclaim strands entries that were delivered just before a previous
+# process exited (they are not idle long enough during that first scan).
+PENDING_RECLAIM_SCAN_INTERVAL_SECONDS = 5.0
 
 
 def _process_consumer_semaphore() -> asyncio.Semaphore:
@@ -199,27 +204,51 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
 
         async def consume_stream(stream_topic: str) -> None:
             stream_key = f"stream:{stream_topic}"
+            next_reclaim_at = 0.0
             try:
-                if not live_only:
-                    while True:
+                while True:
+                    # Reclaim is deliberately part of the steady-state loop,
+                    # not a one-shot startup action. On restart, entries can
+                    # still be below min_idle_time during the first scan; if
+                    # reclaim then stops permanently, those entries remain in
+                    # the PEL forever and the group backlog grows without bound.
+                    if (
+                        not live_only
+                        and asyncio.get_running_loop().time() >= next_reclaim_at
+                    ):
                         pending = await self._reclaim_pending(
                             stream_key, group, consumer
                         )
-                        if not pending:
-                            break
-                        batch_samples = getattr(self, "_consumer_batch_sizes", None)
-                        if batch_samples is not None:
-                            batch_samples.append(len(pending))
-                        for offset in range(0, len(pending), max_in_flight):
-                            chunk = pending[offset : offset + max_in_flight]
-                            await asyncio.gather(
-                                *(
-                                    _process_entry(stream_key, entry_id, fields)
-                                    for entry_id, fields in chunk
-                                )
+                        if pending:
+                            batch_samples = getattr(
+                                self, "_consumer_batch_sizes", None
                             )
+                            if batch_samples is not None:
+                                batch_samples.append(len(pending))
+                            for offset in range(0, len(pending), max_in_flight):
+                                chunk = pending[offset : offset + max_in_flight]
+                                await asyncio.gather(
+                                    *(
+                                        _process_entry(stream_key, entry_id, fields)
+                                        for entry_id, fields in chunk
+                                    )
+                                )
+                            # A full reclaim batch means more abandoned entries
+                            # may remain. Drain the next bounded page immediately;
+                            # otherwise back off to avoid an extra Redis command
+                            # on every normal consumer poll.
+                            next_reclaim_at = (
+                                asyncio.get_running_loop().time()
+                                if len(pending) >= PENDING_RECLAIM_BATCH_SIZE
+                                else asyncio.get_running_loop().time()
+                                + PENDING_RECLAIM_SCAN_INTERVAL_SECONDS
+                            )
+                            continue
+                        next_reclaim_at = (
+                            asyncio.get_running_loop().time()
+                            + PENDING_RECLAIM_SCAN_INTERVAL_SECONDS
+                        )
 
-                while True:
                     try:
                         # A finite Redis block bounds cancellation latency. A
                         # second outer timeout is intentionally avoided: it can
