@@ -210,12 +210,8 @@ class EventBus(AITOSModule):
                     "handler_latency": self._sample_summary(
                         self._consumer_handler_samples_ms
                     ),
-                    "ack_latency": self._sample_summary(
-                        self._consumer_ack_samples_ms
-                    ),
-                    "batch_size": self._sample_summary(
-                        self._consumer_batch_sizes
-                    ),
+                    "ack_latency": self._sample_summary(self._consumer_ack_samples_ms),
+                    "batch_size": self._sample_summary(self._consumer_batch_sizes),
                 },
                 "publisher": {
                     "pipeline_supported": callable(
