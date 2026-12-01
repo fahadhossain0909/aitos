@@ -198,7 +198,9 @@ async def test_subscribe_rejects_invalid_in_flight_limit(event_bus):
 
 
 @pytest.mark.asyncio
-async def test_consumer_health_exposes_read_handler_and_ack_latency(event_bus, monkeypatch):
+async def test_consumer_health_exposes_read_handler_and_ack_latency(
+    event_bus, monkeypatch
+):
     received = []
     ack_calls = []
     original_ack = event_bus._ack_with_telemetry
