@@ -610,8 +610,8 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
 
     assert first_scan_fetches >= 1
 
-    # The first scan also loads the configured HTF context. A second scan
-    # should reuse both the entry-timeframe and HTF TTL caches.
+    # The second scan reuses the entry-timeframe cache, then the REST fallback
+    # cooldown deliberately short-circuits before funding/OI context retrieval.
     second_scan = await scanner.scan_symbol("BTCUSDT")
     assert second_scan is None
     assert fetch_klines_calls == first_scan_fetches
@@ -633,7 +633,6 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
         if item.get("stage") == "scanner_kline_context"
     ]
     assert "miss" in funding_statuses
-    assert "hit" in funding_statuses
     assert "miss" in kline_statuses
     assert "hit" in kline_statuses
 
