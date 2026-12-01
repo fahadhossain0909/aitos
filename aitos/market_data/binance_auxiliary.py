@@ -49,9 +49,7 @@ def _event(
             except Exception:
                 frame_timestamps = {}
         if frame_timestamps:
-            frame_timestamps.setdefault(
-                "event_normalized_monotonic", time.monotonic()
-            )
+            frame_timestamps.setdefault("event_normalized_monotonic", time.monotonic())
             frame_timestamps.setdefault(
                 "event_normalized_epoch_ms", time.time() * 1000.0
             )
