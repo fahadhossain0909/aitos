@@ -204,6 +204,7 @@ async def test_versioned_event_loader_rejects_naive_or_reversed_time_ranges():
             end_time=end,
         )
 
+
 @pytest.mark.asyncio
 async def test_versioned_insert_fails_closed_without_durable_settings_support():
     class ClientWithoutDurableSettings:
