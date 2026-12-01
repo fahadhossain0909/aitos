@@ -243,3 +243,20 @@ async def test_depth_producer_to_live_scanner_to_ofi_side_attribution_replay():
     assert result["ask_replenishment_qty"] == 0.5
     assert result["bid_replenishment_ratio"] == pytest.approx(0.5)
     assert result["ask_replenishment_ratio"] == pytest.approx(0.5)
+
+
+def test_incremental_matcher_scales_with_same_level_pending_items():
+    matcher = TradeDepthMatcher(max_pending_items=1_000)
+    for trade_id in range(1, 1_001):
+        matcher.add_trade(_trade(trade_id, quantity=1.0, offset_ms=100))
+
+    events = [
+        matcher.add_depth_event(_depth_event(quantity=1.0, offset_ms=100))
+        for _ in range(1_000)
+    ]
+
+    assert sum(event["matched_execution_qty"] for event in events) == 1_000.0
+    assert all(event["matched_trade_count"] == 1.0 for event in events)
+    assert all(event["unmatched_reduction_qty"] == 0.0 for event in events)
+    assert len(matcher._trades_by_level[("bid", 100.0)]) == 0
+    assert len(matcher._reductions_by_level[("bid", 100.0)]) == 0
