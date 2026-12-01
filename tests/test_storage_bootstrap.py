@@ -104,5 +104,16 @@ def test_staging_jobs_use_gate_output_not_repository_scope_condition() -> None:
     assert "needs.staging-gate.outputs.enabled == 'true'" in deploy
 
 
+def test_storage_bootstrap_never_recursively_chowns_live_persistent_trees() -> None:
+    # Bootstrap runs before the deployment script stops the existing stack.
+    # Recursive ownership walks can race with ClickHouse MergeTree part cleanup.
+    assert "chown -R" not in SCRIPT
+    assert 'chown "$CLICKHOUSE_UID:$CLICKHOUSE_GID" /data/databases/clickhouse' in SCRIPT
+    assert 'chown "$NEO4J_UID:$NEO4J_GID" /data/databases/neo4j' in SCRIPT
+    assert 'chown "$REDIS_UID:$REDIS_GID" /data/eventbus/redis' in SCRIPT
+    assert "service-quiesced maintenance operation" in SCRIPT
+    assert "Existing database/runtime children are never traversed" in SCRIPT
+
+
 def test_storage_bootstrap_shell_syntax() -> None:
     subprocess.run(["bash", "-n", "scripts/bootstrap_storage.sh"], check=True)
