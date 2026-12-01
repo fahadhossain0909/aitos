@@ -314,7 +314,6 @@ class LiveScannerCache:
                 pass
             return
         state.trades.append(trade)
-        state.remember_event(event_id)
         state.order_flow.ingest(trade)
         state.trade_depth_matcher.add_trade(trade)
         self._observe_hawkes_trade(trade, state)
@@ -389,7 +388,6 @@ class LiveScannerCache:
             state.trade_depth_matcher.reset()
             state.depth_history_gap_at_ms = int(book.timestamp.timestamp() * 1000)
         state.order_book = book
-        state.remember_event(event_id)
         if book.depth_event:
             event_payload = dict(book.depth_event)
             if depth_sequence_gap:
@@ -479,6 +477,7 @@ class LiveScannerCache:
         state.last_trade_received_at = received_at
         state.last_trade_trace_id = getattr(event, "trace_id", None)
         state.last_trade_event_id = getattr(event, "event_id", None)
+        state.remember_event(event_id)
         try:
             from aitos.forensics.data_flow_hooks import (
                 note_trace,
@@ -592,6 +591,7 @@ class LiveScannerCache:
         state.last_book_received_at = received_at
         state.last_book_trace_id = getattr(event, "trace_id", None)
         state.last_book_event_id = getattr(event, "event_id", None)
+        state.remember_event(event_id)
         try:
             from aitos.forensics.data_flow_hooks import (
                 note_trace,
