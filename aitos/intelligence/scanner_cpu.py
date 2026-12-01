@@ -15,6 +15,7 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from typing import Any
+from weakref import WeakKeyDictionary
 
 
 def _scanner_cpu_worker_count() -> int:
@@ -30,7 +31,17 @@ def _scanner_cpu_worker_count() -> int:
 
 _SCANNER_CPU_WORKERS = _scanner_cpu_worker_count()
 _EXECUTOR: ProcessPoolExecutor | None = None
-_CPU_SLOT = asyncio.Semaphore(_SCANNER_CPU_WORKERS)
+_CPU_SLOTS: WeakKeyDictionary = WeakKeyDictionary()
+
+
+def _cpu_slot_for_loop() -> asyncio.Semaphore:
+    """Return a bounded CPU slot pool scoped to the active event loop."""
+    loop = asyncio.get_running_loop()
+    slot = _CPU_SLOTS.get(loop)
+    if slot is None:
+        slot = asyncio.Semaphore(_SCANNER_CPU_WORKERS)
+        _CPU_SLOTS[loop] = slot
+    return slot
 
 
 def compute_amt_footprint_features(
@@ -164,8 +175,9 @@ async def run_scanner_cpu(function, *args):
     compute and result serialization; it is deliberately not mislabeled as
     pure compute time. Metrics are observational and must never affect results.
     """
+    slot = _cpu_slot_for_loop()
     slot_wait_started = time.perf_counter()
-    await _CPU_SLOT.acquire()
+    await slot.acquire()
     slot_wait_ms = (time.perf_counter() - slot_wait_started) * 1000.0
     executor = get_scanner_cpu_executor()
     executor_started = time.perf_counter()
@@ -173,7 +185,7 @@ async def run_scanner_cpu(function, *args):
     try:
         future = loop.run_in_executor(executor, _execute_timed, function, args)
     except BaseException:
-        _CPU_SLOT.release()
+        slot.release()
         raise
 
     release_on_completion = False
@@ -196,7 +208,7 @@ async def run_scanner_cpu(function, *args):
                 done.exception()
             except asyncio.CancelledError:
                 pass
-            _CPU_SLOT.release()
+            slot.release()
 
         future.add_done_callback(release_slot)
         raise
@@ -210,7 +222,7 @@ async def run_scanner_cpu(function, *args):
     finally:
         _record_cpu_timing("scanner_cpu_slot_wait", slot_wait_ms)
         if not release_on_completion:
-            _CPU_SLOT.release()
+            slot.release()
 
 
 def _record_cpu_timing(
