@@ -198,6 +198,17 @@ jobs:
               docker logs --tail 300 --timestamps aitos-paper 2>&1 | tee -a "$REPORT" || true
               exit 1
             fi
+            echo "=== EXACT IMAGE IDENTITY ===" | tee -a "$REPORT"
+            EXPECTED_IMAGE_REF="$(sed -n 's/^AITOS_RUNTIME_IMAGE=//p' .env | tail -n 1)"
+            EXPECTED_IMAGE_ID="$(docker image inspect "$EXPECTED_IMAGE_REF" --format '{{.Id}}')"
+            for container in aitos-paper aitos-learning aitos-storage-maintenance aitos-redis-stream-archive; do
+              ACTUAL_IMAGE_ID="$(docker inspect --format '{{.Image}}' "$container")"
+              [ "$ACTUAL_IMAGE_ID" = "$EXPECTED_IMAGE_ID" ] || {
+                echo "IMAGE MISMATCH: $container expected=$EXPECTED_IMAGE_ID actual=$ACTUAL_IMAGE_ID" | tee -a "$REPORT"
+                exit 1
+              }
+              printf '%s image_id=%s configured_image=%s\n' "$container" "$ACTUAL_IMAGE_ID" "$(docker inspect --format '{{.Config.Image}}' "$container")" | tee -a "$REPORT"
+            done
             START="$(date +%s)"
             DEADLINE=$((START + DURATION_SECONDS))
             declare -A BASELINE_RESTARTS
@@ -227,8 +238,33 @@ jobs:
                 curl -fsS http://127.0.0.1:8090/health >/dev/null
                 echo "paper_health=ok"
                 curl -fsS http://127.0.0.1:8090/metrics | grep -E '^(process_cpu_seconds_total|process_resident_memory_bytes|python_gc_objects_collected_total)' | head -n 12 || true
-                echo "--- resource usage ---"
+                echo "--- host resource usage ---"
+                uptime
+                free -h
+                vmstat 1 2
+                df -h / /mnt/aitos-staging-data
+                echo "--- container resource usage ---"
                 docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}'
+                echo "--- market-data, event-loop and persistence acceptance telemetry ---"
+                curl -fsS http://127.0.0.1:8090/health | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+modules = {item.get("module_id"): item.get("details", {}) for item in data.get("modules", [])}
+ingestion = modules.get("data-ingestion-service", {})
+canonical = ingestion.get("canonical_market_data", {})
+health = canonical.get("health", {})
+transport = canonical.get("transport", {})
+persistence = ingestion.get("canonical_persistence", {})
+event_bus = modules.get("event-bus", {})
+event_details = event_bus.get("details", {})
+event_loop = event_details.get("market_data_e2e", {}).get("event_loop", {})
+publisher = event_details.get("publisher", {}).get("redis_execute_latency", {})
+print("market_data", json.dumps({key: health.get(key) for key in ("connected", "degraded", "sequence_errors", "received_events", "accepted_events", "rejected_events", "source_age_ms", "last_error")}, sort_keys=True))
+print("transport", json.dumps({key: transport.get(key) for key in ("connect_attempts", "close_count", "abnormal_close_count", "last_close_code", "last_connection_uptime_seconds", "max_ping_rtt_ms")}, sort_keys=True))
+print("persistence", json.dumps({key: persistence.get(key) for key in ("queue_depth", "queue_capacity", "processed", "errors", "rejected", "workers", "batch_size", "batch_wait_seconds", "batch_write", "root_cause_telemetry") if key != "root_cause_telemetry"}, sort_keys=True))
+print("event_loop", json.dumps(event_loop, sort_keys=True))
+print("redis_execute_latency", json.dumps(publisher, sort_keys=True))
+'
                 echo "--- Redis persistence and market streams ---"
                 docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli INFO memory | grep -E '^(used_memory_human|maxmemory_human|mem_fragmentation_ratio):' || true
                 for key in $(docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli --raw --scan --pattern 'stream:market.*' | head -n 30); do
