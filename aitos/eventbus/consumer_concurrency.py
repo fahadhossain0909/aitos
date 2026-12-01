@@ -237,9 +237,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                             stream_key, group, consumer
                         )
                         if pending:
-                            batch_samples = getattr(
-                                self, "_consumer_batch_sizes", None
-                            )
+                            batch_samples = getattr(self, "_consumer_batch_sizes", None)
                             if batch_samples is not None:
                                 batch_samples.append(len(pending))
                             for offset in range(0, len(pending), max_in_flight):
