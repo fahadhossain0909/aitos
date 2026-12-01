@@ -8,7 +8,6 @@ import os
 import time
 from datetime import datetime, timezone
 from typing import Any
-from weakref import WeakKeyDictionary
 
 from aitos.logging_setup import get_logger
 
@@ -21,16 +20,13 @@ logger = get_logger("aitos.eventbus")
 
 DEFAULT_CONSUMER_CONCURRENCY = 8
 MAX_CONSUMER_CONCURRENCY = 32
-_PROCESS_CONSUMER_SEMAPHORES: WeakKeyDictionary = WeakKeyDictionary()
-
-
 def _process_consumer_semaphore() -> asyncio.Semaphore:
     """Return one concurrency budget shared by every consumer on this loop."""
     loop = asyncio.get_running_loop()
-    semaphore = _PROCESS_CONSUMER_SEMAPHORES.get(loop)
+    semaphore = getattr(loop, "_aitos_consumer_semaphore", None)
     if semaphore is None:
         semaphore = asyncio.Semaphore(consumer_concurrency())
-        _PROCESS_CONSUMER_SEMAPHORES[loop] = semaphore
+        loop._aitos_consumer_semaphore = semaphore
     return semaphore
 
 
