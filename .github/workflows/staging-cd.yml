@@ -271,6 +271,12 @@ print("redis_execute_latency", json.dumps(publisher, sort_keys=True))
                   stream_length="$(docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli XLEN "$key" 2>/dev/null || echo unavailable)"
                   printf '%s XLEN=%s\n' "$key" "$stream_length"
                 done
+                echo "--- Redis consumer-group pending and lag ---"
+                for key in stream:market.book.snapshot stream:market.kline stream:market.ticker stream:market.trade; do
+                  echo "$key"
+                  docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli XINFO GROUPS "$key" 2>/dev/null | tr '\n' ' ' | cut -c1-2400 || true
+                  echo
+                done
                 echo "--- paper market-data / decision activity (last 5m) ---"
                 docker logs --since 5m --timestamps aitos-paper 2>&1 | grep -Ei 'websocket|market.?data|aggtrade|depth|order.?book|kline|live scanner freshness|paper signal diagnostics|scanner ranking decision|trade candidate' | tail -n 60 || true
                 echo "--- persistent storage ---"
