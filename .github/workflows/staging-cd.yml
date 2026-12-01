@@ -5,21 +5,19 @@ on:
   # must never deploy to the VPS as a side effect of code review or CI.
   workflow_dispatch:
     inputs:
-      publish_only:
-        description: "Build and publish this branch's immutable image without touching the VPS"
+      deployment_mode:
+        description: "Publish an immutable image only, or deploy a previously published and reviewed digest"
         required: true
-        default: false
-        type: boolean
+        default: publish_only
+        type: choice
+        options:
+          - publish_only
+          - deploy
       image_digest:
-        description: "Previously published sha256 digest; required for the separate deployment run"
+        description: "Previously published sha256 digest; required only when deployment_mode=deploy"
         required: false
         default: ""
         type: string
-      confirm_deploy:
-        description: "Authorize deployment only after reviewing the published image digest and rollback target"
-        required: true
-        default: false
-        type: boolean
       test_profile:
         description: "Select the staging observation window after deployment"
         required: true
@@ -60,8 +58,7 @@ jobs:
         shell: bash
         env:
           AITOS_VPS_ENABLED: ${{ vars.AITOS_VPS_ENABLED }}
-          CONFIRM_DEPLOY: ${{ inputs.confirm_deploy }}
-          PUBLISH_ONLY: ${{ inputs.publish_only }}
+          DEPLOYMENT_MODE: ${{ inputs.deployment_mode }}
           IMAGE_DIGEST: ${{ inputs.image_digest }}
         run: |
           set -euo pipefail
@@ -71,24 +68,29 @@ jobs:
             echo "::error::Staging Environment variable AITOS_VPS_ENABLED must be true."
             exit 1
           fi
-          if [[ "${CONFIRM_DEPLOY:-false}" == "true" ]]; then
-            if [[ ! "${IMAGE_DIGEST:-}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
-              echo "::error::Deployment requires a previously published sha256 image_digest. Publish first, inspect the digest and rollback target, then dispatch again."
+          case "${DEPLOYMENT_MODE:-}" in
+            publish_only)
+              if [[ -n "${IMAGE_DIGEST:-}" ]]; then
+                echo "::error::image_digest must be empty when deployment_mode=publish_only."
+                exit 1
+              fi
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              echo "Image publication only; deploy-and-audit remains disabled and the VPS will not be contacted."
+              ;;
+            deploy)
+              if [[ ! "${IMAGE_DIGEST:-}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+                echo "::error::deployment_mode=deploy requires a previously published sha256 image_digest. Publish first, inspect the digest and rollback target, then dispatch again."
+                exit 1
+              fi
+              echo "enabled=true" >> "$GITHUB_OUTPUT"
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              echo "Deployment authorized for the separately reviewed immutable digest."
+              ;;
+            *)
+              echo "::error::Invalid deployment_mode. Choose exactly one of: publish_only, deploy."
               exit 1
-            fi
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "Deployment authorized for the separately reviewed immutable digest."
-          elif [[ "${PUBLISH_ONLY:-false}" == "true" ]]; then
-            if [[ -n "${IMAGE_DIGEST:-}" ]]; then
-              echo "::error::Do not provide image_digest during publish_only."
-              exit 1
-            fi
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            echo "Image publication only; no VPS deployment will run."
-          else
-            echo "::notice::Choose publish_only=true to build an image, or provide its verified digest with confirm_deploy=true for deployment."
-          fi
+              ;;
+          esac
 
   publish-image:
     needs: staging-gate
