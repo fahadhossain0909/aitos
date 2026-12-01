@@ -1,6 +1,4 @@
-from datetime import datetime, timezone
-
-import pytest
+from datetime import datetime
 
 from scripts.benchmark_clickhouse_insert_modes import (
     _make_batch,
