@@ -268,7 +268,6 @@ async def test_cpu_slot_pool_is_shared_within_event_loop():
     assert first._value == _SCANNER_CPU_WORKERS
 
 
-
 @pytest.mark.asyncio
 async def test_cpu_offload_keeps_event_loop_responsive():
     import asyncio
