@@ -154,6 +154,10 @@ class EventBus(AITOSModule):
         self._publish_execute_samples_ms: deque[float] = deque(maxlen=2048)
         self._publish_retry_samples_ms: deque[float] = deque(maxlen=2048)
         self._publish_batch_sizes: deque[int] = deque(maxlen=2048)
+        self._consumer_read_samples_ms: deque[float] = deque(maxlen=2048)
+        self._consumer_handler_samples_ms: deque[float] = deque(maxlen=2048)
+        self._consumer_ack_samples_ms: deque[float] = deque(maxlen=2048)
+        self._consumer_batch_sizes: deque[int] = deque(maxlen=2048)
 
     @property
     def module_id(self) -> str:
@@ -199,6 +203,12 @@ class EventBus(AITOSModule):
                 "last_consumed_at": self._last_consumed_at,
                 "last_acked_at": self._last_acked_at,
                 "last_error": self._last_error,
+                "consumer": {
+                    "read_latency": self._sample_summary(self._consumer_read_samples_ms),
+                    "handler_latency": self._sample_summary(self._consumer_handler_samples_ms),
+                    "ack_latency": self._sample_summary(self._consumer_ack_samples_ms),
+                    "batch_size": self._sample_summary(self._consumer_batch_sizes),
+                },
                 "publisher": {
                     "pipeline_supported": callable(
                         getattr(self._redis, "pipeline", None)
@@ -772,6 +782,7 @@ class EventBus(AITOSModule):
                 if pending_entries:
                     batches = pending_entries
                 else:
+                    read_started = time.perf_counter()
                     result = await self._redis.xreadgroup(
                         group,
                         consumer,
@@ -779,22 +790,32 @@ class EventBus(AITOSModule):
                         count=CONSUMER_BATCH_SIZE,
                         block=CONSUMER_BLOCK_MS,
                     )
+                    self._consumer_read_samples_ms.append(
+                        (time.perf_counter() - read_started) * 1000.0
+                    )
                     batches = [
                         (stream_key, entry_id, fields)
                         for stream_key, entries in result
                         for entry_id, fields in entries
                     ]
 
+                self._consumer_batch_sizes.append(len(batches))
+
                 async def deliver(entry):
                     _, _, fields = entry
                     self._consumed_events += 1
                     self._last_consumed_at = datetime.now(timezone.utc).isoformat()
+                    handler_started = time.perf_counter()
                     try:
                         event = Event.from_wire(fields)
                         response = await handler(event)
                         return event, response, None
                     except Exception as exc:
                         return None, None, exc
+                    finally:
+                        self._consumer_handler_samples_ms.append(
+                            (time.perf_counter() - handler_started) * 1000.0
+                        )
 
                 for offset in range(0, len(batches), max_in_flight):
                     chunk = batches[offset : offset + max_in_flight]
@@ -807,7 +828,11 @@ class EventBus(AITOSModule):
                         try:
                             if error is not None:
                                 raise error
+                            ack_started = time.perf_counter()
                             await self._redis.xack(stream_key, group, entry_id)
+                            self._consumer_ack_samples_ms.append(
+                                (time.perf_counter() - ack_started) * 1000.0
+                            )
                             self._acked_events += 1
                             self._last_acked_at = datetime.now(timezone.utc).isoformat()
                             if response is not None:
