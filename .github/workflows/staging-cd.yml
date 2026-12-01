@@ -266,6 +266,11 @@ jobs:
                     checks.append("Binance market-data gateway is degraded")
                 if int(health.get("sequence_errors") or 0) != 0:
                     checks.append("order-book sequence errors are non-zero")
+                received_events = int(health.get("received_events") or 0)
+                stale_events = int(health.get("stale_events") or 0)
+                stale_ratio = stale_events / received_events if received_events else 0.0
+                if received_events and stale_ratio > 0.10:
+                    checks.append(f"stale-event rejection ratio exceeds 10%: {stale_ratio:.1%}")
                 source_age = health.get("source_age_ms")
                 if source_age is None or float(source_age) > 5000:
                     checks.append(f"market-data source age exceeds 5000ms: {source_age}")
@@ -284,7 +289,7 @@ jobs:
                 write_p95 = batch_write.get("p95_ms")
                 if write_p95 is None or float(write_p95) > 5000:
                     checks.append(f"ClickHouse batch-write p95 exceeds 5000ms: {write_p95}")
-                print("market_data", json.dumps({key: health.get(key) for key in ("connected", "degraded", "sequence_errors", "received_events", "accepted_events", "rejected_events", "source_age_ms", "last_error")}, sort_keys=True))
+                print("market_data", json.dumps({key: health.get(key) for key in ("connected", "degraded", "sequence_errors", "received_events", "accepted_events", "rejected_events", "stale_events", "source_age_ms", "last_error")}, sort_keys=True))
                 print("transport", json.dumps({key: transport.get(key) for key in ("connect_attempts", "close_count", "abnormal_close_count", "last_close_code", "last_connection_uptime_seconds", "max_ping_rtt_ms")}, sort_keys=True))
                 print("persistence", json.dumps({key: persistence.get(key) for key in ("queue_depth", "queue_capacity", "processed", "errors", "rejected", "workers", "batch_size", "batch_wait_seconds", "batch_write")}, sort_keys=True))
                 print("event_loop", json.dumps(event_loop, sort_keys=True))
