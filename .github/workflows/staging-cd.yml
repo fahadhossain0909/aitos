@@ -127,17 +127,42 @@ jobs:
         env:
           INPUT_DIGEST: ${{ inputs.image_digest }}
           BUILT_DIGEST: ${{ steps.build.outputs.digest }}
-          IMAGE_TAG: ${{ env.REGISTRY }}/${{ github.repository }}:staging-sha-${{ github.sha }}
+          IMAGE_TAG: ${{ env.REGISTRY }}/${{ steps.repo.outputs.repo }}:staging-sha-${{ github.sha }}
         run: |
           set -euo pipefail
-          remote_digest="$(docker buildx imagetools inspect "$IMAGE_TAG" | awk '/^Digest:/ {print $2; exit}')"
-          test -n "$remote_digest" || { echo "::error::Unable to resolve the immutable GHCR tag."; exit 1; }
           if [[ -n "${INPUT_DIGEST:-}" ]]; then
+            # Deploy dispatch: resolve the already-published tag and verify the
+            # operator-supplied digest before any SSH/VPS job can run.
             [[ "$INPUT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::Invalid supplied image digest."; exit 1; }
+            remote_digest=""
+            inspect_error=""
+            for attempt in 1 2 3 4 5; do
+              if inspect_output="$(docker buildx imagetools inspect "$IMAGE_TAG" 2>&1)"; then
+                remote_digest="$(awk '/^Digest:/ {print $2; exit}' <<<"$inspect_output")"
+                if [[ -n "$remote_digest" ]]; then
+                  break
+                fi
+                inspect_error="Registry inspection succeeded but returned no top-level Digest field: $inspect_output"
+              else
+                inspect_status=$?
+                inspect_error="docker buildx imagetools inspect exited $inspect_status: $inspect_output"
+              fi
+              echo "GHCR digest lookup attempt $attempt/5 did not resolve; retrying shortly."
+              sleep "$((attempt * 2))"
+            done
+            if [[ -z "$remote_digest" ]]; then
+              echo "::error::Unable to resolve immutable GHCR tag $IMAGE_TAG after 5 attempts."
+              echo "::error::$inspect_error"
+              exit 1
+            fi
             [[ "$remote_digest" == "$INPUT_DIGEST" ]] || { echo "::error::Supplied digest does not match this branch SHA's GHCR tag: tag=$remote_digest supplied=$INPUT_DIGEST"; exit 1; }
             digest="$INPUT_DIGEST"
           else
-            [[ "${BUILT_DIGEST:-}" == "$remote_digest" ]] || { echo "::error::Built digest and registry-resolved digest differ."; exit 1; }
+            # Publish dispatch: build-push-action's digest is the registry
+            # manifest digest returned by the successful push. Avoid a
+            # redundant immediate registry read, which can fail transiently
+            # while the registry/tag index is propagating.
+            [[ "${BUILT_DIGEST:-}" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::Build/push did not return a valid immutable image digest: ${BUILT_DIGEST:-<empty>}"; exit 1; }
             digest="$BUILT_DIGEST"
           fi
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
