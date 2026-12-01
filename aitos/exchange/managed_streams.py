@@ -334,9 +334,7 @@ class ManagedOrderBookStream:
             if data is None:
                 continue
             timing = data.get("_aitos_ws_frame_timing", {})
-            self._last_frame_timing = (
-                dict(timing) if isinstance(timing, dict) else {}
-            )
+            self._last_frame_timing = dict(timing) if isinstance(timing, dict) else {}
             symbol = stream_name.split("@", 1)[0].upper()
             async with self._lock:
                 if symbol not in self._symbols:
