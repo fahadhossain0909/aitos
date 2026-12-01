@@ -51,14 +51,14 @@ for key, value in values.items():
     if key not in seen:
         updated.append(f"{key}={value}")
 tmp = path.with_name(path.name + ".rollback.tmp")
-tmp.write_text("\\n".join(updated) + "\\n", encoding="utf-8")
+tmp.write_text("\n".join(updated) + "\n", encoding="utf-8")
 os.chmod(tmp, 0o600)
 os.replace(tmp, path)
 PY
 
 echo "Rolling back AITOS runtime to $IMAGE (tag $TAG)"
 docker compose pull aitos-paper aitos-learning aitos-storage-maintenance redis-stream-archive
-docker compose up -d --remove-orphans --force-recreate
+docker compose up -d --force-recreate aitos-paper aitos-learning aitos-storage-maintenance redis-stream-archive
 
 deadline=$((SECONDS + 300))
 while (( SECONDS < deadline )); do
