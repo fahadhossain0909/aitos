@@ -19,8 +19,6 @@ from aitos.intelligence.scanner_cpu import (
 from aitos.models.market import Kline, TradeSide, TradeTick
 
 
-
-
 def _busy_cpu_kernel(duration_seconds: float) -> float:
     import time
 
