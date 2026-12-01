@@ -81,9 +81,13 @@ class LocalOrderBook:
         snapshot["recovery_success_count"] = self._recovery_success_count
         snapshot["recovery_failure_count"] = self._recovery_failure_count
         snapshot["sequence_gap_count"] = self._sequence_gap_count
-        snapshot["sequence_gap_rate"] = round(self._sequence_gap_count / max(1, int(self._forensics["apply_count"])), 6)
+        snapshot["sequence_gap_rate"] = round(
+            self._sequence_gap_count / max(1, int(self._forensics["apply_count"])), 6
+        )
         snapshot["recovery_in_progress"] = self._recovery_started_at is not None
-        snapshot["last_recovery_duration_ms"] = self._forensics.get("last_recovery_duration_ms")
+        snapshot["last_recovery_duration_ms"] = self._forensics.get(
+            "last_recovery_duration_ms"
+        )
         return snapshot
 
     def seed_from_diff(self, diff: DepthUpdate) -> None:
@@ -184,7 +188,16 @@ class LocalOrderBook:
                 recovery_ms = (time.perf_counter() - self._recovery_started_at) * 1000
                 self._forensics["last_recovery_duration_ms"] = round(recovery_ms, 3)
                 self._recovery_success_count += 1
-                logger.info("order-book recovery completed", extra={"aitos_extra": {"stage": "orderbook_recovery_complete", "recovery_duration_ms": round(recovery_ms, 3), **self.forensics_snapshot()}})
+                logger.info(
+                    "order-book recovery completed",
+                    extra={
+                        "aitos_extra": {
+                            "stage": "orderbook_recovery_complete",
+                            "recovery_duration_ms": round(recovery_ms, 3),
+                            **self.forensics_snapshot(),
+                        }
+                    },
+                )
                 self._recovery_started_at = None
                 self._snapshot_seeded_at = None
         elif update.previous_update_id != self.last_update_id:
