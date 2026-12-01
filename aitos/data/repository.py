@@ -21,6 +21,9 @@ from aitos.core.contracts import (
 from aitos.core.exceptions import ModuleNotInitializedError
 from aitos.learning.experience import ExperienceRecord
 from aitos.logging_setup import get_logger
+CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS = 250
+
+
 from aitos.models.market import (
     FundingRate,
     Kline,
@@ -754,7 +757,11 @@ class MarketDataRepository(AITOSModule):
                 table,
                 batch,
                 column_names=column_names,
-                settings={"async_insert": 1, "wait_for_async_insert": 1},
+                settings={
+                    "async_insert": 1,
+                    "wait_for_async_insert": 1,
+                    "async_insert_busy_timeout_ms": CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
+                },
             )
 
     def _require_initialized(self) -> None:
