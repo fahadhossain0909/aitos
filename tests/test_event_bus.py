@@ -205,20 +205,36 @@ async def test_consumer_health_exposes_read_handler_and_ack_latency(event_bus):
         received.append(event.event_id)
 
     await event_bus.subscribe("market.consumer.telemetry", handler, group="telemetry")
+    baseline = {
+        "handler": len(event_bus._consumer_handler_samples_ms),
+        "read": len(event_bus._consumer_read_samples_ms),
+        "ack": len(event_bus._consumer_ack_samples_ms),
+        "batch": len(event_bus._consumer_batch_sizes),
+    }
     await event_bus.publish(
         Event(topic="market.consumer.telemetry", payload={"x": 1}, source_module="test")
     )
 
-    # Wait for the ACK boundary: the handler appends before its finally block
-    # records latency, so observing received alone races the telemetry update.
-    for _ in range(60):
-        if event_bus._acked_events >= 1:
+    # Wait for this event's own telemetry samples rather than a cumulative
+    # counter, which may be advanced by retry/maintenance paths independently.
+    for _ in range(200):
+        if (
+            received
+            and len(event_bus._consumer_handler_samples_ms) > baseline["handler"]
+            and len(event_bus._consumer_read_samples_ms) > baseline["read"]
+            and len(event_bus._consumer_ack_samples_ms) > baseline["ack"]
+            and len(event_bus._consumer_batch_sizes) > baseline["batch"]
+        ):
             break
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.025)
 
     health = await event_bus.health_check()
     consumer = health.details["consumer"]
     assert received
+    assert len(event_bus._consumer_handler_samples_ms) > baseline["handler"]
+    assert len(event_bus._consumer_read_samples_ms) > baseline["read"]
+    assert len(event_bus._consumer_ack_samples_ms) > baseline["ack"]
+    assert len(event_bus._consumer_batch_sizes) > baseline["batch"]
     assert consumer["handler_latency"]["count"] >= 1
     assert consumer["read_latency"]["count"] >= 1
     assert consumer["ack_latency"]["count"] >= 1
