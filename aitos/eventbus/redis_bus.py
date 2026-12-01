@@ -671,6 +671,7 @@ class EventBus(AITOSModule):
     async def _reclaim_pending(
         self, stream_key: str, group: str, consumer: str
     ) -> list[tuple[Any, dict[str, Any]]]:
+        read_started = time.perf_counter()
         try:
             result = await self._redis.xautoclaim(
                 stream_key,
@@ -695,6 +696,13 @@ class EventBus(AITOSModule):
                         "error": str(exc),
                     }
                 },
+            )
+        finally:
+            # XAUTOCLAIM is also a Redis consumer read operation. Record it
+            # separately in the read-path distribution so reclaimed deliveries
+            # do not produce handler samples without corresponding read samples.
+            self._consumer_read_samples_ms.append(
+                (time.perf_counter() - read_started) * 1000.0
             )
         return []
 
