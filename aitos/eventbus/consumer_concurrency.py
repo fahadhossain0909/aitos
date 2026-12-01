@@ -22,7 +22,6 @@ DEFAULT_CONSUMER_CONCURRENCY = 8
 MAX_CONSUMER_CONCURRENCY = 32
 
 
-
 def _process_consumer_semaphore() -> asyncio.Semaphore:
     """Return one concurrency budget shared by every consumer on this loop."""
     loop = asyncio.get_running_loop()
