@@ -203,3 +203,24 @@ async def test_versioned_event_loader_rejects_naive_or_reversed_time_ranges():
             start_time=start,
             end_time=end,
         )
+
+@pytest.mark.asyncio
+async def test_versioned_insert_fails_closed_without_durable_settings_support():
+    class ClientWithoutDurableSettings:
+        def __init__(self):
+            self.calls = 0
+
+        async def insert(self, table, rows, column_names):
+            self.calls += 1
+
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = ClientWithoutDurableSettings()
+    repo._initialized = True
+    repo._batch_size = 1000
+    repo._last_event_time = None
+
+    with pytest.raises(TypeError):
+        await repo.save_market_event_versioned(make_event())
+
+    assert repo._client.calls == 1
+
