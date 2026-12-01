@@ -205,24 +205,16 @@ class EventBus(AITOSModule):
                 "last_error": self._last_error,
                 "consumer": {
                     "read_latency": self._sample_summary(
-
                         self._consumer_read_samples_ms
-
                     ),
                     "handler_latency": self._sample_summary(
-
                         self._consumer_handler_samples_ms
-
                     ),
                     "ack_latency": self._sample_summary(
-
                         self._consumer_ack_samples_ms
-
                     ),
                     "batch_size": self._sample_summary(
-
                         self._consumer_batch_sizes
-
                     ),
                 },
                 "publisher": {
