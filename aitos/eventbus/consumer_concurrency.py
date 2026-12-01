@@ -214,9 +214,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         # Live-only groups must not replay abandoned history.
                         # Remove only old, inactive consumer identities; this
                         # bounds their PEL without touching the active reader.
-                        cleanup = getattr(
-                            self, "_cleanup_idle_live_consumers", None
-                        )
+                        cleanup = getattr(self, "_cleanup_idle_live_consumers", None)
                         if callable(cleanup):
                             await cleanup(stream_key, group, consumer)
                         next_live_cleanup_at = (
