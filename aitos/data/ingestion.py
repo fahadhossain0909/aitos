@@ -14,11 +14,11 @@ from aitos.market_data.auxiliary_runtime import BinanceAuxiliaryMarketDataRuntim
 from aitos.market_data.binance_adapter import BinanceCanonicalMarketDataAdapter
 from aitos.market_data.binance_auxiliary import BinanceAuxiliaryMarketDataAdapter
 from aitos.market_data.bus import MarketDataBus
+from aitos.market_data.contracts import MarketEventType
 from aitos.market_data.deep_orderbook import DeepOrderBookStore
 from aitos.market_data.deep_orderbook_collector import DeepOrderBookCollector
 from aitos.market_data.gateway import MarketDataGateway
 from aitos.market_data.persistence_sink import CanonicalMarketDataPersistenceSink
-from aitos.market_data.contracts import MarketEventType
 from aitos.market_data.runtime import CanonicalMarketDataRuntime
 
 from .ingestion_legacy import DataIngestionService as _LegacyDataIngestionService
