@@ -148,7 +148,11 @@ async def test_save_versioned_spot_market_event_preserves_revision_and_identity(
     assert "event_revision" in columns
     assert "payload_json" in columns
     assert repo._client.insert_settings == [
-        {"async_insert": 1, "wait_for_async_insert": 1}
+        {
+            "async_insert": 1,
+            "wait_for_async_insert": 1,
+            "async_insert_busy_timeout_ms": 250,
+        }
     ]
 
 
