@@ -28,7 +28,6 @@ from aitos.intelligence import indicators
 from aitos.intelligence.a_stat_bridge import AStatBridge
 from aitos.intelligence.amt.engine import AMTContext, AMTEngine
 from aitos.intelligence.async_ttl_cache import AsyncTTLCache
-from aitos.intelligence.rest_fallback import RestFallbackCooldown
 from aitos.intelligence.auction import auction_context_score
 from aitos.intelligence.candidate_rotation import CandidateRotationManager
 from aitos.intelligence.entry_quality import (
@@ -60,6 +59,7 @@ from aitos.intelligence.opportunity_outcomes import (
 from aitos.intelligence.orderflow_liquidity_interaction import (
     FlowLiquidityInteractionEngine,
 )
+from aitos.intelligence.rest_fallback import RestFallbackCooldown
 from aitos.intelligence.rl_policy import NeutralRLScorer, RLPolicyScorer
 from aitos.intelligence.scanner_cpu import (
     compute_scanner_feature_bundle,
