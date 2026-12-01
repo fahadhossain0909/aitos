@@ -535,6 +535,12 @@ class OpportunityScanner(AITOSModule):
         # Completed candles change slowly relative to scanner cadence. Keep
         # this TTL short so a newly closed bar reaches decisions within 1s.
         self._klines_cache = AsyncTTLCache[str, tuple[Any, ...]](ttl_seconds=1.0)
+        # REST is a paper-mode recovery source only. Coalesce repeated fallback
+        # requests briefly without ever placing REST data into the live WS cache.
+        self._rest_fallback_trades_cache = AsyncTTLCache[
+            str, tuple[Any, ...]
+        ](ttl_seconds=1.0)
+        self._rest_fallback_book_cache = AsyncTTLCache[str, Any](ttl_seconds=1.0)
         self._htf_cache = HigherTimeframeCandleCache(
             max_requests=self._tuning.scanner.htf_request_budget_per_minute,
             window_seconds=60.0,
@@ -1137,34 +1143,53 @@ class OpportunityScanner(AITOSModule):
                 },
             )
             return None
+        async def fetch_rest_fallback_trades() -> tuple[Any, ...]:
+            result = await _timed_scanner_await(
+                "scanner_rest_trades",
+                symbol,
+                self._exchange.fetch_recent_trades(symbol, limit=self._trade_lookback),
+            )
+            return tuple(result)
+
+        async def fetch_rest_fallback_book() -> Any:
+            return await _timed_scanner_await(
+                "scanner_rest_order_book",
+                symbol,
+                self._exchange.fetch_order_book(symbol, limit=20),
+                extra={"market_source": "rest_fallback"},
+            )
+
         if live_trade_fresh and live_trades:
             trades = live_trades[-self._trade_lookback :]
             if live_book_fresh and live_book is not None:
                 order_book = live_book
                 market_source = "websocket_live_state"
             else:
-                order_book = await _timed_scanner_await(
-                    "scanner_rest_order_book",
+                order_book = await _timed_scanner_context(
+                    "scanner_rest_order_book_context",
                     symbol,
-                    self._exchange.fetch_order_book(symbol, limit=20),
-                    extra={"market_source": "websocket_trades_rest_book"},
+                    self._rest_fallback_book_cache,
+                    fetch_rest_fallback_book,
                 )
                 market_source = "websocket_trades_rest_book"
         else:
-            trades = await _timed_scanner_await(
-                "scanner_rest_trades",
-                symbol,
-                self._exchange.fetch_recent_trades(symbol, limit=self._trade_lookback),
+            trades = list(
+                await _timed_scanner_context(
+                    "scanner_rest_trades_context",
+                    symbol,
+                    self._rest_fallback_trades_cache,
+                    fetch_rest_fallback_trades,
+                )
             )
             if live_book_fresh and live_book is not None:
                 order_book = live_book
                 market_source = "rest_trades_websocket_book"
             else:
-                order_book = await _timed_scanner_await(
-                    "scanner_rest_order_book",
+                order_book = await _timed_scanner_context(
+                    "scanner_rest_order_book_context",
                     symbol,
-                    self._exchange.fetch_order_book(symbol, limit=20),
-                    extra={"market_source": "rest_fallback"},
+                    self._rest_fallback_book_cache,
+                    fetch_rest_fallback_book,
                 )
                 market_source = "rest_fallback"
         # Per-symbol TTL caches coalesce concurrent scans and remove repeated REST I/O.
