@@ -207,9 +207,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         )
                         if not pending:
                             break
-                        batch_samples = getattr(
-                            self, "_consumer_batch_sizes", None
-                        )
+                        batch_samples = getattr(self, "_consumer_batch_sizes", None)
                         if batch_samples is not None:
                             batch_samples.append(len(pending))
                         for offset in range(0, len(pending), max_in_flight):
@@ -265,9 +263,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         await asyncio.sleep(POLL_INTERVAL_SECONDS)
                         continue
                     if batch_samples is not None:
-                        batch_samples.append(
-                            sum(len(messages) for _, messages in resp)
-                        )
+                        batch_samples.append(sum(len(messages) for _, messages in resp))
                     for returned_stream, messages in resp:
                         if isinstance(returned_stream, bytes):
                             returned_stream = returned_stream.decode()
