@@ -589,6 +589,7 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
     scanner._klines_cache.ttl_seconds = 60.0
     await scanner.initialize({})
 
+    scanner._rest_fallback_cooldown.cooldown_seconds = 60.0
     await scanner.scan_symbol("BTCUSDT")
     first_scan_fetches = fetch_klines_calls
     stages = {
@@ -611,7 +612,8 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
 
     # The first scan also loads the configured HTF context. A second scan
     # should reuse both the entry-timeframe and HTF TTL caches.
-    await scanner.scan_symbol("BTCUSDT")
+    second_scan = await scanner.scan_symbol("BTCUSDT")
+    assert second_scan is None
     assert fetch_klines_calls == first_scan_fetches
     assert fetch_rest_trades_calls == 1
     assert fetch_rest_book_calls == 1
