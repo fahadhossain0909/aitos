@@ -290,3 +290,24 @@ async def test_cpu_offload_keeps_event_loop_responsive():
 
     assert result > 0
     assert ticks >= 5
+
+
+@pytest.mark.asyncio
+async def test_cpu_slot_is_released_when_executor_setup_fails(monkeypatch):
+    import aitos.intelligence.scanner_cpu as scanner_cpu
+
+    slot = scanner_cpu._cpu_slot_for_loop()
+    available_before = slot._value
+
+    def fail_executor_setup():
+        raise RuntimeError("executor unavailable")
+
+    monkeypatch.setattr(
+        scanner_cpu, "get_scanner_cpu_executor", fail_executor_setup
+    )
+
+    with pytest.raises(RuntimeError, match="executor unavailable"):
+        await scanner_cpu.run_scanner_cpu(_busy_cpu_kernel, 0.01)
+
+    assert slot._value == available_before
+
