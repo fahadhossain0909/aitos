@@ -41,8 +41,11 @@ def test_staging_validation_is_opt_in_with_short_default_and_bounded_profiles():
     source = (ROOT / ".github/workflows/staging-cd.yml").read_text(encoding="utf-8")
 
     assert "workflow_dispatch:" in source
-    assert "confirm_deploy:" in source
-    assert "default: false" in source
+    assert "deployment_mode:" in source
+    assert "default: publish_only" in source
+    assert "- publish_only" in source
+    assert "- deploy" in source
+    assert "confirm_deploy:" not in source
     assert "test_profile:" in source
     assert "default: smoke" in source
     assert "- smoke" in source
