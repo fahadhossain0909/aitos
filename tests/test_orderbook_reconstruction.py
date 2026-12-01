@@ -92,3 +92,50 @@ def test_ofi_scale_uses_nearest_price_levels_not_largest_quantities():
     result = book.apply(DepthUpdate(101, 101, 100, (), (), 1000))
 
     assert result.depth_event["ofi_scale"] == 40.0
+
+def test_best_bid_and_ask_cache_tracks_top_level_additions_and_removals():
+    book = LocalOrderBook("BTCUSDT")
+    book.seed(snapshot(100))
+
+    book.apply(
+        DepthUpdate(
+            101,
+            101,
+            100,
+            ((100.5, 2.0),),
+            ((100.75, 3.0),),
+            1000,
+        )
+    )
+    assert book._best_bid == 100.5
+    assert book._best_ask == 100.75
+
+    result = book.apply(
+        DepthUpdate(
+            102,
+            102,
+            101,
+            ((100.5, 0.0),),
+            ((100.75, 0.0),),
+            1100,
+        )
+    )
+    assert book._best_bid == 100.0
+    assert book._best_ask == 101.0
+    assert result.bids[0][0] == 100.0
+    assert result.asks[0][0] == 101.0
+
+
+def test_depth_update_does_not_scan_all_recent_reductions():
+    class NoItemsDict(dict):
+        def items(self):
+            raise AssertionError("hot path must not scan every reduction level")
+
+    book = LocalOrderBook("BTCUSDT")
+    book.seed(snapshot(100))
+    book._recent_reductions = NoItemsDict()
+
+    result = book.apply(DepthUpdate(101, 101, 100, (), (), 1000))
+
+    assert result.last_update_id == 101
+
