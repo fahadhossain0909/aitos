@@ -747,19 +747,15 @@ class MarketDataRepository(AITOSModule):
         self._require_initialized()
         for offset in range(0, len(rows), self._batch_size):
             batch = rows[offset : offset + self._batch_size]
-            try:
-                await self._client.insert(
-                    table,
-                    batch,
-                    column_names=column_names,
-                    settings={"async_insert": 1, "wait_for_async_insert": 1},
-                )
-            except TypeError:
-                await self._client.insert(
-                    table,
-                    batch,
-                    column_names=column_names,
-                )
+            # Canonical persistence ACKs are issued only after ClickHouse has
+            # flushed the async insert. Never fall back to a fire-and-forget
+            # insert when the client rejects durability settings.
+            await self._client.insert(
+                table,
+                batch,
+                column_names=column_names,
+                settings={"async_insert": 1, "wait_for_async_insert": 1},
+            )
 
     def _require_initialized(self) -> None:
         if not self._initialized:
