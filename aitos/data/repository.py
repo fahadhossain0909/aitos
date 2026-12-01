@@ -758,6 +758,7 @@ class MarketDataRepository(AITOSModule):
                 settings={
                     "async_insert": 1,
                     "wait_for_async_insert": 1,
+                    "async_insert_use_adaptive_busy_timeout": 1,
                     "async_insert_busy_timeout_ms": CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
                 },
             )
