@@ -457,6 +457,18 @@ jobs:
                 write_p95 = batch_write.get("p95_ms")
                 if write_p95 is None or float(write_p95) > 5000:
                     checks.append(f"ClickHouse batch-write p95 exceeds 5000ms: {write_p95}")
+                queue_wait = persistence.get("queue_wait", {})
+                queue_wait_p95 = queue_wait.get("p95_ms")
+                if queue_wait_p95 is None or float(queue_wait_p95) > 1000:
+                    checks.append(
+                        f"canonical persistence queue-wait p95 exceeds 1000ms: {queue_wait_p95}"
+                    )
+                durable_completion = persistence.get("durable_completion", {})
+                durable_p95 = durable_completion.get("p95_ms")
+                if durable_p95 is None or float(durable_p95) > 5000:
+                    checks.append(
+                        f"canonical durable-completion p95 exceeds 5000ms: {durable_p95}"
+                    )
                 print("market_data", json.dumps({key: health.get(key) for key in ("connected", "degraded", "sequence_errors", "received_events", "accepted_events", "rejected_events", "stale_events", "source_age_ms", "last_error")}, sort_keys=True))
                 print("transport", json.dumps({key: transport.get(key) for key in ("connect_attempts", "close_count", "abnormal_close_count", "last_close_code", "last_connection_uptime_seconds", "max_ping_rtt_ms")}, sort_keys=True))
                 print("persistence", json.dumps({key: persistence.get(key) for key in ("queue_depth", "queue_capacity", "processed", "errors", "rejected", "workers", "batch_size", "batch_wait_seconds", "batch_write")}, sort_keys=True))
