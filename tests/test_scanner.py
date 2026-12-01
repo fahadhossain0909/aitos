@@ -573,6 +573,7 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
     await scanner.initialize({})
 
     await scanner.scan_symbol("BTCUSDT")
+    first_scan_fetches = fetch_klines_calls
     stages = {
         "scanner_kline_context",
         "scanner_rest_klines",
@@ -589,8 +590,6 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
     assert snapshots["scanner_funding_context"].latency_sample_count == 1
     assert snapshots["scanner_open_interest_context"].latency_sample_count == 1
 
-    await scanner.scan_symbol("BTCUSDT")
-    first_scan_fetches = fetch_klines_calls
     assert first_scan_fetches >= 1
 
     # The first scan also loads the configured HTF context. A second scan
