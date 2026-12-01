@@ -91,3 +91,53 @@ async def test_parallelizes_independent_streams_but_preserves_order(monkeypatch)
     eth = [entry_id for stream, entry_id in bus.processed if "ETHUSDT" in stream]
     assert btc == ["1-0", "2-0"]
     assert eth == ["1-0", "2-0"]
+
+
+def test_consumer_stage_timing_hooks_record_latency_and_trace():
+    from types import SimpleNamespace
+
+    from aitos.eventbus.consumer_concurrency import _record_consumer_timing
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+
+    registry = get_data_flow_registry()
+    registry.reset()
+    event = SimpleNamespace(symbol="BTCUSDT", trace_id="md:BTCUSDT:42")
+
+    _record_consumer_timing(
+        "redis_consumer_handler",
+        12.5,
+        event=event,
+        stream="stream:market.trade.BTCUSDT",
+        group="test-group",
+    )
+
+    snapshot = registry.snapshot_stage("redis_consumer_handler", "BTCUSDT")
+    assert snapshot.input_count == 1
+    assert snapshot.output_count == 1
+    assert snapshot.latency_sample_count == 1
+    assert snapshot.latency_p50_ms == pytest.approx(12.5)
+    trace = registry.recent_traces(limit=1, symbol="BTCUSDT")
+    assert trace
+    assert trace[0]["trace_id"] == "md:BTCUSDT:42"
+    assert trace[0]["stream"] == "stream:market.trade.BTCUSDT"
+
+
+@pytest.mark.asyncio
+async def test_consumer_loops_share_one_process_wide_semaphore(monkeypatch):
+    from aitos.eventbus.consumer_concurrency import _process_consumer_semaphore
+
+    monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "2")
+    first = _process_consumer_semaphore()
+    second = _process_consumer_semaphore()
+    assert first is second
+
+    await first.acquire()
+    await second.acquire()
+    waiting = asyncio.create_task(first.acquire())
+    await asyncio.sleep(0)
+    assert not waiting.done()
+
+    first.release()
+    await asyncio.wait_for(waiting, timeout=0.1)
+    first.release()
+    second.release()

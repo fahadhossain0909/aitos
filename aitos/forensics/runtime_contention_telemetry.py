@@ -63,6 +63,7 @@ def _record(bucket: dict[str, Any], elapsed_ms: float) -> None:
     )
     bucket["over_100ms"] += elapsed_ms >= 100
     bucket["over_1000ms"] += elapsed_ms >= 1000
+    bucket["samples_ms"].append(elapsed_ms)
 
 
 def _bucket() -> dict[str, Any]:
@@ -73,15 +74,31 @@ def _bucket() -> dict[str, Any]:
         "min_ms": None,
         "over_100ms": 0,
         "over_1000ms": 0,
+        "samples_ms": deque(maxlen=2048),
     }
 
 
 def _format(bucket: dict[str, Any]) -> dict[str, Any]:
     count = int(bucket["count"])
-    out = dict(bucket)
+    samples = sorted(bucket.get("samples_ms", ()))
+
+    def percentile(fraction: float) -> float | None:
+        if not samples:
+            return None
+        index = max(
+            0,
+            min(len(samples) - 1, int((len(samples) - 1) * fraction + 0.999999)),
+        )
+        return round(samples[index], 3)
+
+    out = {key: value for key, value in bucket.items() if key != "samples_ms"}
     out["avg_ms"] = round(bucket["total_ms"] / count, 3) if count else 0.0
     out["total_ms"] = round(bucket["total_ms"], 3)
     out["max_ms"] = round(bucket["max_ms"], 3)
+    out["p50_ms"] = percentile(0.50)
+    out["p95_ms"] = percentile(0.95)
+    out["p99_ms"] = percentile(0.99)
+    out["percentile_sample_count"] = len(samples)
     if bucket["min_ms"] is not None:
         out["min_ms"] = round(bucket["min_ms"], 3)
     return out

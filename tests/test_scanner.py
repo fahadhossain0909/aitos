@@ -512,3 +512,129 @@ async def test_financial_ml_candidate_identity_flows_through_shadow_scanner(even
     assert opportunity.agent_consensus["financial_ml_meta"]["mode"] == "shadow"
 
     await scanner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_scan_symbol_cancels_idle_event_loop_lag_probe(monkeypatch, event_bus):
+    from aitos.intelligence import scanner as scanner_module
+
+    probe_cancelled = asyncio.Event()
+
+    async def idle_probe(_task, *, interval_seconds=0.01):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            probe_cancelled.set()
+
+    monkeypatch.setattr(scanner_module, "_measure_event_loop_lag", idle_probe)
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+    )
+    await scanner.initialize({})
+
+    async def no_op_scan(_symbol, _reference_klines=None):
+        return None
+
+    monkeypatch.setattr(scanner, "_scan_symbol_impl", no_op_scan)
+    assert await scanner.scan_symbol("BTCUSDT") is None
+    assert probe_cancelled.is_set()
+
+    await scanner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+
+    registry = get_data_flow_registry()
+    registry.reset()
+    exchange = FakeScannerExchange()
+    fetch_klines_calls = 0
+    original_fetch_klines = exchange.fetch_klines
+
+    async def counted_fetch_klines(symbol, timeframe, limit=500):
+        nonlocal fetch_klines_calls
+        fetch_klines_calls += 1
+        return await original_fetch_klines(symbol, timeframe, limit=limit)
+
+    exchange.fetch_klines = counted_fetch_klines
+    fetch_rest_trades_calls = 0
+    fetch_rest_book_calls = 0
+    original_fetch_recent_trades = exchange.fetch_recent_trades
+    original_fetch_order_book = exchange.fetch_order_book
+
+    async def counted_fetch_recent_trades(symbol, limit=500):
+        nonlocal fetch_rest_trades_calls
+        fetch_rest_trades_calls += 1
+        return await original_fetch_recent_trades(symbol, limit=limit)
+
+    async def counted_fetch_order_book(symbol, limit=50):
+        nonlocal fetch_rest_book_calls
+        fetch_rest_book_calls += 1
+        return await original_fetch_order_book(symbol, limit=limit)
+
+    exchange.fetch_recent_trades = counted_fetch_recent_trades
+    exchange.fetch_order_book = counted_fetch_order_book
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=exchange,
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+    )
+    # Avoid wall-clock test flakiness from process-pool cold-start; production
+    # uses the 1-second default, while this test asserts hit/miss behavior.
+    scanner._klines_cache.ttl_seconds = 60.0
+    await scanner.initialize({})
+
+    scanner._rest_fallback_cooldown.cooldown_seconds = 60.0
+    await scanner.scan_symbol("BTCUSDT")
+    first_scan_fetches = fetch_klines_calls
+    stages = {
+        "scanner_kline_context",
+        "scanner_rest_klines",
+        "scanner_rest_trades",
+        "scanner_rest_order_book",
+        "scanner_funding_context",
+        "scanner_open_interest_context",
+    }
+    snapshots = {stage: registry.snapshot_stage(stage, "BTCUSDT") for stage in stages}
+    assert snapshots["scanner_kline_context"].latency_sample_count == 1
+    assert snapshots["scanner_rest_klines"].latency_sample_count == 1
+    assert snapshots["scanner_rest_trades"].latency_sample_count == 1
+    assert snapshots["scanner_rest_order_book"].latency_sample_count == 1
+    assert snapshots["scanner_funding_context"].latency_sample_count == 1
+    assert snapshots["scanner_open_interest_context"].latency_sample_count == 1
+
+    assert first_scan_fetches >= 1
+
+    # The first scan also loads the configured HTF context. A second scan
+    # should reuse both the entry-timeframe and HTF TTL caches.
+    second_scan = await scanner.scan_symbol("BTCUSDT")
+    assert second_scan is None
+    assert fetch_klines_calls == first_scan_fetches
+    assert fetch_rest_trades_calls == 1
+    assert fetch_rest_book_calls == 1
+    assert (
+        registry.snapshot_stage("scanner_kline_context", "BTCUSDT").latency_sample_count
+        == 2
+    )
+    funding = registry.recent_traces(limit=40, symbol="BTCUSDT")
+    funding_statuses = [
+        item.get("cache_status")
+        for item in funding
+        if item.get("stage") == "scanner_funding_context"
+    ]
+    kline_statuses = [
+        item.get("cache_status")
+        for item in funding
+        if item.get("stage") == "scanner_kline_context"
+    ]
+    assert "miss" in funding_statuses
+    assert "hit" in funding_statuses
+    assert "miss" in kline_statuses
+    assert "hit" in kline_statuses
+
+    await scanner.shutdown()

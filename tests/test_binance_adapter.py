@@ -321,6 +321,12 @@ def test_testnet_environment_uses_isolated_credentials(monkeypatch):
     assert adapter._ws_market_raw_base_url == (
         "wss://demo-fstream.binance.com/market/ws"
     )
+    assert adapter._ws_public_base_url == (
+        "wss://demo-fstream.binance.com/public/stream"
+    )
+    assert adapter._ws_public_raw_base_url == (
+        "wss://demo-fstream.binance.com/public/ws"
+    )
 
 
 def test_testnet_environment_reads_only_testnet_credentials(monkeypatch):

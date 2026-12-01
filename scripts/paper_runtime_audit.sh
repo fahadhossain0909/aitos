@@ -300,6 +300,27 @@ else
   blockers=$((blockers + 1))
 fi
 
+
+echo
+echo '--- Fail-closed market-data runtime acceptance ---'
+acceptance_health="$(mktemp)"
+acceptance_diagnostics="$(mktemp)"
+acceptance_runtime="$(mktemp)"
+if curl --silent --show-error --fail --max-time 10 "$HEALTH_URL" >"$acceptance_health" 2>/dev/null; then
+  docker logs --since "${DIAGNOSTIC_LOG_MINUTES}m" --timestamps aitos-paper >"$acceptance_runtime" 2>&1 || true
+  grep 'paper signal diagnostics' "$acceptance_runtime" >"$acceptance_diagnostics" || true
+  if command -v python3 >/dev/null 2>&1 && python3 scripts/paper_runtime_acceptance.py --health "$acceptance_health" --diagnostics "$acceptance_diagnostics" --runtime-log "$acceptance_runtime"; then
+    echo 'Market-data acceptance: PASS'
+  else
+    echo 'BLOCKER: market-data runtime acceptance gate failed or could not run.'
+    blockers=$((blockers + 1))
+  fi
+else
+  echo 'BLOCKER: could not retrieve health evidence for market-data acceptance.'
+  blockers=$((blockers + 1))
+fi
+rm -f "$acceptance_health" "$acceptance_diagnostics" "$acceptance_runtime"
+
 echo
 echo '=== Audit result ==='
 if [ "$blockers" -eq 0 ]; then

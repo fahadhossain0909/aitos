@@ -41,6 +41,11 @@ class LocalOrderBook:
         self.initialized = False
         self._awaiting_first_update = False
         self._recent_reductions: dict[tuple[str, float], tuple[int, float]] = {}
+        # Expire reduction evidence by timestamp instead of scanning every
+        # changed price level on every 100ms depth update.
+        self._recent_reduction_expiry_heap: list[tuple[int, str, float]] = []
+        self._best_bid: float | None = None
+        self._best_ask: float | None = None
         self._forensics: dict[str, Any] = {
             "apply_count": 0,
             "snapshot_count": 0,
@@ -75,6 +80,8 @@ class LocalOrderBook:
         self.last_update_id = diff.final_update_id
         self.initialized = True
         self._awaiting_first_update = False
+        self._best_bid = max(self._bids, default=None)
+        self._best_ask = min(self._asks, default=None)
         self._forensics["last_bids_size"] = len(self._bids)
         self._forensics["last_asks_size"] = len(self._asks)
         self._forensics["max_bids_size"] = len(self._bids)
@@ -85,6 +92,8 @@ class LocalOrderBook:
         self._asks = {p: q for p, q in snapshot.asks if q > 0}
         self.last_update_id = snapshot.last_update_id
         self.initialized = True
+        self._best_bid = max(self._bids, default=None)
+        self._best_ask = min(self._asks, default=None)
         # REST snapshot and queued websocket diffs overlap; discard covered diffs
         # and require the first newer diff to bridge snapshot.last_update_id.
         self._awaiting_first_update = True
@@ -168,8 +177,8 @@ class LocalOrderBook:
             )
 
         depth_event = self._calculate_depth_event(update)
-        self._apply_levels(self._bids, update.bids)
-        self._apply_levels(self._asks, update.asks)
+        self._apply_side_levels("bid", update.bids)
+        self._apply_side_levels("ask", update.asks)
         self.last_update_id = update.final_update_id
         result = self.snapshot(update.event_time_ms, depth_event=depth_event)
         self._record_apply_duration(started, update)
@@ -210,8 +219,8 @@ class LocalOrderBook:
         Reductions are cancellation proxies: Binance L2 does not reveal whether
         resting quantity was cancelled or executed. Do not label them as facts.
         """
-        best_bid = max(self._bids, default=0.0)
-        best_ask = min(self._asks, default=0.0)
+        best_bid = self._best_bid or 0.0
+        best_ask = self._best_ask or 0.0
         mid = (best_bid + best_ask) / 2.0 if best_bid and best_ask else 0.0
         weighted_ofi = 0.0
         bid_add = bid_reduce = ask_add = ask_reduce = replenished = 0.0
@@ -219,8 +228,14 @@ class LocalOrderBook:
         reduction_levels: list[dict[str, Any]] = []
         now_ms = update.event_time_ms or int(time.time() * 1000)
         horizon_ms = 5000
-        for key, (ts, _) in tuple(self._recent_reductions.items()):
-            if now_ms - ts > horizon_ms:
+        while (
+            self._recent_reduction_expiry_heap
+            and now_ms - self._recent_reduction_expiry_heap[0][0] > horizon_ms
+        ):
+            expired_at, side, price = heapq.heappop(self._recent_reduction_expiry_heap)
+            key = (side, price)
+            current = self._recent_reductions.get(key)
+            if current is not None and current[0] == expired_at:
                 self._recent_reductions.pop(key, None)
         for side, levels, book, sign in (
             ("bid", update.bids, self._bids, 1.0),
@@ -276,8 +291,23 @@ class LocalOrderBook:
                             else 0.0
                         ),
                     )
-        scale = sum(sorted(self._bids.values(), reverse=True)[:20])
-        scale += sum(sorted(self._asks.values())[:20])
+                    heapq.heappush(
+                        self._recent_reduction_expiry_heap, (now_ms, side, price)
+                    )
+        # OFI normalization uses the nearest 20 price levels, not the 20
+        # largest quantities; heap selection avoids sorting the entire book.
+        scale = sum(
+            quantity
+            for _, quantity in heapq.nlargest(
+                20, self._bids.items(), key=lambda item: item[0]
+            )
+        )
+        scale += sum(
+            quantity
+            for _, quantity in heapq.nsmallest(
+                20, self._asks.items(), key=lambda item: item[0]
+            )
+        )
         normalized = weighted_ofi / max(scale, 1e-12)
         reductions = bid_reduce + ask_reduce
         return {
@@ -310,15 +340,31 @@ class LocalOrderBook:
             "attribution_complete": not reductions,
         }
 
-    @staticmethod
-    def _apply_levels(
-        book: dict[float, float], levels: Iterable[tuple[float, float]]
+    def _apply_side_levels(
+        self, side: str, levels: Iterable[tuple[float, float]]
     ) -> None:
+        book = self._bids if side == "bid" else self._asks
+        best = self._best_bid if side == "bid" else self._best_ask
+        best_removed = False
         for price, quantity in levels:
             if quantity <= 0:
                 book.pop(price, None)
+                if price == best:
+                    best_removed = True
             else:
                 book[price] = quantity
+                if (
+                    best is None
+                    or (side == "bid" and price > best)
+                    or (side == "ask" and price < best)
+                ):
+                    best = price
+        if best_removed:
+            best = max(book, default=None) if side == "bid" else min(book, default=None)
+        if side == "bid":
+            self._best_bid = best
+        else:
+            self._best_ask = best
 
     def snapshot(
         self, event_time_ms: int = 0, *, depth_event: dict[str, Any] | None = None
@@ -389,3 +435,6 @@ class LocalOrderBook:
         self.initialized = False
         self._awaiting_first_update = False
         self._recent_reductions.clear()
+        self._recent_reduction_expiry_heap.clear()
+        self._best_bid = None
+        self._best_ask = None

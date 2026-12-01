@@ -10,11 +10,13 @@ from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSour
 class FakeRedis:
     def __init__(self):
         self.data = {}
+        self.expire_calls = 0
 
     async def hset(self, key, field, value):
         self.data[field] = value
 
     async def expire(self, key, seconds):
+        self.expire_calls += 1
         return True
 
     async def hgetall(self, key):
@@ -73,3 +75,37 @@ def test_universe_score_is_bounded_and_finite():
     )
     assert score > 0
     assert math.isfinite(score)
+
+
+@pytest.mark.asyncio
+async def test_universe_ticker_refreshes_hash_ttl_at_a_bounded_interval():
+    redis = FakeRedis()
+    service = UniverseMarketContext(redis, ttl_seconds=30)
+    service._redis_expire_interval = 10.0
+    service._last_redis_expire_at = 0.0
+    now = datetime.now(timezone.utc)
+
+    def ticker(symbol):
+        return MarketEvent(
+            event_type=MarketEventType.TICKER,
+            exchange="binance",
+            venue="binance",
+            market="usd_m_futures",
+            market_type="futures",
+            symbol=symbol,
+            instrument_id=symbol,
+            event_time=now,
+            source=MarketSource.WEBSOCKET,
+            payload={
+                "c": "100",
+                "P": "1",
+                "q": "1000",
+                "n": "10",
+                "h": "101",
+                "l": "99",
+            },
+        )
+
+    await service.on_ticker(ticker("BTCUSDT"))
+    await service.on_ticker(ticker("ETHUSDT"))
+    assert redis.expire_calls == 1

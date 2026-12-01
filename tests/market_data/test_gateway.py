@@ -393,3 +393,108 @@ async def test_concurrent_drain_workers_preserve_fifo_across_publish_batches():
     await asyncio.gather(*(gateway.drain_once() for _ in range(3)))
 
     assert publisher.batches == [[0, 1, 2], [3, 4, 5], [6, 7]]
+
+
+@pytest.mark.asyncio
+async def test_gateway_microbatches_events_with_a_bounded_collection_window():
+    class BatchPublisher:
+        def __init__(self):
+            self.single = []
+            self.batches = []
+
+        async def publish(self, event):
+            self.single.append(event.sequence)
+
+        async def publish_many(self, events):
+            self.batches.append([event.sequence for event in events])
+
+    publisher = BatchPublisher()
+    gateway = MarketDataGateway(
+        "binance",
+        "usd_m_futures",
+        publisher.publish,
+        GatewayConfig(
+            queue_capacity=8,
+            publish_batch_size=8,
+            publish_batch_window_seconds=0.01,
+        ),
+    )
+    gateway.begin_connect()
+    gateway.mark_connected()
+    assert gateway.accept(_event(MarketSource.WEBSOCKET, sequence=1))
+    assert gateway.accept(_event(MarketSource.WEBSOCKET, sequence=2))
+
+    await gateway.drain_once()
+
+    assert publisher.batches == [[1, 2]]
+    assert publisher.single == []
+
+
+def test_mark_connected_preserves_degraded_state_until_stale_ratio_recovers():
+    gateway = MarketDataGateway("binance", "usd_m_futures", lambda _: None)
+    gateway.health.record_event(stale=True)
+    gateway.health.record_reject("stale_websocket", "stale")
+    gateway.mark_connected()
+    assert gateway.state is GatewayState.DEGRADED
+
+    for _ in range(20):
+        gateway.health.record_event()
+        gateway.health.record_accept()
+    gateway.mark_connected()
+
+    assert gateway.state is GatewayState.CONNECTED
+
+
+@pytest.mark.asyncio
+async def test_gateway_separates_per_event_queue_wait_from_batch_fill_window():
+    async def publish(_event):
+        return None
+
+    gateway = MarketDataGateway(
+        "binance",
+        "usd_m_futures",
+        publish,
+        GatewayConfig(
+            queue_capacity=8,
+            publish_batch_size=8,
+            publish_batch_window_seconds=0.002,
+        ),
+    )
+    gateway.begin_connect()
+    gateway.mark_connected()
+    event = _event(MarketSource.WEBSOCKET)
+    assert gateway.accept(event)
+    await asyncio.sleep(0.02)
+
+    await gateway.drain_once()
+
+    snapshot = gateway.snapshot()
+    assert snapshot["queue_wait_latency"]["count"] == 1
+    assert snapshot["queue_wait_latency"]["p50_ms"] >= 15.0
+    assert snapshot["batch_fill_latency"]["count"] == 1
+    assert snapshot["batch_fill_latency"]["max_ms"] < 20.0
+    assert snapshot["queue_wait_metadata_pending"] == 0
+
+
+@pytest.mark.asyncio
+async def test_gateway_queue_wait_metadata_stays_bounded_under_ticker_coalescing():
+    gateway = MarketDataGateway(
+        "binance",
+        "usd_m_futures",
+        lambda _event: None,
+        GatewayConfig(queue_capacity=2),
+    )
+    gateway.begin_connect()
+    gateway.mark_connected()
+    for sequence in range(100):
+        assert gateway.accept(
+            _event(
+                MarketSource.WEBSOCKET,
+                sequence=sequence,
+                event_type=MarketEventType.TICKER,
+            )
+        )
+
+    snapshot = gateway.snapshot()
+    assert snapshot["queue"]["depth"] == 1
+    assert snapshot["queue_wait_metadata_pending"] <= 4

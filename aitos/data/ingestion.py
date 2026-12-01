@@ -14,6 +14,7 @@ from aitos.market_data.auxiliary_runtime import BinanceAuxiliaryMarketDataRuntim
 from aitos.market_data.binance_adapter import BinanceCanonicalMarketDataAdapter
 from aitos.market_data.binance_auxiliary import BinanceAuxiliaryMarketDataAdapter
 from aitos.market_data.bus import MarketDataBus
+from aitos.market_data.contracts import MarketEventType
 from aitos.market_data.deep_orderbook import DeepOrderBookStore
 from aitos.market_data.deep_orderbook_collector import DeepOrderBookCollector
 from aitos.market_data.gateway import MarketDataGateway
@@ -116,6 +117,17 @@ class DataIngestionService(_LegacyDataIngestionService):
         if self._canonical_mode:
             market_type = str(getattr(self._exchange, "market_type", "usd_m_futures"))
             market_bus = MarketDataBus(self._event_bus)
+            if self._scanner is not None:
+                live_cache = getattr(self._scanner, "_live_cache", None)
+                if live_cache is not None:
+
+                    async def dispatch_to_scanner(event) -> None:
+                        if event.event_type == MarketEventType.TRADE:
+                            await live_cache._on_trade_event(event)
+                        elif event.event_type == MarketEventType.BOOK_SNAPSHOT:
+                            await live_cache._on_book_event(event)
+
+                    market_bus.set_local_dispatcher(dispatch_to_scanner)
             gateway = MarketDataGateway(
                 venue="binance", market_type=market_type, publisher=market_bus.publish
             )
@@ -173,6 +185,8 @@ class DataIngestionService(_LegacyDataIngestionService):
                 book_interval_seconds=1.0,
                 historical_orderbook_levels=historical_orderbook_levels,
                 historical_trade_symbols=DEEP_HISTORICAL_SYMBOLS,
+                workers=min(2, get_settings().tuning.hardware.cpu_worker_budget),
+                consumer_max_in_flight=8,
             )
             if self._deep_history_enabled:
                 deep_adapter = BinanceCanonicalMarketDataAdapter(

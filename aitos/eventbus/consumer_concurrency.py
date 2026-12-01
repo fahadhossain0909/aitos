@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import os
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -19,6 +20,16 @@ logger = get_logger("aitos.eventbus")
 
 DEFAULT_CONSUMER_CONCURRENCY = 8
 MAX_CONSUMER_CONCURRENCY = 32
+
+
+def _process_consumer_semaphore() -> asyncio.Semaphore:
+    """Return one concurrency budget shared by every consumer on this loop."""
+    loop = asyncio.get_running_loop()
+    semaphore = getattr(loop, "_aitos_consumer_semaphore", None)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(consumer_concurrency())
+        setattr(loop, "_aitos_consumer_semaphore", semaphore)
+    return semaphore
 
 
 def consumer_concurrency() -> int:
@@ -42,10 +53,10 @@ def consumer_concurrency() -> int:
 def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
     """Install ordered per-stream consumption on EventBus.
 
-    A Redis Stream is an ordering boundary: entries from one stream are never
-    processed concurrently. Independent streams may process concurrently up to
-    ``REDIS_CONSUMER_CONCURRENCY``. This avoids allowing a slow BTC handler to
-    serialize ETH/SOL/BNB while preserving state-update ordering per symbol.
+    By default, a Redis Stream remains serial to preserve per-stream ordering.
+    Durable append-only batch handlers may opt into bounded same-stream
+    concurrency with max_in_flight. Independent streams also share the global
+    REDIS_CONSUMER_CONCURRENCY semaphore.
 
     Older EventBus revisions exposed ``_process_message`` from the base
     consumer implementation. During the concurrency migration that method was
@@ -75,9 +86,26 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
 
                 event = Event.from_wire(fields)
 
+            handler_started = time.perf_counter()
             try:
                 response = await handler(event)
+                handler_latency_ms = (time.perf_counter() - handler_started) * 1000.0
+                _record_consumer_timing(
+                    "redis_consumer_handler",
+                    handler_latency_ms,
+                    event=event,
+                    stream=stream_key,
+                    group=group,
+                )
+                ack_started = time.perf_counter()
                 await self._redis.xack(stream_key, group, entry_id)
+                _record_consumer_timing(
+                    "redis_consumer_ack",
+                    (time.perf_counter() - ack_started) * 1000.0,
+                    event=event,
+                    stream=stream_key,
+                    group=group,
+                )
                 self._acked_events += 1
                 self._last_acked_at = datetime.now(timezone.utc).isoformat()
                 if (
@@ -87,6 +115,13 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                 ):
                     await self._maybe_publish_response(event, response)
             except Exception as exc:
+                _record_consumer_error(
+                    "redis_consumer_processing_error",
+                    (time.perf_counter() - handler_started) * 1000.0,
+                    event=event,
+                    stream=stream_key,
+                    group=group,
+                )
                 self._handler_failures += 1
                 self._last_error = str(exc)[:500]
                 logger.exception(
@@ -118,13 +153,33 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
         *,
         live_only: bool = False,
         start_id: str = "0",
+        max_in_flight: int = 1,
     ) -> None:
         streams_seen: set[str] = set()
         stream_tasks: dict[str, asyncio.Task] = {}
         from aitos.config.tuning import load_tuning_settings
 
         batch_size = load_tuning_settings().event_bus.consumer_batch_size
-        semaphore = asyncio.Semaphore(consumer_concurrency())
+        # A semaphore per subscription multiplies the configured process
+        # budget by the number of topics. Share one loop-scoped budget across
+        # all EventBus consumer loops instead.
+        semaphore = _process_consumer_semaphore()
+
+        async def _process_entry(
+            stream_key: str, entry_id: Any, fields: dict[str, Any]
+        ) -> None:
+            wait_started = time.perf_counter()
+            async with semaphore:
+                wait_ms = (time.perf_counter() - wait_started) * 1000.0
+                _record_consumer_timing(
+                    "redis_consumer_semaphore_wait",
+                    wait_ms,
+                    stream=stream_key,
+                    group=group,
+                )
+                await self._process_message(
+                    stream_key, entry_id, fields, group, handler
+                )
 
         async def consume_stream(stream_topic: str) -> None:
             stream_key = f"stream:{stream_topic}"
@@ -136,11 +191,14 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         )
                         if not pending:
                             break
-                        for entry_id, fields in pending:
-                            async with semaphore:
-                                await self._process_message(
-                                    stream_key, entry_id, fields, group, handler
+                        for offset in range(0, len(pending), max_in_flight):
+                            chunk = pending[offset : offset + max_in_flight]
+                            await asyncio.gather(
+                                *(
+                                    _process_entry(stream_key, entry_id, fields)
+                                    for entry_id, fields in chunk
                                 )
+                            )
 
                 while True:
                     try:
@@ -175,15 +233,14 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     for returned_stream, messages in resp:
                         if isinstance(returned_stream, bytes):
                             returned_stream = returned_stream.decode()
-                        for entry_id, fields in messages:
-                            async with semaphore:
-                                await self._process_message(
-                                    returned_stream,
-                                    entry_id,
-                                    fields,
-                                    group,
-                                    handler,
+                        for offset in range(0, len(messages), max_in_flight):
+                            chunk = messages[offset : offset + max_in_flight]
+                            await asyncio.gather(
+                                *(
+                                    _process_entry(returned_stream, entry_id, fields)
+                                    for entry_id, fields in chunk
                                 )
+                            )
             except asyncio.CancelledError:
                 raise
 
@@ -271,3 +328,75 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
 
     event_bus_cls._consume_loop = _consume_loop
     event_bus_cls._ordered_concurrency_installed = True
+
+
+def _record_consumer_timing(
+    stage: str,
+    latency_ms: float,
+    *,
+    event: Any | None = None,
+    stream: str = "",
+    group: str = "",
+) -> None:
+    """Best-effort stage timing; never let diagnostics affect event handling."""
+    try:
+        from aitos.forensics.data_flow_hooks import (
+            note_trace,
+            record_input,
+            record_output,
+        )
+
+        symbol = str(
+            getattr(event, "symbol", "")
+            or getattr(getattr(event, "data", None), "symbol", "")
+            or ""
+        ).upper()
+        trace_id = getattr(event, "trace_id", None) if event is not None else None
+        record_input(stage, symbol=symbol)
+        record_output(stage, symbol=symbol, latency_ms=max(0.0, latency_ms))
+        note_trace(
+            trace_id=trace_id,
+            stage=stage,
+            symbol=symbol,
+            latency_ms=max(0.0, latency_ms),
+            extra={"stream": stream, "group": group},
+        )
+    except Exception:
+        pass
+
+
+def _record_consumer_error(
+    stage: str,
+    latency_ms: float,
+    *,
+    event: Any | None = None,
+    stream: str = "",
+    group: str = "",
+) -> None:
+    """Record handler failure timing without changing the ACK/retry behavior."""
+    try:
+        from aitos.forensics.data_flow_hooks import (
+            note_trace,
+            record_error,
+            record_input,
+            record_output,
+        )
+
+        symbol = str(
+            getattr(event, "symbol", "")
+            or getattr(getattr(event, "data", None), "symbol", "")
+            or ""
+        ).upper()
+        trace_id = getattr(event, "trace_id", None) if event is not None else None
+        record_input(stage, symbol=symbol)
+        record_output(stage, symbol=symbol, latency_ms=max(0.0, latency_ms))
+        record_error(stage, symbol=symbol, issue="processing_error")
+        note_trace(
+            trace_id=trace_id,
+            stage=stage,
+            symbol=symbol,
+            latency_ms=max(0.0, latency_ms),
+            extra={"stream": stream, "group": group, "outcome": "error"},
+        )
+    except Exception:
+        pass

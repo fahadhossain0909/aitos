@@ -352,6 +352,17 @@ else
 fi
 docker compose up -d aitos-paper aitos-learning aitos-storage-maintenance
 
+echo '=== EXACT RUNTIME IMAGE IDENTITY GATE ==='
+expected_image_id="$(docker image inspect "$AITOS_RUNTIME_IMAGE" --format '{{.Id}}')"
+for container in aitos-paper aitos-learning aitos-storage-maintenance aitos-redis-stream-archive; do
+  actual_image_id="$(docker inspect --format '{{.Image}}' "$container")"
+  [ "$actual_image_id" = "$expected_image_id" ] || {
+    echo "::error::$container image mismatch: expected $expected_image_id, found $actual_image_id"
+    exit 1
+  }
+  printf '%s image_id=%s configured_image=%s\n' "$container" "$actual_image_id" "$(docker inspect --format '{{.Config.Image}}' "$container")"
+done
+
 bad_containers="$(docker compose ps --all --format '{{.Name}} {{.State}}' | awk '{state=tolower($2); if (state ~ /unhealthy|restarting/ || (state ~ /exited/ && $1 !~ /clickhouse-init/)) print}')"
 if [ -n "$bad_containers" ]; then printf '%s\n' "$bad_containers"; exit 1; fi
 

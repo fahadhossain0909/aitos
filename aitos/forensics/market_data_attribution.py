@@ -54,6 +54,7 @@ def install_eventbus_attribution(eventbus_cls: type[Any]) -> None:
         handler: Any,
         group: str = "default",
         start_id: str = "0",
+        max_in_flight: int = 1,
     ) -> Any:
         @wraps(handler)
         async def observed_handler(event: Any) -> Any:
@@ -77,6 +78,7 @@ def install_eventbus_attribution(eventbus_cls: type[Any]) -> None:
             observed_handler,
             group=group,
             start_id=start_id,
+            max_in_flight=max_in_flight,
         )
 
     async def health_wrapper(self: Any):

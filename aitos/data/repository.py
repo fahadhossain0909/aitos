@@ -30,6 +30,7 @@ from aitos.models.market import (
 )
 
 logger = get_logger("aitos.data.repository")
+CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS = 100
 
 CREATE_MARKET_OHLCV = """
 CREATE TABLE IF NOT EXISTS market_ohlcv (
@@ -315,7 +316,7 @@ class MarketDataRepository(AITOSModule):
         await self.save_market_events_versioned([event])
 
     async def save_market_events_versioned(self, events: list[Any]) -> None:
-        """Insert a canonical event batch with one ClickHouse round trip."""
+        """Insert canonical event batches with durable server-side async inserts."""
         self._require_initialized()
         if not events:
             return
@@ -341,7 +342,7 @@ class MarketDataRepository(AITOSModule):
             ]
             for event in events
         ]
-        await self._client.insert(
+        await self._insert_rows(
             "market_event_versions",
             rows,
             column_names=[
@@ -747,19 +748,20 @@ class MarketDataRepository(AITOSModule):
         self._require_initialized()
         for offset in range(0, len(rows), self._batch_size):
             batch = rows[offset : offset + self._batch_size]
-            try:
-                await self._client.insert(
-                    table,
-                    batch,
-                    column_names=column_names,
-                    settings={"async_insert": 1, "wait_for_async_insert": 1},
-                )
-            except TypeError:
-                await self._client.insert(
-                    table,
-                    batch,
-                    column_names=column_names,
-                )
+            # Canonical persistence ACKs are issued only after ClickHouse has
+            # flushed the async insert. Never fall back to a fire-and-forget
+            # insert when the client rejects durability settings.
+            await self._client.insert(
+                table,
+                batch,
+                column_names=column_names,
+                settings={
+                    "async_insert": 1,
+                    "wait_for_async_insert": 1,
+                    "async_insert_use_adaptive_busy_timeout": 1,
+                    "async_insert_busy_timeout_ms": CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
+                },
+            )
 
     def _require_initialized(self) -> None:
         if not self._initialized:

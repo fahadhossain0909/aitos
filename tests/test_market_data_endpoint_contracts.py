@@ -2,6 +2,8 @@
 
 import math
 
+import pytest
+
 from aitos.exchange.binance import (
     BINANCE_MAX_STREAMS_PER_CONNECTION,
     WS_MARKET_BASE_URL,
@@ -28,24 +30,32 @@ from aitos.market_data.okx_adapter import OKXCanonicalMarketDataAdapter
 def test_binance_usdm_uses_current_market_stream_paths():
     assert WS_MARKET_BASE_URL == "wss://fstream.binance.com/market/stream"
     assert WS_MARKET_RAW_BASE_URL == "wss://fstream.binance.com/market/ws"
-    assert WS_PUBLIC_BASE_URL == WS_MARKET_BASE_URL
-    assert WS_PUBLIC_RAW_BASE_URL == WS_MARKET_RAW_BASE_URL
+    assert WS_PUBLIC_BASE_URL == "wss://fstream.binance.com/public/stream"
+    assert WS_PUBLIC_RAW_BASE_URL == "wss://fstream.binance.com/public/ws"
     assert BINANCE_USDM_WS_COMBINED == WS_MARKET_BASE_URL
     assert BINANCE_USDM_WS_RAW == WS_MARKET_RAW_BASE_URL
-    assert BINANCE_USDM_WS_PUBLIC_COMBINED == WS_MARKET_BASE_URL
-    assert BINANCE_USDM_WS_PUBLIC_RAW == WS_MARKET_RAW_BASE_URL
+    assert BINANCE_USDM_WS_PUBLIC_COMBINED == WS_PUBLIC_BASE_URL
+    assert BINANCE_USDM_WS_PUBLIC_RAW == WS_PUBLIC_RAW_BASE_URL
     assert BINANCE_WS_MAX_LIFETIME_SECONDS < 24 * 60 * 60
 
 
-def test_binance_routes_all_public_market_streams_to_market_path():
+def test_binance_routes_market_and_high_frequency_public_streams_separately():
     for stream in (
         "btcusdt@aggTrade",
         "btcusdt@kline_1m",
         "btcusdt@markPrice",
-        "btcusdt@depth@100ms",
-        "btcusdt@bookTicker",
     ):
         assert BinanceFuturesAdapter._ws_base_url([stream]) == WS_MARKET_BASE_URL
+
+    for stream in (
+        "btcusdt@depth@100ms",
+        "btcusdt@bookTicker",
+        "!bookTicker",
+    ):
+        assert BinanceFuturesAdapter._ws_base_url([stream]) == WS_PUBLIC_BASE_URL
+
+    with pytest.raises(ValueError, match="separate WebSocket connection"):
+        BinanceFuturesAdapter._ws_base_url(["btcusdt@aggTrade", "btcusdt@depth@100ms"])
 
 
 def test_binance_all_market_streams_are_partitioned_below_venue_limit():
@@ -101,9 +111,11 @@ def test_testnet_instance_routes_market_streams_to_demo_websocket():
     market_url, raw_url = adapter._get_ws_base_url(["btcusdt@aggTrade"])
 
     assert market_url.startswith("wss://demo-fstream.binance.com")
-    assert raw_url.startswith("wss://demo-fstream.binance.com")
-    # The legacy class-level helper intentionally remains the mainnet compatibility
-    # contract; runtime connections use the instance method.
+    assert raw_url.startswith("wss://demo-fstream.binance.com/market/ws")
+    public_url, public_raw_url = adapter._get_ws_base_url(["btcusdt@depth@100ms"])
+    assert public_url == "wss://demo-fstream.binance.com/public/stream"
+    assert public_raw_url == "wss://demo-fstream.binance.com/public/ws"
+    # The class-level helper remains a mainnet compatibility contract.
     assert (
         BinanceFuturesAdapter._ws_base_url(["btcusdt@aggTrade"]) == WS_MARKET_BASE_URL
     )

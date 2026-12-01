@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -31,10 +31,12 @@ class GatewayState(str, Enum):
 class GatewayConfig:
     queue_capacity: int = 8192
     max_source_age_seconds: float = 15.0
+    max_future_skew_seconds: float = 2.0
     max_queue_age_seconds: float = 10.0
     publish_timeout_seconds: float = 5.0
     backpressure_poll_seconds: float = 0.005
     publish_batch_size: int = 64
+    publish_batch_window_seconds: float = 0.002
 
 
 class MarketDataGateway:
@@ -59,6 +61,9 @@ class MarketDataGateway:
         self._transport_snapshot_provider = transport_snapshot_provider
         self._publisher_latency_samples_ms: deque[float] = deque(maxlen=2048)
         self._publisher_slow_operations = 0
+        self._queue_enqueued_monotonic: OrderedDict[int, float] = OrderedDict()
+        self._queue_wait_samples_ms: deque[float] = deque(maxlen=2048)
+        self._batch_fill_samples_ms: deque[float] = deque(maxlen=2048)
 
     def begin_connect(self) -> None:
         self.state = GatewayState.CONNECTING
@@ -66,9 +71,17 @@ class MarketDataGateway:
         self.health.degraded = False
 
     def mark_connected(self) -> None:
-        self.state = GatewayState.CONNECTED
         self.health.connected = True
-        self.health.degraded = False
+        # Clear only stale-feed degradation after the rolling window recovers.
+        # Other transport/sequence errors must remain visible.
+        stale_ratio = self.health.stale_event_ratio_60s
+        if stale_ratio >= 0.10:
+            self.health.degraded = True
+        elif self.health.last_error_stage == "stale_websocket":
+            self.health.degraded = False
+        self.state = (
+            GatewayState.DEGRADED if self.health.degraded else GatewayState.CONNECTED
+        )
 
     def mark_reconnecting(self) -> None:
         self.state = GatewayState.RECONNECTING
@@ -81,14 +94,18 @@ class MarketDataGateway:
     @staticmethod
     def _source_freshness_age_seconds(event: MarketEvent) -> float:
         """Return the wall-clock age of the exchange event itself."""
-        return max(0.0, (datetime.now(timezone.utc) - event.event_time).total_seconds())
+        return (datetime.now(timezone.utc) - event.event_time).total_seconds()
 
     def _data_flow_symbol(self, event: MarketEvent) -> str:
         return str(getattr(event, "symbol", "") or "")
 
     def _validate_event(self, event: MarketEvent) -> bool:
-        self.health.record_event()
         age = self._source_freshness_age_seconds(event)
+        stale_websocket = (
+            event.source == MarketSource.WEBSOCKET
+            and age > self.config.max_source_age_seconds
+        )
+        self.health.record_event(event.event_time, stale=stale_websocket)
         symbol = self._data_flow_symbol(event)
         ingest_delay_ms = max(
             0.0, (event.ingest_time - event.event_time).total_seconds() * 1000.0
@@ -155,6 +172,22 @@ class MarketDataGateway:
             )
         except Exception:
             pass
+        # Binance kline events use candle close_time, which is expected to be
+        # ahead of wall-clock time while the candle is still forming. All other
+        # exchange event timestamps must remain within the measured clock-skew
+        # tolerance; clamping negative ages to zero would make bad timestamps
+        # look fresh.
+        future_skew_limit = max(0.0, self.config.max_future_skew_seconds)
+        if event.event_type != MarketEventType.KLINE and age < -future_skew_limit:
+            future_skew = -age
+            self.health.record_reject(
+                "future_timestamp",
+                f"source timestamp {future_skew:.3f}s ahead of clock exceeds "
+                f"{future_skew_limit:.3f}s tolerance",
+            )
+            self.state = GatewayState.DEGRADED
+            self.health.degraded = True
+            return False
         if (
             event.source == MarketSource.WEBSOCKET
             and age > self.config.max_source_age_seconds
@@ -179,7 +212,7 @@ class MarketDataGateway:
                 pass
             return False
         if event.source == MarketSource.REST:
-            self.health.degraded = True
+            self.health.record_error("rest_fallback", "REST fallback source is active")
             if self.state == GatewayState.CONNECTED:
                 self.state = GatewayState.DEGRADED
         return True
@@ -210,6 +243,19 @@ class MarketDataGateway:
         if accepted:
             self.health.record_accept()
             symbol = self._data_flow_symbol(event)
+            # Keep enqueue metadata bounded even when coalescing/overflow evicts
+            # queued events before the drain owner can consume them.
+            self._queue_enqueued_monotonic[id(event)] = time.monotonic()
+            self._queue_enqueued_monotonic.move_to_end(id(event))
+            max_metadata = max(self.config.queue_capacity * 2, 128)
+            while len(self._queue_enqueued_monotonic) > max_metadata:
+                self._queue_enqueued_monotonic.popitem(last=False)
+            try:
+                from aitos.forensics.data_flow_hooks import record_input
+
+                record_input("gateway_event_queue_wait", symbol=symbol)
+            except Exception:
+                pass
             try:
                 from aitos.forensics.data_flow_hooks import (
                     note_trace,
@@ -302,6 +348,30 @@ class MarketDataGateway:
             except Exception:
                 pass
 
+    def _record_event_queue_wait(self, event: MarketEvent) -> None:
+        enqueued_at = self._queue_enqueued_monotonic.pop(id(event), None)
+        if enqueued_at is None:
+            return
+        latency_ms = max(0.0, time.monotonic() - enqueued_at) * 1000.0
+        self._queue_wait_samples_ms.append(latency_ms)
+        try:
+            from aitos.forensics.data_flow_hooks import note_trace, record_output
+
+            symbol = self._data_flow_symbol(event)
+            record_output(
+                "gateway_event_queue_wait", symbol=symbol, latency_ms=latency_ms
+            )
+            note_trace(
+                trace_id=event.trace_id,
+                stage="gateway_event_queue_wait",
+                symbol=symbol,
+                event_id=event.event_id,
+                latency_ms=latency_ms,
+                extra={"queue_depth_after_dequeue": self.queue.qsize()},
+            )
+        except Exception:
+            pass
+
     async def drain_once(self) -> bool:
         """Serialize bounded queue drains to preserve FIFO publication order."""
         async with self._drain_lock:
@@ -318,12 +388,40 @@ class MarketDataGateway:
         except asyncio.CancelledError:
             raise
         events.append(first)
-        for _ in range(max(0, self.config.publish_batch_size - 1)):
-            try:
-                events.append(self.queue.get_nowait())
-            except asyncio.QueueEmpty:
-                break
+        self._record_event_queue_wait(first)
         self._record_drain_stage("queue_get", queue_started)
+        batch_fill_started = time.perf_counter()
+        batch_limit = max(1, self.config.publish_batch_size)
+        # A tiny bounded coalescing window allows adjacent frames to share a
+        # Redis pipeline without imposing a meaningful market-data delay.
+        window_seconds = max(0.0, self.config.publish_batch_window_seconds)
+        deadline = asyncio.get_running_loop().time() + window_seconds
+        while len(events) < batch_limit:
+            try:
+                next_event = self.queue.get_nowait()
+                events.append(next_event)
+                self._record_event_queue_wait(next_event)
+                continue
+            except asyncio.QueueEmpty:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+            try:
+                next_event = await asyncio.wait_for(self.queue.get(), timeout=remaining)
+                events.append(next_event)
+                self._record_event_queue_wait(next_event)
+            except asyncio.TimeoutError:
+                break
+        batch_fill_ms = max(0.0, time.perf_counter() - batch_fill_started) * 1000.0
+        self._batch_fill_samples_ms.append(batch_fill_ms)
+        self._record_drain_stage("batch_fill", batch_fill_started)
+        try:
+            from aitos.forensics.data_flow_hooks import record_input, record_output
+
+            record_input("gateway_batch_fill")
+            record_output("gateway_batch_fill", latency_ms=batch_fill_ms)
+        except Exception:
+            pass
         publishable: list[MarketEvent] = []
         for event in events:
             symbol = self._data_flow_symbol(event)
@@ -479,6 +577,9 @@ class MarketDataGateway:
                 "slow_threshold_ms": 100.0,
                 "measurement": "one gateway publish call; may contain a multi-event batch",
             },
+            "queue_wait_latency": self._latency_summary(self._queue_wait_samples_ms),
+            "batch_fill_latency": self._latency_summary(self._batch_fill_samples_ms),
+            "queue_wait_metadata_pending": len(self._queue_enqueued_monotonic),
             "queue": self.queue.snapshot(),
             "health": self.health.snapshot(),
             "freshness_policy": {
