@@ -561,6 +561,23 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
         return await original_fetch_klines(symbol, timeframe, limit=limit)
 
     exchange.fetch_klines = counted_fetch_klines
+    fetch_rest_trades_calls = 0
+    fetch_rest_book_calls = 0
+    original_fetch_recent_trades = exchange.fetch_recent_trades
+    original_fetch_order_book = exchange.fetch_order_book
+
+    async def counted_fetch_recent_trades(symbol, limit=500):
+        nonlocal fetch_rest_trades_calls
+        fetch_rest_trades_calls += 1
+        return await original_fetch_recent_trades(symbol, limit=limit)
+
+    async def counted_fetch_order_book(symbol, limit=50):
+        nonlocal fetch_rest_book_calls
+        fetch_rest_book_calls += 1
+        return await original_fetch_order_book(symbol, limit=limit)
+
+    exchange.fetch_recent_trades = counted_fetch_recent_trades
+    exchange.fetch_order_book = counted_fetch_order_book
     scanner = OpportunityScanner(
         event_bus=event_bus,
         exchange=exchange,
@@ -596,6 +613,8 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
     # should reuse both the entry-timeframe and HTF TTL caches.
     await scanner.scan_symbol("BTCUSDT")
     assert fetch_klines_calls == first_scan_fetches
+    assert fetch_rest_trades_calls == 1
+    assert fetch_rest_book_calls == 1
     assert (
         registry.snapshot_stage("scanner_kline_context", "BTCUSDT").latency_sample_count
         == 2
