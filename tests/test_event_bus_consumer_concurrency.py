@@ -194,3 +194,45 @@ async def test_consumer_reclaims_pending_entries_after_startup_scan(monkeypatch)
 
     assert bus.reclaim_calls >= 2
     assert ("stream:market.trade.BTCUSDT", "legacy-1") in bus.processed
+
+
+@pytest.mark.asyncio
+async def test_live_only_consumer_periodically_cleans_abandoned_consumers(monkeypatch):
+    import aitos.eventbus.consumer_concurrency as concurrency
+
+    monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "2")
+    monkeypatch.setattr(
+        concurrency, "LIVE_CONSUMER_CLEANUP_INTERVAL_SECONDS", 0.01
+    )
+
+    class _LiveCleanupBus(_FakeBus):
+        _ordered_concurrency_installed = False
+
+        def __init__(self):
+            super().__init__()
+            self.cleanup_calls = 0
+            self.cleaned_twice = asyncio.Event()
+
+        async def _cleanup_idle_live_consumers(self, *_args, **_kwargs):
+            self.cleanup_calls += 1
+            if self.cleanup_calls >= 2:
+                self.cleaned_twice.set()
+
+    install_eventbus_consumer_concurrency(_LiveCleanupBus)
+    bus = _LiveCleanupBus()
+    task = asyncio.create_task(
+        bus._consume_loop(
+            "market.trade.BTCUSDT",
+            "live-cache",
+            "active-consumer",
+            lambda _event: None,
+            live_only=True,
+        )
+    )
+    try:
+        await asyncio.wait_for(bus.cleaned_twice.wait(), timeout=1.0)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert bus.cleanup_calls >= 2
