@@ -209,8 +209,10 @@ async def test_consumer_health_exposes_read_handler_and_ack_latency(event_bus):
         Event(topic="market.consumer.telemetry", payload={"x": 1}, source_module="test")
     )
 
-    for _ in range(30):
-        if received:
+    # Wait for the ACK boundary: the handler appends before its finally block
+    # records latency, so observing received alone races the telemetry update.
+    for _ in range(60):
+        if event_bus._acked_events >= 1:
             break
         await asyncio.sleep(0.05)
 
