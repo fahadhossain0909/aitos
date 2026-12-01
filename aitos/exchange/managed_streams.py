@@ -141,6 +141,22 @@ class ManagedStreamSet:
             ):
                 if self._closed:
                     return
+                # The websocket frame timing ContextVar is scoped to the
+                # producer task. Copy it onto the raw frame before crossing
+                # the queue boundary; consumers run in a different task and
+                # cannot read the producer's ContextVar.
+                try:
+                    from aitos.exchange.connect_raw_dynamic import (
+                        current_ws_frame_timing,
+                    )
+
+                    frame_timing = current_ws_frame_timing()
+                except Exception:
+                    frame_timing = {}
+                if frame_timing and isinstance(data, dict):
+                    data = dict(data)
+                    data["_aitos_ws_frame_timing"] = frame_timing
+
                 # Skip None sentinel from reconnects
                 if data is None:
                     continue
@@ -240,6 +256,7 @@ class ManagedOrderBookStream:
         self._books: dict[str, LocalOrderBook] = {}
         self._bootstrap_retry_at: dict[str, float] = {}
         self._bootstrap_backoff: dict[str, float] = {}
+        self._last_frame_timing: dict[str, float] = {}
         self._lock = asyncio.Lock()
 
         def to_stream(symbol: str) -> str:
@@ -316,6 +333,10 @@ class ManagedOrderBookStream:
             data, stream_name = await self._stream_set.__anext__()
             if data is None:
                 continue
+            timing = data.get("_aitos_ws_frame_timing", {})
+            self._last_frame_timing = (
+                dict(timing) if isinstance(timing, dict) else {}
+            )
             symbol = stream_name.split("@", 1)[0].upper()
             async with self._lock:
                 if symbol not in self._symbols:
@@ -358,6 +379,11 @@ class ManagedOrderBookStream:
                     continue
             if snapshot is not None:
                 return snapshot
+
+    @property
+    def last_frame_timing(self) -> dict[str, float]:
+        """Frame timing copied from the producer task for the latest book."""
+        return dict(self._last_frame_timing)
 
     async def aclose(self) -> None:
         await self._stream_set.aclose()
