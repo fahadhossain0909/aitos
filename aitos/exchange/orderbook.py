@@ -40,6 +40,12 @@ class LocalOrderBook:
         self.last_update_id: int | None = None
         self.initialized = False
         self._awaiting_first_update = False
+        self._recovery_started_at: float | None = None
+        self._snapshot_seeded_at: float | None = None
+        self._recovery_count = 0
+        self._recovery_success_count = 0
+        self._recovery_failure_count = 0
+        self._sequence_gap_count = 0
         self._recent_reductions: dict[tuple[str, float], tuple[int, float]] = {}
         # Expire reduction evidence by timestamp instead of scanning every
         # changed price level on every 100ms depth update.
@@ -71,6 +77,13 @@ class LocalOrderBook:
         snapshot["last_update_id"] = self.last_update_id
         snapshot["initialized"] = self.initialized
         snapshot["awaiting_first_update"] = self._awaiting_first_update
+        snapshot["recovery_count"] = self._recovery_count
+        snapshot["recovery_success_count"] = self._recovery_success_count
+        snapshot["recovery_failure_count"] = self._recovery_failure_count
+        snapshot["sequence_gap_count"] = self._sequence_gap_count
+        snapshot["sequence_gap_rate"] = round(self._sequence_gap_count / max(1, int(self._forensics["apply_count"])), 6)
+        snapshot["recovery_in_progress"] = self._recovery_started_at is not None
+        snapshot["last_recovery_duration_ms"] = self._forensics.get("last_recovery_duration_ms")
         return snapshot
 
     def seed_from_diff(self, diff: DepthUpdate) -> None:
@@ -97,6 +110,11 @@ class LocalOrderBook:
         # REST snapshot and queued websocket diffs overlap; discard covered diffs
         # and require the first newer diff to bridge snapshot.last_update_id.
         self._awaiting_first_update = True
+        now = time.perf_counter()
+        self._snapshot_seeded_at = now
+        if self._recovery_started_at is None:
+            self._recovery_started_at = now
+            self._recovery_count += 1
         self._forensics["last_bids_size"] = len(self._bids)
         self._forensics["last_asks_size"] = len(self._asks)
         self._forensics["max_bids_size"] = len(self._bids)
@@ -142,6 +160,8 @@ class LocalOrderBook:
                 self._forensics["sequence_errors"] = (
                     int(self._forensics["sequence_errors"]) + 1
                 )
+                self._sequence_gap_count += 1
+                self._recovery_failure_count += 1
                 logger.error(
                     "order-book forensic sequence error: bootstrap bridge mismatch",
                     extra={
@@ -158,10 +178,19 @@ class LocalOrderBook:
                     f"u={update.final_update_id}"
                 )
             self._awaiting_first_update = False
+            if self._recovery_started_at is not None:
+                recovery_ms = (time.perf_counter() - self._recovery_started_at) * 1000
+                self._forensics["last_recovery_duration_ms"] = round(recovery_ms, 3)
+                self._recovery_success_count += 1
+                logger.info("order-book recovery completed", extra={"aitos_extra": {"stage": "orderbook_recovery_complete", "recovery_duration_ms": round(recovery_ms, 3), **self.forensics_snapshot()}})
+                self._recovery_started_at = None
+                self._snapshot_seeded_at = None
         elif update.previous_update_id != self.last_update_id:
             self._forensics["sequence_errors"] = (
                 int(self._forensics["sequence_errors"]) + 1
             )
+            self._sequence_gap_count += 1
+            self._recovery_failure_count += 1
             logger.error(
                 "order-book forensic sequence error: chain break",
                 extra={
@@ -434,6 +463,8 @@ class LocalOrderBook:
         self.last_update_id = None
         self.initialized = False
         self._awaiting_first_update = False
+        self._recovery_started_at = None
+        self._snapshot_seeded_at = None
         self._recent_reductions.clear()
         self._recent_reduction_expiry_heap.clear()
         self._best_bid = None
