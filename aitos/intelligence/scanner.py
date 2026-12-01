@@ -123,6 +123,7 @@ def _record_scanner_stage(
             stage=stage,
             symbol=symbol,
             latency_ms=max(0.0, latency_ms),
+            event_id=_ACTIVE_SCAN_EVENT_ID.get() or None,
             extra=trace_extra,
         )
     except Exception:
