@@ -161,6 +161,7 @@ jobs:
             REPORT="$HOME/aitos-staging-audit/soak.txt"
             REDIS_PASSWORD="$(sed -n 's/^REDIS_PASSWORD=//p' .env | tail -n 1)"
             CLICKHOUSE_USER="$(sed -n 's/^CLICKHOUSE_USER=//p' .env | tail -n 1)"
+            CLICKHOUSE_USER="${CLICKHOUSE_USER:-default}"
             CLICKHOUSE_PASSWORD="$(sed -n 's/^CLICKHOUSE_PASSWORD=//p' .env | tail -n 1)"
             START=0
             DEADLINE=0
