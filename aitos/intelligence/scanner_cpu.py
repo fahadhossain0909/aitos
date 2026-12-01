@@ -36,7 +36,7 @@ def _cpu_slot_for_loop() -> asyncio.Semaphore:
     slot = getattr(loop, "_aitos_scanner_cpu_slots", None)
     if slot is None:
         slot = asyncio.Semaphore(_SCANNER_CPU_WORKERS)
-        loop._aitos_scanner_cpu_slots = slot
+        setattr(loop, "_aitos_scanner_cpu_slots", slot)
     return slot
 
 
