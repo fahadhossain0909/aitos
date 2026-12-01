@@ -146,6 +146,7 @@ async def connect_raw_dynamic(
                 )
                 sub_request_id = 0
                 first_message = True
+
                 # Subscription changes run in one long-lived task. The previous
                 # implementation created and cancelled a second task for every
                 # market frame just to wait for ``changed``. Under a busy
@@ -226,10 +227,7 @@ async def connect_raw_dynamic(
                         # Control-frame acks have no "stream" / "data"
                         if (
                             isinstance(envelope, dict)
-                            and (
-                                "result" in envelope
-                                or envelope.get("id") is not None
-                            )
+                            and ("result" in envelope or envelope.get("id") is not None)
                             and "stream" not in envelope
                             and "data" not in envelope
                         ):
@@ -244,14 +242,10 @@ async def connect_raw_dynamic(
                         latency = getattr(ws, "latency", None)
                         if isinstance(latency, (int, float)) and latency >= 0:
                             rtt_ms = float(latency) * 1000.0
-                            adapter._ws_transport["last_ping_rtt_ms"] = round(
-                                rtt_ms, 3
-                            )
+                            adapter._ws_transport["last_ping_rtt_ms"] = round(rtt_ms, 3)
                             adapter._ws_transport["max_ping_rtt_ms"] = max(
                                 float(
-                                    adapter._ws_transport.get(
-                                        "max_ping_rtt_ms", 0.0
-                                    )
+                                    adapter._ws_transport.get("max_ping_rtt_ms", 0.0)
                                 ),
                                 rtt_ms,
                             )
