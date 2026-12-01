@@ -343,7 +343,9 @@ jobs:
                 transport = canonical.get("transport", {})
                 persistence = ingestion.get("canonical_persistence", {})
                 event_details = modules.get("event-bus", {})
-                event_loop = event_details.get("market_data_e2e", {}).get("event_loop", {})
+                market_data_e2e = event_details.get("market_data_e2e", {})
+                event_loop = market_data_e2e.get("event_loop", {})
+                handler_latency = market_data_e2e.get("handler_latency", {})
                 publisher = event_details.get("publisher", {}).get("redis_execute_latency", {})
                 batch_write = persistence.get("batch_write", {})
                 checks = []
@@ -427,6 +429,28 @@ jobs:
                 loop_lag = event_loop.get("max_lag_ms")
                 if loop_lag is None or float(loop_lag) > 1000:
                     checks.append(f"event-loop maximum lag exceeds 1000ms: {loop_lag}")
+                for handler_name, avg_limit_ms in (
+                    ("market.book.snapshot", 50.0),
+                    ("market.trade", 30.0),
+                ):
+                    handler = handler_latency.get(handler_name, {})
+                    handler_count = int(handler.get("count") or 0)
+                    handler_avg = handler.get("avg_ms")
+                    handler_max = handler.get("max_ms")
+                    print(
+                        f"handler_latency {handler_name} "
+                        f"count={handler_count} avg_ms={handler_avg} max_ms={handler_max}"
+                    )
+                    if handler_count <= 0:
+                        checks.append(f"{handler_name} handler telemetry has no samples")
+                    if handler_avg is None or float(handler_avg) > avg_limit_ms:
+                        checks.append(
+                            f"{handler_name} handler average exceeds {avg_limit_ms}ms: {handler_avg}"
+                        )
+                    if handler_max is None or float(handler_max) > 1000:
+                        checks.append(
+                            f"{handler_name} handler maximum exceeds 1000ms: {handler_max}"
+                        )
                 redis_p95 = publisher.get("p95")
                 if redis_p95 is None or float(redis_p95) > 500:
                     checks.append(f"Redis execute p95 exceeds 500ms: {redis_p95}")
@@ -444,6 +468,9 @@ jobs:
                 '
                 echo "--- Redis persistence and market streams ---"
                 docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli INFO memory | grep -E '^(used_memory_human|maxmemory_human|mem_fragmentation_ratio):' || true
+                echo "--- Redis server-side command latency (separate from client execute RTT) ---"
+                docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli LATENCY HISTOGRAM XADD || true
+                docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli INFO commandstats | grep -E '^cmdstat_(xadd|xreadgroup|xack|xautoclaim):' || true
                 for key in $(docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli --raw --scan --pattern 'stream:market.*' | head -n 30); do
                   stream_length="$(docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli XLEN "$key" 2>/dev/null || echo unavailable)"
                   printf '%s XLEN=%s\n' "$key" "$stream_length"
