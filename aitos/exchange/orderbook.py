@@ -162,6 +162,8 @@ class LocalOrderBook:
                 )
                 self._sequence_gap_count += 1
                 self._recovery_failure_count += 1
+                self._recovery_started_at = None
+                self._snapshot_seeded_at = None
                 logger.error(
                     "order-book forensic sequence error: bootstrap bridge mismatch",
                     extra={
@@ -191,6 +193,8 @@ class LocalOrderBook:
             )
             self._sequence_gap_count += 1
             self._recovery_failure_count += 1
+            self._recovery_started_at = None
+            self._snapshot_seeded_at = None
             logger.error(
                 "order-book forensic sequence error: chain break",
                 extra={
