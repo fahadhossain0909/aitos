@@ -70,6 +70,7 @@ def test_bootstrap_rejects_first_new_diff_that_does_not_bridge_snapshot():
     assert diagnostics["sequence_errors"] == 1
     assert diagnostics["awaiting_first_update"] is True
 
+
 def test_orderbook_recovery_metrics_record_snapshot_to_first_bridge():
     book = LocalOrderBook("BTCUSDT", max_levels=20)
     book.seed(_snapshot(100))
