@@ -360,9 +360,7 @@ async def test_live_cache_deduplicates_same_event_id_across_fast_and_redis_paths
 
     first_trade = TradeTick("BTCUSDT", 101, 100.0, 2.0, TradeSide.BUY, False, ts)
     replayed_trade = TradeTick("BTCUSDT", 102, 101.0, 3.0, TradeSide.BUY, False, ts)
-    first_book = OrderBookSnapshot(
-        "BTCUSDT", ((99.0, 5.0),), ((101.0, 4.0),), 700, ts
-    )
+    first_book = OrderBookSnapshot("BTCUSDT", ((99.0, 5.0),), ((101.0, 4.0),), 700, ts)
     replayed_book = OrderBookSnapshot(
         "BTCUSDT", ((99.5, 6.0),), ((101.5, 5.0),), 701, ts
     )
