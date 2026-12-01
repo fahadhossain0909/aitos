@@ -148,9 +148,7 @@ async def test_consumer_reclaims_pending_entries_after_startup_scan(monkeypatch)
     import aitos.eventbus.consumer_concurrency as concurrency
 
     monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "2")
-    monkeypatch.setattr(
-        concurrency, "PENDING_RECLAIM_SCAN_INTERVAL_SECONDS", 0.01
-    )
+    monkeypatch.setattr(concurrency, "PENDING_RECLAIM_SCAN_INTERVAL_SECONDS", 0.01)
 
     class _PendingRecoveryBus(_FakeBus):
         _ordered_concurrency_installed = False
@@ -201,9 +199,7 @@ async def test_live_only_consumer_periodically_cleans_abandoned_consumers(monkey
     import aitos.eventbus.consumer_concurrency as concurrency
 
     monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "2")
-    monkeypatch.setattr(
-        concurrency, "LIVE_CONSUMER_CLEANUP_INTERVAL_SECONDS", 0.01
-    )
+    monkeypatch.setattr(concurrency, "LIVE_CONSUMER_CLEANUP_INTERVAL_SECONDS", 0.01)
 
     class _LiveCleanupBus(_FakeBus):
         _ordered_concurrency_installed = False
