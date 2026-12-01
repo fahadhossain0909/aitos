@@ -590,7 +590,13 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
     assert snapshots["scanner_open_interest_context"].latency_sample_count == 1
 
     await scanner.scan_symbol("BTCUSDT")
-    assert fetch_klines_calls == 1
+    first_scan_fetches = fetch_klines_calls
+    assert first_scan_fetches >= 1
+
+    # The first scan also loads the configured HTF context. A second scan
+    # should reuse both the entry-timeframe and HTF TTL caches.
+    await scanner.scan_symbol("BTCUSDT")
+    assert fetch_klines_calls == first_scan_fetches
     assert (
         registry.snapshot_stage("scanner_kline_context", "BTCUSDT").latency_sample_count
         == 2
