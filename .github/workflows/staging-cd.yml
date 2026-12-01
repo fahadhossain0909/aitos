@@ -5,8 +5,18 @@ on:
   # must never deploy to the VPS as a side effect of code review or CI.
   workflow_dispatch:
     inputs:
+      publish_only:
+        description: "Build and publish this branch's immutable image without touching the VPS"
+        required: true
+        default: false
+        type: boolean
+      image_digest:
+        description: "Previously published sha256 digest; required for the separate deployment run"
+        required: false
+        default: ""
+        type: string
       confirm_deploy:
-        description: "Explicitly authorize deployment to the AITOS staging VPS"
+        description: "Authorize deployment only after reviewing the published image digest and rollback target"
         required: true
         default: false
         type: boolean
@@ -43,32 +53,54 @@ jobs:
     environment: staging
     outputs:
       enabled: ${{ steps.gate.outputs.enabled }}
+      publish: ${{ steps.gate.outputs.publish }}
     steps:
-      - name: Resolve staging deployment switch
+      - name: Resolve staging image publication and deployment gates
         id: gate
         shell: bash
         env:
           AITOS_VPS_ENABLED: ${{ vars.AITOS_VPS_ENABLED }}
           CONFIRM_DEPLOY: ${{ inputs.confirm_deploy }}
+          PUBLISH_ONLY: ${{ inputs.publish_only }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
         run: |
           set -euo pipefail
-          if [[ "${CONFIRM_DEPLOY:-false}" == "true" && "${AITOS_VPS_ENABLED:-}" == "true" ]]; then
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+          if [[ "${AITOS_VPS_ENABLED:-}" != "true" ]]; then
+            echo "::error::Staging Environment variable AITOS_VPS_ENABLED must be true."
+            exit 1
+          fi
+          if [[ "${CONFIRM_DEPLOY:-false}" == "true" ]]; then
+            if [[ ! "${IMAGE_DIGEST:-}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+              echo "::error::Deployment requires a previously published sha256 image_digest. Publish first, inspect the digest and rollback target, then dispatch again."
+              exit 1
+            fi
             echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "Staging deployment is enabled by the staging Environment variable."
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "Deployment authorized for the separately reviewed immutable digest."
+          elif [[ "${PUBLISH_ONLY:-false}" == "true" ]]; then
+            if [[ -n "${IMAGE_DIGEST:-}" ]]; then
+              echo "::error::Do not provide image_digest during publish_only."
+              exit 1
+            fi
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "Image publication only; no VPS deployment will run."
           else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Staging deployment requires confirm_deploy=true and staging Environment variable AITOS_VPS_ENABLED=true."
+            echo "::notice::Choose publish_only=true to build an image, or provide its verified digest with confirm_deploy=true for deployment."
           fi
 
   publish-image:
     needs: staging-gate
-    if: ${{ needs.staging-gate.outputs.enabled == 'true' }}
+    if: ${{ needs.staging-gate.outputs.publish == 'true' }}
     outputs:
-      digest: ${{ steps.build.outputs.digest }}
+      digest: ${{ steps.resolve.outputs.digest }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout branch under test
         uses: actions/checkout@v7.0.1
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
       - name: Login to GHCR
         uses: docker/login-action@v4.6.0
         with:
@@ -79,6 +111,7 @@ jobs:
         run: echo "repo=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - name: Build immutable staging image
         id: build
+        if: ${{ inputs.image_digest == '' }}
         uses: docker/build-push-action@v7.3.0
         with:
           context: .
@@ -86,6 +119,29 @@ jobs:
           tags: ${{ env.REGISTRY }}/${{ steps.repo.outputs.repo }}:staging-sha-${{ github.sha }}
           provenance: mode=max
           sbom: true
+      - name: Verify and resolve immutable image digest
+        id: resolve
+        shell: bash
+        env:
+          INPUT_DIGEST: ${{ inputs.image_digest }}
+          BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE_TAG: ${{ env.REGISTRY }}/${{ github.repository }}:staging-sha-${{ github.sha }}
+        run: |
+          set -euo pipefail
+          remote_digest="$(docker buildx imagetools inspect "$IMAGE_TAG" | awk '/^Digest:/ {print $2; exit}')"
+          test -n "$remote_digest" || { echo "::error::Unable to resolve the immutable GHCR tag."; exit 1; }
+          if [[ -n "${INPUT_DIGEST:-}" ]]; then
+            [[ "$INPUT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::Invalid supplied image digest."; exit 1; }
+            [[ "$remote_digest" == "$INPUT_DIGEST" ]] || { echo "::error::Supplied digest does not match this branch SHA's GHCR tag: tag=$remote_digest supplied=$INPUT_DIGEST"; exit 1; }
+            digest="$INPUT_DIGEST"
+          else
+            [[ "${BUILT_DIGEST:-}" == "$remote_digest" ]] || { echo "::error::Built digest and registry-resolved digest differ."; exit 1; }
+            digest="$BUILT_DIGEST"
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Verified image: ${{ env.REGISTRY }}/${{ github.repository }}@$digest" >> "$GITHUB_STEP_SUMMARY"
+          echo "Source commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "Image tag: $IMAGE_TAG" >> "$GITHUB_STEP_SUMMARY"
 
   deploy-and-audit:
     needs: [staging-gate, publish-image]
