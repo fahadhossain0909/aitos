@@ -2,9 +2,7 @@ from pathlib import Path
 
 
 def test_clickhouse_runtime_forensics_covers_merge_disk_parts_and_slow_queries():
-    source = Path("scripts/clickhouse_runtime_forensics.sh").read_text(
-        encoding="utf-8"
-    )
+    source = Path("scripts/clickhouse_runtime_forensics.sh").read_text(encoding="utf-8")
 
     assert "system.disks" in source
     assert "system.merges" in source
