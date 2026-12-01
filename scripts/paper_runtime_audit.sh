@@ -209,6 +209,18 @@ else
     docker exec aitos-clickhouse clickhouse-client --query "SELECT count() AS pending_mutations FROM system.mutations WHERE database='aitos' AND is_done=0 FORMAT PrettyCompactMonoBlock" 2>/dev/null || echo 'ClickHouse mutation inventory unavailable'
   fi
   echo
+  echo '--- ClickHouse latency/merge/disk forensic breakdown ---'
+  if [ -f scripts/clickhouse_runtime_forensics.sh ]; then
+    AITOS_DIAGNOSTIC_LOG_MINUTES="$DIAGNOSTIC_LOG_MINUTES" \\
+      AITOS_CLICKHOUSE_CONTAINER=aitos-clickhouse \\
+      bash scripts/clickhouse_runtime_forensics.sh || {
+        echo 'WARNING: ClickHouse detailed forensic queries were partially unavailable.'
+      }
+  else
+    echo 'WARNING: ClickHouse runtime forensics helper is missing.'
+  fi
+  echo
+
   echo '--- Docker disk usage ---'
   docker system df || echo 'WARNING: docker system df unavailable'
   echo
