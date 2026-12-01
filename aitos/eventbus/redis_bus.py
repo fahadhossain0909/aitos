@@ -764,19 +764,22 @@ class EventBus(AITOSModule):
 
     async def _ack_with_telemetry(
         self, stream_key: str, group: str, entry_id: Any
-    ) -> None:
-        """Acknowledge one stream entry and measure every Redis ACK attempt.
+    ) -> float:
+        """Acknowledge one stream entry and return its Redis ACK latency.
 
-        The timing sample is recorded even when Redis raises, so operational
-        telemetry captures failed ACK latency rather than silently omitting it.
+        Failed and cancelled attempts are sampled here before their exception is
+        re-raised. Successful attempts return the elapsed time for the caller to
+        record alongside the ACK state transition.
         """
         ack_started = time.perf_counter()
         try:
             await self._redis.xack(stream_key, group, entry_id)
-        finally:
+        except BaseException:
             self._consumer_ack_samples_ms.append(
                 (time.perf_counter() - ack_started) * 1000.0
             )
+            raise
+        return (time.perf_counter() - ack_started) * 1000.0
 
     async def _consume_loop(
         self,
@@ -865,7 +868,10 @@ class EventBus(AITOSModule):
                         try:
                             if error is not None:
                                 raise error
-                            await self._ack_with_telemetry(stream_key, group, entry_id)
+                            ack_latency_ms = ack_latency_ms = ack_latency_ms = await self._ack_with_telemetry(stream_key, group, entry_id)
+        self._consumer_ack_samples_ms.append(ack_latency_ms)
+            self._consumer_ack_samples_ms.append(ack_latency_ms)
+                            self._consumer_ack_samples_ms.append(ack_latency_ms)
                             self._acked_events += 1
                             self._last_acked_at = datetime.now(timezone.utc).isoformat()
                             if response is not None:
