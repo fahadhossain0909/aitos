@@ -34,9 +34,7 @@ def test_rest_fallback_cooldown_is_bounded():
     ("cooldown_seconds", "max_entries"),
     [(0.0, 10), (-1.0, 10), (1.0, 0)],
 )
-def test_rest_fallback_cooldown_rejects_invalid_limits(
-    cooldown_seconds, max_entries
-):
+def test_rest_fallback_cooldown_rejects_invalid_limits(cooldown_seconds, max_entries):
     with pytest.raises(ValueError):
         RestFallbackCooldown(
             cooldown_seconds=cooldown_seconds,
