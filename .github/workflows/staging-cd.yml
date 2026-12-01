@@ -255,7 +255,7 @@ jobs:
                 health = canonical.get("health", {})
                 transport = canonical.get("transport", {})
                 persistence = ingestion.get("canonical_persistence", {})
-                event_details = modules.get("event-bus", {}).get("details", {})
+                event_details = modules.get("event-bus", {})
                 event_loop = event_details.get("market_data_e2e", {}).get("event_loop", {})
                 publisher = event_details.get("publisher", {}).get("redis_execute_latency", {})
                 batch_write = persistence.get("batch_write", {})
