@@ -255,15 +255,43 @@ jobs:
                 health = canonical.get("health", {})
                 transport = canonical.get("transport", {})
                 persistence = ingestion.get("canonical_persistence", {})
-                event_bus = modules.get("event-bus", {})
-                event_details = event_bus.get("details", {})
+                event_details = modules.get("event-bus", {}).get("details", {})
                 event_loop = event_details.get("market_data_e2e", {}).get("event_loop", {})
                 publisher = event_details.get("publisher", {}).get("redis_execute_latency", {})
+                batch_write = persistence.get("batch_write", {})
+                checks = []
+                if health.get("connected") is not True:
+                    checks.append("Binance market-data gateway is disconnected")
+                if health.get("degraded"):
+                    checks.append("Binance market-data gateway is degraded")
+                if int(health.get("sequence_errors") or 0) != 0:
+                    checks.append("order-book sequence errors are non-zero")
+                source_age = health.get("source_age_ms")
+                if source_age is None or float(source_age) > 5000:
+                    checks.append(f"market-data source age exceeds 5000ms: {source_age}")
+                if int(persistence.get("errors") or 0) != 0:
+                    checks.append("canonical persistence reported write errors")
+                if int(persistence.get("rejected") or 0) != 0:
+                    checks.append("canonical persistence rejected events")
+                if int(persistence.get("queue_depth") or 0) > 5000:
+                    checks.append("canonical persistence backlog exceeded 5000 events")
+                loop_lag = event_loop.get("last_lag_ms")
+                if loop_lag is None or float(loop_lag) > 1000:
+                    checks.append(f"event-loop last lag exceeds 1000ms: {loop_lag}")
+                redis_p95 = publisher.get("p95")
+                if redis_p95 is None or float(redis_p95) > 500:
+                    checks.append(f"Redis execute p95 exceeds 500ms: {redis_p95}")
+                write_p95 = batch_write.get("p95_ms")
+                if write_p95 is None or float(write_p95) > 5000:
+                    checks.append(f"ClickHouse batch-write p95 exceeds 5000ms: {write_p95}")
                 print("market_data", json.dumps({key: health.get(key) for key in ("connected", "degraded", "sequence_errors", "received_events", "accepted_events", "rejected_events", "source_age_ms", "last_error")}, sort_keys=True))
                 print("transport", json.dumps({key: transport.get(key) for key in ("connect_attempts", "close_count", "abnormal_close_count", "last_close_code", "last_connection_uptime_seconds", "max_ping_rtt_ms")}, sort_keys=True))
                 print("persistence", json.dumps({key: persistence.get(key) for key in ("queue_depth", "queue_capacity", "processed", "errors", "rejected", "workers", "batch_size", "batch_wait_seconds", "batch_write")}, sort_keys=True))
                 print("event_loop", json.dumps(event_loop, sort_keys=True))
                 print("redis_execute_latency", json.dumps(publisher, sort_keys=True))
+                if checks:
+                    raise SystemExit("SOAK ACCEPTANCE BLOCKED: " + "; ".join(checks))
+                print("market_data_persistence_latency_acceptance=PASS")
                 '
                 echo "--- Redis persistence and market streams ---"
                 docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli INFO memory | grep -E '^(used_memory_human|maxmemory_human|mem_fragmentation_ratio):' || true
