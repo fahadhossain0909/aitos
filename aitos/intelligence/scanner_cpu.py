@@ -15,7 +15,6 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from typing import Any
-from weakref import WeakKeyDictionary
 
 
 def _scanner_cpu_worker_count() -> int:
@@ -31,16 +30,13 @@ def _scanner_cpu_worker_count() -> int:
 
 _SCANNER_CPU_WORKERS = _scanner_cpu_worker_count()
 _EXECUTOR: ProcessPoolExecutor | None = None
-_CPU_SLOTS: WeakKeyDictionary = WeakKeyDictionary()
-
-
 def _cpu_slot_for_loop() -> asyncio.Semaphore:
     """Return a bounded CPU slot pool scoped to the active event loop."""
     loop = asyncio.get_running_loop()
-    slot = _CPU_SLOTS.get(loop)
+    slot = getattr(loop, "_aitos_scanner_cpu_slots", None)
     if slot is None:
         slot = asyncio.Semaphore(_SCANNER_CPU_WORKERS)
-        _CPU_SLOTS[loop] = slot
+        loop._aitos_scanner_cpu_slots = slot
     return slot
 
 
