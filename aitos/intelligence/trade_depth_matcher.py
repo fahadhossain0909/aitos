@@ -250,7 +250,8 @@ class TradeDepthMatcher:
                 if float(trade["remaining_qty"]) <= _MATCH_EPSILON:
                     continue
                 if (
-                    int(trade["timestamp_ms"]) < self._watermark_ms - self.match_window_ms
+                    int(trade["timestamp_ms"])
+                    < self._watermark_ms - self.match_window_ms
                 ):
                     continue
                 if (
