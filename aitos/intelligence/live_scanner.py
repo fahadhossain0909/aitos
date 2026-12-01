@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -84,6 +84,19 @@ class LiveSymbolCache:
     last_hawkes_intensities: tuple[float, float] | None = None
     last_stale_trade_source_age_sec: float | None = None
     last_stale_book_source_age_sec: float | None = None
+    recent_event_ids: OrderedDict[str, None] = field(default_factory=OrderedDict)
+    duplicate_event_id_rejections: int = 0
+
+    def has_seen_event(self, event_id: str | None) -> bool:
+        return bool(event_id and event_id in self.recent_event_ids)
+
+    def remember_event(self, event_id: str | None, *, max_events: int = 1024) -> None:
+        if not event_id:
+            return
+        self.recent_event_ids[event_id] = None
+        self.recent_event_ids.move_to_end(event_id)
+        while len(self.recent_event_ids) > max_events:
+            self.recent_event_ids.popitem(last=False)
 
 
 class LiveScannerCache:
@@ -301,6 +314,7 @@ class LiveScannerCache:
                 pass
             return
         state.trades.append(trade)
+        state.remember_event(event_id)
         state.order_flow.ingest(trade)
         state.trade_depth_matcher.add_trade(trade)
         self._observe_hawkes_trade(trade, state)
@@ -375,6 +389,7 @@ class LiveScannerCache:
             state.trade_depth_matcher.reset()
             state.depth_history_gap_at_ms = int(book.timestamp.timestamp() * 1000)
         state.order_book = book
+        state.remember_event(event_id)
         if book.depth_event:
             event_payload = dict(book.depth_event)
             if depth_sequence_gap:
@@ -431,6 +446,22 @@ class LiveScannerCache:
         ):
             state.stale_trade_rejections += 1
             state.last_stale_trade_source_age_sec = round(max(0.0, source_age), 3)
+            return
+        event_id = getattr(event, "event_id", None)
+        if state.has_seen_event(event_id):
+            state.duplicate_event_id_rejections += 1
+            try:
+                from aitos.forensics.data_flow_hooks import note_trace
+
+                note_trace(
+                    trace_id=getattr(event, "trace_id", None),
+                    stage="live_state_trade_handler",
+                    symbol=str(event.symbol or ""),
+                    event_id=event_id,
+                    extra={"phase": "duplicate_event_id_rejected"},
+                )
+            except Exception:
+                pass
             return
         payload = dict(event.payload)
         payload["symbol"] = event.symbol
@@ -509,6 +540,22 @@ class LiveScannerCache:
         ):
             state.stale_book_rejections += 1
             state.last_stale_book_source_age_sec = round(max(0.0, source_age), 3)
+            return
+        event_id = getattr(event, "event_id", None)
+        if state.has_seen_event(event_id):
+            state.duplicate_event_id_rejections += 1
+            try:
+                from aitos.forensics.data_flow_hooks import note_trace
+
+                note_trace(
+                    trace_id=getattr(event, "trace_id", None),
+                    stage="live_state_order_book_handler",
+                    symbol=str(event.symbol or ""),
+                    event_id=event_id,
+                    extra={"phase": "duplicate_event_id_rejected"},
+                )
+            except Exception:
+                pass
             return
         payload = dict(event.payload)
         payload["symbol"] = event.symbol
