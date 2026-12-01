@@ -203,6 +203,7 @@ jobs:
           chmod 600 /tmp/aitos_staging_key
 
       - name: Deploy immutable branch image to staging
+        id: deploy_image
         uses: appleboy/ssh-action@v1.2.5
         env:
           AITOS_DATA_ROOT: ${{ env.AITOS_DATA_ROOT }}
@@ -574,8 +575,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # A failed deploy prevents dependent validation from starting. Report
+          # that primary failure explicitly; do not mislabel the skipped soak as
+          # an independent validation failure.
+          if [ "${{ steps.deploy_image.outcome }}" != "success" ]; then
+            echo "::error::Staging deployment failed (outcome=${{ steps.deploy_image.outcome }}). Paper validation may be skipped because deployment did not complete; inspect the deploy SSH logs and captured diagnostics."
+            exit 1
+          fi
           if [ "${{ steps.staging_soak.outcome }}" != "success" ]; then
-            echo "Selected staging validation did not complete successfully."
+            echo "::error::Deployment completed, but selected staging paper validation did not complete successfully (outcome=${{ steps.staging_soak.outcome }})."
             exit 1
           fi
           status="$(tr -d '[:space:]' < aitos-staging-audit/exit_code)"
