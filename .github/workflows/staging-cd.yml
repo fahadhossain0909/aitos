@@ -377,11 +377,30 @@ jobs:
                         continue
                     pending = int(group.get("pending") or 0)
                     lag = int(group.get("lag") or 0)
-                    print(f"redis_backlog {stream} pending={pending} lag={lag}")
-                    if pending > 8000:
-                        checks.append(f"{stream} persistence pending exceeds 8000: {pending}")
-                    if lag > 4000:
-                        checks.append(f"{stream} persistence lag exceeds 4000: {lag}")
+                    print(f"redis_backlog {stream} group=market-persistence pending={pending} lag={lag}")
+                    if pending > 1000:
+                        checks.append(f"{stream} persistence pending exceeds 1000: {pending}")
+                    if lag > 2000:
+                        checks.append(f"{stream} persistence lag exceeds 2000: {lag}")
+                live_group = next(
+                    (item for item in groups if item.get("name") == "hmie-universe-context-v1"),
+                    None,
+                )
+                if live_group is not None:
+                    live_pending = int(live_group.get("pending") or 0)
+                    live_lag = int(live_group.get("lag") or 0)
+                    print(
+                        f"redis_backlog {stream} group=hmie-universe-context-v1 "
+                        f"pending={live_pending} lag={live_lag}"
+                    )
+                    if live_pending > 100:
+                        checks.append(
+                            f"{stream} live-only abandoned pending exceeds 100: {live_pending}"
+                        )
+                    if live_lag > 2000:
+                        checks.append(
+                            f"{stream} live-only consumer lag exceeds 2000: {live_lag}"
+                        )
                 if health.get("connected") is not True:
                     checks.append("Binance market-data gateway is disconnected")
                 if health.get("degraded"):
@@ -403,11 +422,11 @@ jobs:
                     checks.append("canonical persistence reported write errors")
                 if int(persistence.get("rejected") or 0) != 0:
                     checks.append("canonical persistence rejected events")
-                if int(persistence.get("queue_depth") or 0) > 5000:
-                    checks.append("canonical persistence backlog exceeded 5000 events")
-                loop_lag = event_loop.get("last_lag_ms")
+                if int(persistence.get("queue_depth") or 0) > 1000:
+                    checks.append("canonical persistence backlog exceeded 1000 events")
+                loop_lag = event_loop.get("max_lag_ms")
                 if loop_lag is None or float(loop_lag) > 1000:
-                    checks.append(f"event-loop last lag exceeds 1000ms: {loop_lag}")
+                    checks.append(f"event-loop maximum lag exceeds 1000ms: {loop_lag}")
                 redis_p95 = publisher.get("p95")
                 if redis_p95 is None or float(redis_p95) > 500:
                     checks.append(f"Redis execute p95 exceeds 500ms: {redis_p95}")
