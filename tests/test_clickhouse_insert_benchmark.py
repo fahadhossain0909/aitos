@@ -33,6 +33,4 @@ def test_benchmark_batches_have_unique_ids_and_valid_market_payloads():
 def test_benchmark_batch_is_deterministic_except_for_timestamp():
     first = _make_batch(7, 2)
     second = _make_batch(7, 2)
-    assert [row[:2] + row[3:] for row in first] == [
-        row[:2] + row[3:] for row in second
-    ]
+    assert [row[:2] + row[3:] for row in first] == [row[:2] + row[3:] for row in second]
