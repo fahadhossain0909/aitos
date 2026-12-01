@@ -97,10 +97,24 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     stream=stream_key,
                     group=group,
                 )
-                ack_latency_ms = await self._ack_with_telemetry(
-                    stream_key, group, entry_id
-                )
-                self._consumer_ack_samples_ms.append(ack_latency_ms)
+                ack_helper = getattr(self, "_ack_with_telemetry", None)
+                if callable(ack_helper):
+                    ack_latency_ms = await ack_helper(stream_key, group, entry_id)
+                else:
+                    ack_started = time.perf_counter()
+                    try:
+                        await self._redis.xack(stream_key, group, entry_id)
+                    except BaseException:
+                        ack_samples = getattr(self, "_consumer_ack_samples_ms", None)
+                        if ack_samples is not None:
+                            ack_samples.append(
+                                (time.perf_counter() - ack_started) * 1000.0
+                            )
+                        raise
+                    ack_latency_ms = (time.perf_counter() - ack_started) * 1000.0
+                ack_samples = getattr(self, "_consumer_ack_samples_ms", None)
+                if ack_samples is not None:
+                    ack_samples.append(ack_latency_ms)
                 _record_consumer_timing(
                     "redis_consumer_ack",
                     ack_latency_ms,
@@ -193,7 +207,11 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         )
                         if not pending:
                             break
-                        self._consumer_batch_sizes.append(len(pending))
+                        batch_samples = getattr(
+                            self, "_consumer_batch_sizes", None
+                        )
+                        if batch_samples is not None:
+                            batch_samples.append(len(pending))
                         for offset in range(0, len(pending), max_in_flight):
                             chunk = pending[offset : offset + max_in_flight]
                             await asyncio.gather(
@@ -218,9 +236,13 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                                 block=CONSUMER_BLOCK_MS,
                             )
                         finally:
-                            self._consumer_read_samples_ms.append(
-                                (time.perf_counter() - read_started) * 1000.0
+                            read_samples = getattr(
+                                self, "_consumer_read_samples_ms", None
                             )
+                            if read_samples is not None:
+                                read_samples.append(
+                                    (time.perf_counter() - read_started) * 1000.0
+                                )
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
@@ -236,13 +258,16 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         )
                         await asyncio.sleep(1.0)
                         continue
+                    batch_samples = getattr(self, "_consumer_batch_sizes", None)
                     if not resp:
-                        self._consumer_batch_sizes.append(0)
+                        if batch_samples is not None:
+                            batch_samples.append(0)
                         await asyncio.sleep(POLL_INTERVAL_SECONDS)
                         continue
-                    self._consumer_batch_sizes.append(
-                        sum(len(messages) for _, messages in resp)
-                    )
+                    if batch_samples is not None:
+                        batch_samples.append(
+                            sum(len(messages) for _, messages in resp)
+                        )
                     for returned_stream, messages in resp:
                         if isinstance(returned_stream, bytes):
                             returned_stream = returned_stream.decode()
