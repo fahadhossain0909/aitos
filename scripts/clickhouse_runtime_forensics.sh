@@ -64,6 +64,39 @@ else
   echo "INFO: system.asynchronous_insert_log is unavailable on this ClickHouse version."
 fi
 
+query "Insert latency by minute" "
+SELECT toStartOfMinute(event_time) AS minute,
+       count() AS insert_queries,
+       quantile(0.50)(query_duration_ms) AS p50_ms,
+       quantile(0.95)(query_duration_ms) AS p95_ms,
+       max(query_duration_ms) AS max_ms,
+       sum(written_rows) AS rows_written,
+       formatReadableSize(sum(written_bytes)) AS bytes_written
+FROM system.query_log
+WHERE event_time >= now() - INTERVAL $WINDOW_MINUTES MINUTE
+  AND type = 'QueryFinish'
+  AND (query ILIKE 'INSERT%' OR query ILIKE '% INSERT INTO %')
+GROUP BY minute ORDER BY minute"
+
+query "Merge pressure by minute (part_log)" "
+SELECT toStartOfMinute(event_time) AS minute,
+       countIf(event_type = 'MergeParts') AS completed_merges,
+       quantileIf(0.95)(duration_ms, event_type = 'MergeParts') AS merge_p95_ms,
+       sumIf(rows, event_type = 'MergeParts') AS merged_rows,
+       formatReadableSize(sumIf(size_in_bytes, event_type = 'MergeParts')) AS merged_bytes
+FROM system.part_log
+WHERE event_time >= now() - INTERVAL $WINDOW_MINUTES MINUTE
+GROUP BY minute ORDER BY minute"
+
+echo "--- Host block-device I/O sample (requires sysstat/iostat on host) ---"
+if command -v iostat >/dev/null 2>&1; then
+  iostat -dx 1 5
+else
+  echo "INFO: iostat not installed; use docker stats and host /proc/diskstats during the same window."
+fi
+echo "--- ClickHouse container resource sample ---"
+docker stats --no-stream --format 'name={{.Name}} cpu={{.CPUPerc}} mem={{.MemUsage}} mem_pct={{.MemPerc}} block_io={{.BlockIO}} pids={{.PIDs}}' "$CONTAINER" 2>/dev/null || true
+
 query "Selected runtime metrics" "
 SELECT metric, value
 FROM system.metrics
