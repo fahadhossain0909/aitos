@@ -160,6 +160,7 @@ def _run_mode(
 ) -> dict[str, Any]:
     latencies: list[float] = []
     inserted = 0
+    wall_started = time.perf_counter()
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = [
             executor.submit(
@@ -177,15 +178,13 @@ def _run_mode(
             count, latency_ms = future.result()
             inserted += count
             latencies.append(latency_ms)
+    wall_seconds = max(time.perf_counter() - wall_started, 1e-9)
     return {
         "mode": "durable_async_insert" if async_insert else "client_bulk_insert",
         "rows_acknowledged": inserted,
         "latency": _summary(latencies),
-        "throughput_rows_per_second": round(
-            inserted / (sum(latencies) / 1000.0 / workers), 2
-        )
-        if latencies
-        else 0.0,
+        "wall_time_seconds": round(wall_seconds, 4),
+        "throughput_rows_per_second": round(inserted / wall_seconds, 2),
     }
 
 
