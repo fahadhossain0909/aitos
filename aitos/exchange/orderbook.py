@@ -232,9 +232,7 @@ class LocalOrderBook:
             self._recent_reduction_expiry_heap
             and now_ms - self._recent_reduction_expiry_heap[0][0] > horizon_ms
         ):
-            expired_at, side, price = heapq.heappop(
-                self._recent_reduction_expiry_heap
-            )
+            expired_at, side, price = heapq.heappop(self._recent_reduction_expiry_heap)
             key = (side, price)
             current = self._recent_reductions.get(key)
             if current is not None and current[0] == expired_at:
@@ -355,16 +353,14 @@ class LocalOrderBook:
                     best_removed = True
             else:
                 book[price] = quantity
-                if best is None or (
-                    side == "bid" and price > best
-                ) or (side == "ask" and price < best):
+                if (
+                    best is None
+                    or (side == "bid" and price > best)
+                    or (side == "ask" and price < best)
+                ):
                     best = price
         if best_removed:
-            best = (
-                max(book, default=None)
-                if side == "bid"
-                else min(book, default=None)
-            )
+            best = max(book, default=None) if side == "bid" else min(book, default=None)
         if side == "bid":
             self._best_bid = best
         else:
