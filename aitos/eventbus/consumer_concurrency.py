@@ -97,11 +97,13 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     stream=stream_key,
                     group=group,
                 )
-                ack_started = time.perf_counter()
-                await self._redis.xack(stream_key, group, entry_id)
+                ack_latency_ms = await self._ack_with_telemetry(
+                    stream_key, group, entry_id
+                )
+                self._consumer_ack_samples_ms.append(ack_latency_ms)
                 _record_consumer_timing(
                     "redis_consumer_ack",
-                    (time.perf_counter() - ack_started) * 1000.0,
+                    ack_latency_ms,
                     event=event,
                     stream=stream_key,
                     group=group,
@@ -191,6 +193,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         )
                         if not pending:
                             break
+                        self._consumer_batch_sizes.append(len(pending))
                         for offset in range(0, len(pending), max_in_flight):
                             chunk = pending[offset : offset + max_in_flight]
                             await asyncio.gather(
@@ -205,13 +208,19 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         # A finite Redis block bounds cancellation latency. A
                         # second outer timeout is intentionally avoided: it can
                         # cancel a healthy read during transient Redis latency.
-                        resp = await self._redis.xreadgroup(
-                            groupname=group,
-                            consumername=consumer,
-                            streams={stream_key: ">"},
-                            count=batch_size,
-                            block=CONSUMER_BLOCK_MS,
-                        )
+                        read_started = time.perf_counter()
+                        try:
+                            resp = await self._redis.xreadgroup(
+                                groupname=group,
+                                consumername=consumer,
+                                streams={stream_key: ">"},
+                                count=batch_size,
+                                block=CONSUMER_BLOCK_MS,
+                            )
+                        finally:
+                            self._consumer_read_samples_ms.append(
+                                (time.perf_counter() - read_started) * 1000.0
+                            )
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:
@@ -228,8 +237,12 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         await asyncio.sleep(1.0)
                         continue
                     if not resp:
+                        self._consumer_batch_sizes.append(0)
                         await asyncio.sleep(POLL_INTERVAL_SECONDS)
                         continue
+                    self._consumer_batch_sizes.append(
+                        sum(len(messages) for _, messages in resp)
+                    )
                     for returned_stream, messages in resp:
                         if isinstance(returned_stream, bytes):
                             returned_stream = returned_stream.decode()
