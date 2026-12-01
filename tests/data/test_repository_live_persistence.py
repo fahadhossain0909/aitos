@@ -29,6 +29,7 @@ def make_event() -> MarketEvent:
 class FakeClient:
     def __init__(self) -> None:
         self.inserts = []
+        self.insert_settings = []
         self.queries = []
 
     async def query(self, sql, parameters, settings):
@@ -40,8 +41,9 @@ class FakeClient:
             ],
         )
 
-    async def insert(self, table, rows, column_names):
+    async def insert(self, table, rows, column_names, settings=None):
         self.inserts.append((table, rows, column_names))
+        self.insert_settings.append(settings)
 
 
 @pytest.mark.asyncio
@@ -145,6 +147,9 @@ async def test_save_versioned_spot_market_event_preserves_revision_and_identity(
     assert rows[0][8] == "binance:spot:BTCUSDT"
     assert "event_revision" in columns
     assert "payload_json" in columns
+    assert repo._client.insert_settings == [
+        {"async_insert": 1, "wait_for_async_insert": 1}
+    ]
 
 
 def test_versioned_event_schema_uses_replacing_revision_semantics():
