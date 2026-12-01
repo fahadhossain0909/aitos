@@ -195,3 +195,29 @@ async def test_subscribe_rejects_invalid_in_flight_limit(event_bus):
             group="invalid-parallel",
             max_in_flight=0,
         )
+
+
+@pytest.mark.asyncio
+async def test_consumer_health_exposes_read_handler_and_ack_latency(event_bus):
+    received = []
+
+    async def handler(event: Event):
+        received.append(event.event_id)
+
+    await event_bus.subscribe("market.consumer.telemetry", handler, group="telemetry")
+    await event_bus.publish(
+        Event(topic="market.consumer.telemetry", payload={"x": 1}, source_module="test")
+    )
+
+    for _ in range(30):
+        if received:
+            break
+        await asyncio.sleep(0.05)
+
+    health = await event_bus.health_check()
+    consumer = health.details["consumer"]
+    assert received
+    assert consumer["handler_latency"]["count"] >= 1
+    assert consumer["read_latency"]["count"] >= 1
+    assert consumer["ack_latency"]["count"] >= 1
+    assert consumer["batch_size"]["count"] >= 1
