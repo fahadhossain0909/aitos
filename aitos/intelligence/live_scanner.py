@@ -448,6 +448,7 @@ class LiveScannerCache:
         event_id = getattr(event, "event_id", None)
         if state.has_seen_event(event_id):
             state.duplicate_event_id_rejections += 1
+            state.duplicate_trade_rejections += 1
             try:
                 from aitos.forensics.data_flow_hooks import note_trace
 
@@ -543,6 +544,7 @@ class LiveScannerCache:
         event_id = getattr(event, "event_id", None)
         if state.has_seen_event(event_id):
             state.duplicate_event_id_rejections += 1
+            state.duplicate_book_rejections += 1
             try:
                 from aitos.forensics.data_flow_hooks import note_trace
 
