@@ -273,7 +273,7 @@ jobs:
                     result = subprocess.run(
                         [
                             "docker", "exec", "-e",
-                            f"REDISCLI_AUTH={os.environ.get('REDIS_PASSWORD', '')}",
+                            f"REDISCLI_AUTH={os.environ.get(\"REDIS_PASSWORD\", \"\")}",
                             "aitos-redis", "redis-cli", "--json",
                             "XINFO", "GROUPS", stream,
                         ],
