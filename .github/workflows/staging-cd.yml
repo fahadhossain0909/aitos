@@ -263,6 +263,7 @@ jobs:
                 publisher = event_details.get("publisher", {}).get("redis_execute_latency", {})
                 batch_write = persistence.get("batch_write", {})
                 checks = []
+                redis_password = os.environ.get("REDIS_PASSWORD", "")
                 persistence_streams = (
                     "stream:market.book.snapshot",
                     "stream:market.kline",
@@ -273,7 +274,7 @@ jobs:
                     result = subprocess.run(
                         [
                             "docker", "exec", "-e",
-                            f"REDISCLI_AUTH={os.environ.get("REDIS_PASSWORD", "")}",
+                            f"REDISCLI_AUTH={redis_password}",
                             "aitos-redis", "redis-cli", "--json",
                             "XINFO", "GROUPS", stream,
                         ],
