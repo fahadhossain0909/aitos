@@ -537,9 +537,9 @@ class OpportunityScanner(AITOSModule):
         self._klines_cache = AsyncTTLCache[str, tuple[Any, ...]](ttl_seconds=1.0)
         # REST is a paper-mode recovery source only. Coalesce repeated fallback
         # requests briefly without ever placing REST data into the live WS cache.
-        self._rest_fallback_trades_cache = AsyncTTLCache[
-            str, tuple[Any, ...]
-        ](ttl_seconds=1.0)
+        self._rest_fallback_trades_cache = AsyncTTLCache[str, tuple[Any, ...]](
+            ttl_seconds=1.0
+        )
         self._rest_fallback_book_cache = AsyncTTLCache[str, Any](ttl_seconds=1.0)
         self._htf_cache = HigherTimeframeCandleCache(
             max_requests=self._tuning.scanner.htf_request_budget_per_minute,
@@ -1143,6 +1143,7 @@ class OpportunityScanner(AITOSModule):
                 },
             )
             return None
+
         async def fetch_rest_fallback_trades() -> tuple[Any, ...]:
             result = await _timed_scanner_await(
                 "scanner_rest_trades",
