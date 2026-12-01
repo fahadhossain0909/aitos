@@ -57,3 +57,44 @@ def test_zero_quantity_removes_price_level():
     book.seed(snapshot(100))
     result = book.apply(DepthUpdate(101, 102, 100, ((100.0, 0.0),), (), 1000))
     assert all(price != 100.0 for price, _ in result.bids)
+
+def test_reduction_expiry_heap_expires_old_replenishment_evidence():
+    book = LocalOrderBook("BTCUSDT")
+    book.seed(snapshot(100))
+
+    book.apply(
+        DepthUpdate(101, 101, 100, ((100.0, 2.0),), (), 1000)
+    )
+    result = book.apply(
+        DepthUpdate(102, 102, 101, ((100.0, 5.0),), (), 7000)
+    )
+
+    assert result.depth_event["replenishment_qty"] == 0.0
+    assert not book._recent_reductions
+    assert not book._recent_reduction_expiry_heap
+
+
+def test_ofi_scale_uses_nearest_price_levels_not_largest_quantities():
+    bids = tuple(
+        (float(price), 1000.0 if price == 100 else 1.0)
+        for price in range(100, 121)
+    )
+    asks = tuple(
+        (float(price), 1000.0 if price == 141 else 1.0)
+        for price in range(121, 142)
+    )
+    book = LocalOrderBook("BTCUSDT")
+    book.seed(
+        OrderBookSnapshot(
+            symbol="BTCUSDT",
+            bids=bids,
+            asks=asks,
+            last_update_id=100,
+            timestamp=datetime.now(timezone.utc),
+        )
+    )
+
+    result = book.apply(DepthUpdate(101, 101, 100, (), (), 1000))
+
+    assert result.depth_event["ofi_scale"] == 40.0
+
