@@ -233,7 +233,13 @@ async def test_consumer_health_exposes_read_handler_and_ack_latency(event_bus):
     assert received
     assert len(event_bus._consumer_handler_samples_ms) > baseline["handler"]
     assert len(event_bus._consumer_read_samples_ms) > baseline["read"]
-    assert len(event_bus._consumer_ack_samples_ms) > baseline["ack"]
+    assert len(event_bus._consumer_ack_samples_ms) > baseline["ack"], (
+        "ACK telemetry was not recorded: "
+        f"acked_events={event_bus._acked_events}, "
+        f"handler_failures={event_bus._handler_failures}, "
+        f"last_error={event_bus._last_error!r}, "
+        f"consumer_done={event_bus._subscriptions[-1]._task.done() if event_bus._subscriptions else None}"
+    )
     assert len(event_bus._consumer_batch_sizes) > baseline["batch"]
     assert consumer["handler_latency"]["count"] >= 1
     assert consumer["read_latency"]["count"] >= 1
