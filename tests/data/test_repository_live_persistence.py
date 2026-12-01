@@ -211,8 +211,10 @@ async def test_versioned_insert_fails_closed_without_durable_settings_support():
         def __init__(self):
             self.calls = 0
 
-        async def insert(self, table, rows, column_names):
+        async def insert(self, table, rows, column_names, **kwargs):
             self.calls += 1
+            if "settings" in kwargs:
+                raise TypeError("settings are not supported")
 
     repo = MarketDataRepository.__new__(MarketDataRepository)
     repo._client = ClientWithoutDurableSettings()
