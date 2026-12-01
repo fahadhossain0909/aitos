@@ -247,8 +247,12 @@ def main() -> int:
             async_insert=True,
             timeout=args.timeout,
         )
-        bulk_count = int(client.query(f"SELECT count() FROM {bulk_table}").result_rows[0][0])
-        async_count = int(client.query(f"SELECT count() FROM {async_table}").result_rows[0][0])
+        bulk_count = int(
+            client.query(f"SELECT count() FROM {bulk_table}").result_rows[0][0]
+        )
+        async_count = int(
+            client.query(f"SELECT count() FROM {async_table}").result_rows[0][0]
+        )
         expected = rounds * args.batch_size
         result = {
             "generated_at": datetime.now(timezone.utc).isoformat(),
