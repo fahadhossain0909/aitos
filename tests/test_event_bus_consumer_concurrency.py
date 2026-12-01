@@ -121,6 +121,8 @@ def test_consumer_stage_timing_hooks_record_latency_and_trace():
     assert trace[0]["trace_id"] == "md:BTCUSDT:42"
     assert trace[0]["stream"] == "stream:market.trade.BTCUSDT"
 
+
+
 @pytest.mark.asyncio
 async def test_consumer_loops_share_one_process_wide_semaphore(monkeypatch):
     from aitos.eventbus.consumer_concurrency import _process_consumer_semaphore
@@ -140,4 +142,3 @@ async def test_consumer_loops_share_one_process_wide_semaphore(monkeypatch):
     await asyncio.wait_for(waiting, timeout=0.1)
     first.release()
     second.release()
-
