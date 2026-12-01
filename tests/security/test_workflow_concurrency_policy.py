@@ -70,6 +70,8 @@ def test_container_publication_emits_sbom_and_provenance_without_enabling_deploy
         assert "environment: staging" in gate
         assert "AITOS_VPS_ENABLED: ${{ vars.AITOS_VPS_ENABLED }}" in gate
         assert "needs: staging-gate" in publish
-        assert "needs.staging-gate.outputs.enabled == 'true'" in publish
+        # Publishing is allowed in publish_only mode; it must not enable VPS deployment.
+        assert "needs.staging-gate.outputs.publish == 'true'" in publish
+        assert "needs.staging-gate.outputs.enabled == 'true'" not in publish
         assert "needs: [staging-gate, publish-image]" in deploy
         assert "needs.staging-gate.outputs.enabled == 'true'" in deploy
