@@ -138,7 +138,7 @@ class OrderFlowEngine:
             sell_volume=self._sell_volume,
             delta=self._cvd,
             cvd=self._cvd,
-            buy_ratio=round(buy_ratio, 6),
+            buy_ratio=buy_ratio,
             aggression=aggression,
             imbalance=imbalance,
             vwap=vwap,
