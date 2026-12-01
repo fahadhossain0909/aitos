@@ -8,6 +8,7 @@ import os
 import time
 from datetime import datetime, timezone
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from aitos.logging_setup import get_logger
 
@@ -20,6 +21,17 @@ logger = get_logger("aitos.eventbus")
 
 DEFAULT_CONSUMER_CONCURRENCY = 8
 MAX_CONSUMER_CONCURRENCY = 32
+_PROCESS_CONSUMER_SEMAPHORES: WeakKeyDictionary = WeakKeyDictionary()
+
+
+def _process_consumer_semaphore() -> asyncio.Semaphore:
+    """Return one concurrency budget shared by every consumer on this loop."""
+    loop = asyncio.get_running_loop()
+    semaphore = _PROCESS_CONSUMER_SEMAPHORES.get(loop)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(consumer_concurrency())
+        _PROCESS_CONSUMER_SEMAPHORES[loop] = semaphore
+    return semaphore
 
 
 def consumer_concurrency() -> int:
@@ -150,7 +162,10 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
         from aitos.config.tuning import load_tuning_settings
 
         batch_size = load_tuning_settings().event_bus.consumer_batch_size
-        semaphore = asyncio.Semaphore(consumer_concurrency())
+        # A semaphore per subscription multiplies the configured process
+        # budget by the number of topics. Share one loop-scoped budget across
+        # all EventBus consumer loops instead.
+        semaphore = _process_consumer_semaphore()
 
         async def _process_entry(
             stream_key: str, entry_id: Any, fields: dict[str, Any]
