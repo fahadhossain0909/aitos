@@ -212,9 +212,7 @@ class _ManagedCanonicalTradeStream:
         else:
             data = item
         frame_timing = (
-            data.get("_aitos_ws_frame_timing", {})
-            if isinstance(data, dict)
-            else {}
+            data.get("_aitos_ws_frame_timing", {}) if isinstance(data, dict) else {}
         )
         trade = parse_agg_trade_ws(data)
         return trade_event(
@@ -251,9 +249,7 @@ class _ManagedCanonicalKlineStream:
         else:
             data = item
         frame_timing = (
-            data.get("_aitos_ws_frame_timing", {})
-            if isinstance(data, dict)
-            else {}
+            data.get("_aitos_ws_frame_timing", {}) if isinstance(data, dict) else {}
         )
         kline = parse_kline_ws(data)
         return kline_event(
