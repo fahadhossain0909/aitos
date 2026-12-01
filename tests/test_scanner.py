@@ -621,7 +621,7 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
         registry.snapshot_stage("scanner_kline_context", "BTCUSDT").latency_sample_count
         == 2
     )
-    funding = registry.recent_traces(limit=40, symbol="BTCUSDT")
+    funding = registry.recent_traces(limit=200, symbol="BTCUSDT")
     funding_statuses = [
         item.get("cache_status")
         for item in funding
