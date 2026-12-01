@@ -40,9 +40,7 @@ class TradeDepthMatcher:
         self._trades: deque[dict[str, Any]] = deque()
         self._reductions: deque[dict[str, Any]] = deque()
         self._trades_by_level: dict[tuple[str, float], deque[dict[str, Any]]] = {}
-        self._reductions_by_level: dict[
-            tuple[str, float], deque[dict[str, Any]]
-        ] = {}
+        self._reductions_by_level: dict[tuple[str, float], deque[dict[str, Any]]] = {}
         self._pending_events: deque[dict[str, Any]] = deque()
         self._watermark_ms = 0
         self._last_prune_watermark_ms = 0
@@ -255,7 +253,10 @@ class TradeDepthMatcher:
                     int(trade["timestamp_ms"]) < self._watermark_ms - self.match_window_ms
                 ):
                     continue
-                if abs(timestamp_ms - int(trade["timestamp_ms"])) > self.match_window_ms:
+                if (
+                    abs(timestamp_ms - int(trade["timestamp_ms"]))
+                    > self.match_window_ms
+                ):
                     continue
                 tolerance = (
                     max(abs(price), abs(float(trade["price"])), 1.0) * PRICE_EPSILON
@@ -300,8 +301,7 @@ class TradeDepthMatcher:
 
     def _prune_if_due(self) -> None:
         if (
-            self._watermark_ms - self._last_prune_watermark_ms
-            < _PRUNE_INTERVAL_MS
+            self._watermark_ms - self._last_prune_watermark_ms < _PRUNE_INTERVAL_MS
             and len(self._trades) <= self.max_pending_items
             and len(self._reductions) <= self.max_pending_items
         ):
