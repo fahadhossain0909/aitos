@@ -26,7 +26,7 @@ def _process_consumer_semaphore() -> asyncio.Semaphore:
     semaphore = getattr(loop, "_aitos_consumer_semaphore", None)
     if semaphore is None:
         semaphore = asyncio.Semaphore(consumer_concurrency())
-        loop._aitos_consumer_semaphore = semaphore
+        setattr(loop, "_aitos_consumer_semaphore", semaphore)
     return semaphore
 
 
