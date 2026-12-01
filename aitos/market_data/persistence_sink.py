@@ -352,6 +352,17 @@ class CanonicalMarketDataPersistenceSink:
                     for future in completions:
                         if not future.done():
                             future.set_result(None)
+            except asyncio.CancelledError:
+                # Cancellation can arrive during batch coalescing as well as
+                # during the durable write. Every dequeued event must receive
+                # a terminal completion so Redis handlers cannot wait forever.
+                failure = RuntimeError(
+                    "persistence worker cancelled before durable completion"
+                )
+                for future in completions:
+                    if not future.done():
+                        future.set_exception(failure)
+                raise
             finally:
                 for _ in batch:
                     self._queue.task_done()
