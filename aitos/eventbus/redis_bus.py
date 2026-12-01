@@ -560,6 +560,7 @@ class EventBus(AITOSModule):
                 await self._cleanup_idle_live_consumers(
                     stream_key, group, consumer_name
                 )
+
         async def measured_handler(event: Event):
             handler_started = time.perf_counter()
             try:
