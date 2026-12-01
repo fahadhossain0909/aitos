@@ -19,6 +19,18 @@ from aitos.intelligence.scanner_cpu import (
 from aitos.models.market import Kline, TradeSide, TradeTick
 
 
+
+
+def _busy_cpu_kernel(duration_seconds: float) -> float:
+    import time
+
+    deadline = time.perf_counter() + duration_seconds
+    value = 0.0
+    while time.perf_counter() < deadline:
+        value += 1.0
+    return value
+
+
 def _trades() -> list[TradeTick]:
     start = datetime.now(timezone.utc) - timedelta(seconds=30)
     return [
@@ -255,4 +267,27 @@ async def test_cpu_slot_pool_is_shared_within_event_loop():
 
     assert first is second
     assert first._value == _SCANNER_CPU_WORKERS
+
+@pytest.mark.asyncio
+async def test_cpu_offload_keeps_event_loop_responsive():
+    import asyncio
+
+    ticks = 0
+    running = True
+
+    async def heartbeat():
+        nonlocal ticks
+        while running:
+            ticks += 1
+            await asyncio.sleep(0.01)
+
+    heartbeat_task = asyncio.create_task(heartbeat())
+    try:
+        result = await run_scanner_cpu(_busy_cpu_kernel, 0.15)
+    finally:
+        running = False
+        await heartbeat_task
+
+    assert result > 0
+    assert ticks >= 5
 
