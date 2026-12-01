@@ -93,6 +93,7 @@ def test_ofi_scale_uses_nearest_price_levels_not_largest_quantities():
 
     assert result.depth_event["ofi_scale"] == 40.0
 
+
 def test_best_bid_and_ask_cache_tracks_top_level_additions_and_removals():
     book = LocalOrderBook("BTCUSDT")
     book.seed(snapshot(100))
@@ -138,4 +139,3 @@ def test_depth_update_does_not_scan_all_recent_reductions():
     result = book.apply(DepthUpdate(101, 101, 100, (), (), 1000))
 
     assert result.last_update_id == 101
-
