@@ -25,6 +25,7 @@ MAX_CONSUMER_CONCURRENCY = 32
 # startup reclaim strands entries that were delivered just before a previous
 # process exited (they are not idle long enough during that first scan).
 PENDING_RECLAIM_SCAN_INTERVAL_SECONDS = 5.0
+LIVE_CONSUMER_CLEANUP_INTERVAL_SECONDS = 30.0
 
 
 def _process_consumer_semaphore() -> asyncio.Semaphore:
@@ -205,8 +206,24 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
         async def consume_stream(stream_topic: str) -> None:
             stream_key = f"stream:{stream_topic}"
             next_reclaim_at = 0.0
+            next_live_cleanup_at = 0.0
             try:
                 while True:
+                    loop_time = asyncio.get_running_loop().time()
+                    if live_only and loop_time >= next_live_cleanup_at:
+                        # Live-only groups must not replay abandoned history.
+                        # Remove only old, inactive consumer identities; this
+                        # bounds their PEL without touching the active reader.
+                        cleanup = getattr(
+                            self, "_cleanup_idle_live_consumers", None
+                        )
+                        if callable(cleanup):
+                            await cleanup(stream_key, group, consumer)
+                        next_live_cleanup_at = (
+                            asyncio.get_running_loop().time()
+                            + LIVE_CONSUMER_CLEANUP_INTERVAL_SECONDS
+                        )
+
                     # Reclaim is deliberately part of the steady-state loop,
                     # not a one-shot startup action. On restart, entries can
                     # still be below min_idle_time during the first scan; if
