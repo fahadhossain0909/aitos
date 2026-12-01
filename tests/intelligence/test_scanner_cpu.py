@@ -245,3 +245,14 @@ def test_scanner_cpu_bundle_uses_precomputed_live_order_flow_features(monkeypatc
     )
 
     assert bundle[4] == expected
+
+@pytest.mark.asyncio
+async def test_cpu_slot_pool_is_shared_within_event_loop():
+    from aitos.intelligence.scanner_cpu import _cpu_slot_for_loop
+
+    first = _cpu_slot_for_loop()
+    second = _cpu_slot_for_loop()
+
+    assert first is second
+    assert first._value == _SCANNER_CPU_WORKERS
+
