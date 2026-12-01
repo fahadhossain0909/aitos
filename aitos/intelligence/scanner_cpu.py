@@ -32,7 +32,6 @@ _SCANNER_CPU_WORKERS = _scanner_cpu_worker_count()
 _EXECUTOR: ProcessPoolExecutor | None = None
 
 
-
 def _cpu_slot_for_loop() -> asyncio.Semaphore:
     """Return a bounded CPU slot pool scoped to the active event loop."""
     loop = asyncio.get_running_loop()
