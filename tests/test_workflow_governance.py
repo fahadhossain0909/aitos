@@ -59,3 +59,20 @@ def test_staging_validation_is_opt_in_with_short_default_and_bounded_profiles():
     assert "pull_request:" not in source.split("permissions:", 1)[0]
     assert "push:" not in source.split("permissions:", 1)[0]
     assert "DEADLINE=$((START + 5400))" not in source
+
+
+def test_staging_audit_distinguishes_deploy_failure_from_skipped_validation():
+    source = (ROOT / ".github/workflows/staging-cd.yml").read_text(encoding="utf-8")
+    deploy = source.split("      - name: Deploy immutable branch image to staging", 1)[1].split(
+        "      - name:", 1
+    )[0]
+    gate = source.split("      - name: Enforce staging audit gate", 1)[1].split(
+        "      - name: Cleanup SSH key", 1
+    )[0]
+
+    assert "id: deploy_image" in deploy
+    assert 'steps.deploy_image.outcome' in gate
+    assert 'steps.staging_soak.outcome' in gate
+    assert gate.index('steps.deploy_image.outcome') < gate.index('steps.staging_soak.outcome')
+    assert "Staging deployment failed" in gate
+    assert "Deployment completed, but selected staging paper validation" in gate
