@@ -22,11 +22,12 @@ if [ -f "$APP_DIR/.env" ]; then
 fi
 if [[ "$PREVIOUS_RUNTIME_IMAGE" =~ ^ghcr\.io/.+@sha256:[a-f0-9]{64}$ && "$PREVIOUS_IMAGE_TAG" =~ ^staging-sha-[a-f0-9]{40}$ ]]; then
   rollback_tmp="$(mktemp "$HOME/.aitos-staging-previous-image.XXXXXX")"
-  printf 'AITOS_ROLLBACK_IMAGE=%s\\nAITOS_ROLLBACK_TAG=%s\\n' "$PREVIOUS_RUNTIME_IMAGE" "$PREVIOUS_IMAGE_TAG" > "$rollback_tmp"
+  printf 'AITOS_ROLLBACK_IMAGE=%s\nAITOS_ROLLBACK_TAG=%s\n' "$PREVIOUS_RUNTIME_IMAGE" "$PREVIOUS_IMAGE_TAG" > "$rollback_tmp"
   chmod 600 "$rollback_tmp"
   mv -f "$rollback_tmp" "$ROLLBACK_STATE_FILE"
   echo "Previous immutable deployment identity retained for rollback: $PREVIOUS_IMAGE_TAG"
 else
+  rm -f "$ROLLBACK_STATE_FILE"
   echo "No valid previous immutable image identity found; first deployment has no automatic image rollback target."
 fi
 
