@@ -21,9 +21,6 @@ from aitos.core.contracts import (
 from aitos.core.exceptions import ModuleNotInitializedError
 from aitos.learning.experience import ExperienceRecord
 from aitos.logging_setup import get_logger
-CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS = 250
-
-
 from aitos.models.market import (
     FundingRate,
     Kline,
@@ -33,6 +30,7 @@ from aitos.models.market import (
 )
 
 logger = get_logger("aitos.data.repository")
+CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS = 250
 
 CREATE_MARKET_OHLCV = """
 CREATE TABLE IF NOT EXISTS market_ohlcv (
