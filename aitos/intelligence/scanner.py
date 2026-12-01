@@ -91,6 +91,7 @@ async def _measure_event_loop_lag(
 
 
 _ACTIVE_SCAN_TRACE_ID: ContextVar[str] = ContextVar("aitos_scan_trace_id", default="")
+_ACTIVE_SCAN_EVENT_ID: ContextVar[str] = ContextVar("aitos_scan_event_id", default="")
 
 
 def _record_scanner_stage(
@@ -972,6 +973,7 @@ class OpportunityScanner(AITOSModule):
             if not trace_id:
                 trace_id = f"scan:{symbol.upper()}:{time.time_ns()}"
             trace_token = _ACTIVE_SCAN_TRACE_ID.set(trace_id)
+            event_token = _ACTIVE_SCAN_EVENT_ID.set(trace_event_id or "")
             note_trace(
                 trace_id=trace_id,
                 stage=PipelineStage.SCANNER.value,
@@ -1035,6 +1037,8 @@ class OpportunityScanner(AITOSModule):
         finally:
             if trace_token is not None:
                 _ACTIVE_SCAN_TRACE_ID.reset(trace_token)
+            if "event_token" in locals():
+                _ACTIVE_SCAN_EVENT_ID.reset(event_token)
         try:
             latency_ms = (time.perf_counter() - started) * 1000.0
             record_output(
@@ -1261,12 +1265,12 @@ class OpportunityScanner(AITOSModule):
             from aitos.forensics.data_flow_schema import PipelineStage
 
             state = self._live_cache.snapshot(symbol)
-            trace_id = (
+            trace_id = _ACTIVE_SCAN_TRACE_ID.get() or (
                 (state.last_trade_trace_id or state.last_book_trace_id)
                 if state is not None
                 else None
             ) or f"feature:{symbol.upper()}:{time.time_ns()}"
-            trace_event_id = (
+            trace_event_id = _ACTIVE_SCAN_EVENT_ID.get() or (
                 (state.last_trade_event_id or state.last_book_event_id)
                 if state is not None
                 else None
