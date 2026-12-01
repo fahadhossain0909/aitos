@@ -762,7 +762,9 @@ class EventBus(AITOSModule):
                 },
             )
 
-    async def _ack_with_telemetry(self, stream_key: str, group: str, entry_id: Any) -> None:
+    async def _ack_with_telemetry(
+        self, stream_key: str, group: str, entry_id: Any
+    ) -> None:
         """Acknowledge one stream entry and measure every Redis ACK attempt.
 
         The timing sample is recorded even when Redis raises, so operational
