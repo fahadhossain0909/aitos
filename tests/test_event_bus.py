@@ -203,13 +203,27 @@ async def test_consumer_health_exposes_read_handler_and_ack_latency(
 ):
     received = []
     ack_calls = []
+    redis_ack_calls = []
+    consume_calls = []
     original_ack = event_bus._ack_with_telemetry
+    original_consume = event_bus._consume_loop
+    original_redis_xack = event_bus._redis.xack
 
     async def observed_ack(stream_key, group, entry_id):
         ack_calls.append((stream_key, group, entry_id))
         return await original_ack(stream_key, group, entry_id)
 
+    async def observed_consume(**kwargs):
+        consume_calls.append(id(event_bus))
+        return await original_consume(**kwargs)
+
+    async def observed_redis_xack(*args, **kwargs):
+        redis_ack_calls.append(args)
+        return await original_redis_xack(*args, **kwargs)
+
     monkeypatch.setattr(event_bus, "_ack_with_telemetry", observed_ack)
+    monkeypatch.setattr(event_bus, "_consume_loop", observed_consume)
+    monkeypatch.setattr(event_bus._redis, "xack", observed_redis_xack)
 
     async def handler(event: Event):
         received.append(event.event_id)
@@ -249,6 +263,8 @@ async def test_consumer_health_exposes_read_handler_and_ack_latency(
         f"handler_failures={event_bus._handler_failures}, "
         f"last_error={event_bus._last_error!r}, "
         f"ack_method_calls={len(ack_calls)}, "
+        f"redis_xack_calls={len(redis_ack_calls)}, "
+        f"consume_calls={len(consume_calls)}, "
         f"consumer_done={event_bus._subscriptions[-1]._task.done() if event_bus._subscriptions else None}"
     )
     assert len(event_bus._consumer_batch_sizes) > baseline["batch"]
