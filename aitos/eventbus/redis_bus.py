@@ -813,13 +813,13 @@ class EventBus(AITOSModule):
                     try:
                         event = Event.from_wire(fields)
                         response = await handler(event)
-                        return event, response, None
+                        error = None
                     except Exception as exc:
-                        return None, None, exc
-                    finally:
-                        self._consumer_handler_samples_ms.append(
-                            (time.perf_counter() - handler_started) * 1000.0
-                        )
+                        event, response, error = None, None, exc
+                    handler_duration_ms = (
+                        time.perf_counter() - handler_started
+                    ) * 1000.0
+                    return event, response, error, handler_duration_ms
 
                 for offset in range(0, len(batches), max_in_flight):
                     chunk = batches[offset : offset + max_in_flight]
@@ -828,7 +828,12 @@ class EventBus(AITOSModule):
                     )
                     for entry, outcome in zip(chunk, outcomes):
                         stream_key, entry_id, fields = entry
-                        event, response, error = outcome
+                        event, response, error, handler_duration_ms = outcome
+                        # Record in the owning consumer task, after delivery has
+                        # completed. This keeps telemetry updates ordered with
+                        # ACK processing and makes the sample observable before
+                        # the corresponding ACK counter can advance.
+                        self._consumer_handler_samples_ms.append(handler_duration_ms)
                         try:
                             if error is not None:
                                 raise error
