@@ -560,12 +560,24 @@ class EventBus(AITOSModule):
                 await self._cleanup_idle_live_consumers(
                     stream_key, group, consumer_name
                 )
+        async def measured_handler(event: Event):
+            handler_started = time.perf_counter()
+            try:
+                return await handler(event)
+            finally:
+                # Measure at the subscription boundary so every invocation
+                # (including failures) is observed independently of batch/ACK
+                # control flow inside the consumer loop.
+                self._consumer_handler_samples_ms.append(
+                    (time.perf_counter() - handler_started) * 1000.0
+                )
+
         task = asyncio.create_task(
             self._consume_loop(
                 topic_pattern=topic,
                 group=group,
                 consumer=consumer_name,
-                handler=handler,
+                handler=measured_handler,
                 live_only=live_only,
                 start_id=start_id,
                 max_in_flight=max_in_flight,
@@ -809,17 +821,13 @@ class EventBus(AITOSModule):
                     _, _, fields = entry
                     self._consumed_events += 1
                     self._last_consumed_at = datetime.now(timezone.utc).isoformat()
-                    handler_started = time.perf_counter()
                     try:
                         event = Event.from_wire(fields)
                         response = await handler(event)
                         error = None
                     except Exception as exc:
                         event, response, error = None, None, exc
-                    handler_duration_ms = (
-                        time.perf_counter() - handler_started
-                    ) * 1000.0
-                    return event, response, error, handler_duration_ms
+                    return event, response, error
 
                 for offset in range(0, len(batches), max_in_flight):
                     chunk = batches[offset : offset + max_in_flight]
@@ -828,12 +836,7 @@ class EventBus(AITOSModule):
                     )
                     for entry, outcome in zip(chunk, outcomes):
                         stream_key, entry_id, fields = entry
-                        event, response, error, handler_duration_ms = outcome
-                        # Record in the owning consumer task, after delivery has
-                        # completed. This keeps telemetry updates ordered with
-                        # ACK processing and makes the sample observable before
-                        # the corresponding ACK counter can advance.
-                        self._consumer_handler_samples_ms.append(handler_duration_ms)
+                        event, response, error = outcome
                         try:
                             if error is not None:
                                 raise error
