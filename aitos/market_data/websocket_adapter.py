@@ -132,19 +132,29 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                             )
                             continue
                         finally:
-                            decode_samples_ms.append((time.perf_counter() - decode_started) * 1000.0)
+                            decode_samples_ms.append(
+                                (time.perf_counter() - decode_started) * 1000.0
+                            )
                         if not isinstance(message, dict):
                             continue
                         parser_started = time.perf_counter()
                         try:
                             parsed = parser(message)
                         finally:
-                            parser_latency_ms = (time.perf_counter() - parser_started) * 1000.0
+                            parser_latency_ms = (
+                                time.perf_counter() - parser_started
+                            ) * 1000.0
                             parser_samples_ms.append(parser_latency_ms)
                             if parser_latency_ms >= 10.0:
                                 logger.warning(
                                     "canonical websocket parser blocked event loop",
-                                    extra={"aitos_extra": {"url": self.websocket_url, "parser_ms": round(parser_latency_ms, 3), "threshold_ms": 10.0}},
+                                    extra={
+                                        "aitos_extra": {
+                                            "url": self.websocket_url,
+                                            "parser_ms": round(parser_latency_ms, 3),
+                                            "threshold_ms": 10.0,
+                                        }
+                                    },
                                 )
                         if parsed is None:
                             continue
@@ -165,8 +175,12 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                             "error": str(exc),
                             "backoff_seconds": backoff,
                             "reconnect_attempt": reconnect_attempts,
-                            "decode_latency_ms": self._latency_summary(decode_samples_ms),
-                            "parser_latency_ms": self._latency_summary(parser_samples_ms),
+                            "decode_latency_ms": self._latency_summary(
+                                decode_samples_ms
+                            ),
+                            "parser_latency_ms": self._latency_summary(
+                                parser_samples_ms
+                            ),
                         }
                     },
                 )
