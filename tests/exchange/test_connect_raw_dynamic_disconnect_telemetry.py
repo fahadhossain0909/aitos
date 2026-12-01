@@ -244,3 +244,60 @@ async def test_failed_handshake_is_not_counted_as_an_established_socket_close(
     assert transport["connection_failure_count"] == 1
     assert transport["close_count"] == 0
     assert transport["managed_connections"]["trades"]["connection_failure_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_subscription_updates_do_not_cancel_the_market_receive():
+    ws = AsyncMock()
+    recv_started = asyncio.Event()
+    recv_cancelled = asyncio.Event()
+    update_sent = asyncio.Event()
+    sent_messages = []
+
+    async def _recv():
+        recv_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            recv_cancelled.set()
+            raise
+
+    async def _send(raw):
+        sent_messages.append(json.loads(raw))
+        update_sent.set()
+
+    ws.recv.side_effect = _recv
+    ws.send.side_effect = _send
+    adapter = _adapter(ws)
+    streams = ["btcusdt@aggTrade"]
+    changed = asyncio.Event()
+    generator = connect_raw_dynamic(
+        adapter,
+        get_streams=lambda: list(streams),
+        changed=changed,
+        emit_reconnect=False,
+        label="trades",
+    )
+
+    task = asyncio.create_task(generator.asend(None))
+    await _wait_for_state(adapter, "connected")
+    await asyncio.wait_for(recv_started.wait(), timeout=1.0)
+
+    streams.append("ethusdt@aggTrade")
+    changed.set()
+    await asyncio.wait_for(update_sent.wait(), timeout=1.0)
+
+    assert sent_messages == [
+        {
+            "method": "SUBSCRIBE",
+            "params": ["ethusdt@aggTrade"],
+            "id": 1,
+        }
+    ]
+    assert not recv_cancelled.is_set()
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await generator.aclose()
+    assert recv_cancelled.is_set()
