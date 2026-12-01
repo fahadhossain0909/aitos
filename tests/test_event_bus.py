@@ -198,8 +198,16 @@ async def test_subscribe_rejects_invalid_in_flight_limit(event_bus):
 
 
 @pytest.mark.asyncio
-async def test_consumer_health_exposes_read_handler_and_ack_latency(event_bus):
+async def test_consumer_health_exposes_read_handler_and_ack_latency(event_bus, monkeypatch):
     received = []
+    ack_calls = []
+    original_ack = event_bus._ack_with_telemetry
+
+    async def observed_ack(stream_key, group, entry_id):
+        ack_calls.append((stream_key, group, entry_id))
+        return await original_ack(stream_key, group, entry_id)
+
+    monkeypatch.setattr(event_bus, "_ack_with_telemetry", observed_ack)
 
     async def handler(event: Event):
         received.append(event.event_id)
@@ -238,6 +246,7 @@ async def test_consumer_health_exposes_read_handler_and_ack_latency(event_bus):
         f"acked_events={event_bus._acked_events}, "
         f"handler_failures={event_bus._handler_failures}, "
         f"last_error={event_bus._last_error!r}, "
+        f"ack_method_calls={len(ack_calls)}, "
         f"consumer_done={event_bus._subscriptions[-1]._task.done() if event_bus._subscriptions else None}"
     )
     assert len(event_bus._consumer_batch_sizes) > baseline["batch"]
