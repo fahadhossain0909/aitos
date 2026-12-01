@@ -264,6 +264,9 @@ jobs:
                     checks.append("Binance market-data gateway is disconnected")
                 if health.get("degraded"):
                     checks.append("Binance market-data gateway is degraded")
+                abnormal_closes = int(transport.get("abnormal_close_count") or 0)
+                if abnormal_closes > 8:
+                    checks.append(f"abnormal Binance WebSocket closes exceed 8: {abnormal_closes}")
                 if int(health.get("sequence_errors") or 0) != 0:
                     checks.append("order-book sequence errors are non-zero")
                 received_events = int(health.get("received_events") or 0)
