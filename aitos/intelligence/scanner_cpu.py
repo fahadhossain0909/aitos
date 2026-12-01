@@ -177,10 +177,10 @@ async def run_scanner_cpu(function, *args):
     slot_wait_started = time.perf_counter()
     await slot.acquire()
     slot_wait_ms = (time.perf_counter() - slot_wait_started) * 1000.0
-    executor = get_scanner_cpu_executor()
-    executor_started = time.perf_counter()
-    loop = asyncio.get_running_loop()
     try:
+        executor = get_scanner_cpu_executor()
+        executor_started = time.perf_counter()
+        loop = asyncio.get_running_loop()
         future = loop.run_in_executor(executor, _execute_timed, function, args)
     except BaseException:
         slot.release()
