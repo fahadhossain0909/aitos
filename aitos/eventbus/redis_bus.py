@@ -762,6 +762,20 @@ class EventBus(AITOSModule):
                 },
             )
 
+    async def _ack_with_telemetry(self, stream_key: str, group: str, entry_id: Any) -> None:
+        """Acknowledge one stream entry and measure every Redis ACK attempt.
+
+        The timing sample is recorded even when Redis raises, so operational
+        telemetry captures failed ACK latency rather than silently omitting it.
+        """
+        ack_started = time.perf_counter()
+        try:
+            await self._redis.xack(stream_key, group, entry_id)
+        finally:
+            self._consumer_ack_samples_ms.append(
+                (time.perf_counter() - ack_started) * 1000.0
+            )
+
     async def _consume_loop(
         self,
         topic_pattern: str,
@@ -849,11 +863,7 @@ class EventBus(AITOSModule):
                         try:
                             if error is not None:
                                 raise error
-                            ack_started = time.perf_counter()
-                            await self._redis.xack(stream_key, group, entry_id)
-                            self._consumer_ack_samples_ms.append(
-                                (time.perf_counter() - ack_started) * 1000.0
-                            )
+                            await self._ack_with_telemetry(stream_key, group, entry_id)
                             self._acked_events += 1
                             self._last_acked_at = datetime.now(timezone.utc).isoformat()
                             if response is not None:
@@ -924,7 +934,7 @@ class EventBus(AITOSModule):
             await self._redis.xadd(
                 DLQ_STREAM, dlq_fields, maxlen=25_000, approximate=True
             )
-            await self._redis.xack(stream_key, group, entry_id)
+            await self._ack_with_telemetry(stream_key, group, entry_id)
             self._dlq_events += 1
             self._acked_events += 1
             self._last_acked_at = datetime.now(timezone.utc).isoformat()
@@ -936,7 +946,7 @@ class EventBus(AITOSModule):
         await self._redis.xadd(
             stream_key, retry_fields, maxlen=maxlen, approximate=True
         )
-        await self._redis.xack(stream_key, group, entry_id)
+        await self._ack_with_telemetry(stream_key, group, entry_id)
         self._retry_events += 1
         self._acked_events += 1
         self._last_acked_at = datetime.now(timezone.utc).isoformat()
