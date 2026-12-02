@@ -29,6 +29,7 @@ def test_staging_soak_checks_live_universe_group_on_ticker_stream():
     assert "XINFO" in workflow
     assert "hmie-universe-context-v1" in workflow
 
+
 def test_staging_soak_embedded_python_is_syntactically_valid():
     import ast
     import textwrap
@@ -40,7 +41,9 @@ def test_staging_soak_embedded_python_is_syntactically_valid():
         'if ! curl -fsS http://127.0.0.1:8090/health | '
         'REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c \''
     )
-    source = workflow.split(command, 1)[1].split("\n                '; then", 1)[0]
+    source = workflow.split(command, 1)[1].split(
+        "\n                '; then", 1
+    )[0]
     ast.parse(textwrap.dedent(source))
 
 
