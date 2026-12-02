@@ -28,3 +28,31 @@ def test_staging_soak_checks_live_universe_group_on_ticker_stream():
     assert 'live_stream = "stream:market.ticker"' in workflow
     assert "XINFO" in workflow
     assert "hmie-universe-context-v1" in workflow
+
+def test_staging_soak_embedded_python_is_syntactically_valid():
+    import ast
+    import textwrap
+
+    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+        encoding="utf-8"
+    )
+    command = (
+        'if ! curl -fsS http://127.0.0.1:8090/health | '
+        'REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c \''
+    )
+    source = workflow.split(command, 1)[1].split("\n                '; then", 1)[0]
+    ast.parse(textwrap.dedent(source))
+
+
+def test_audit_shell_helpers_pass_bash_syntax_check():
+    import shutil
+    import subprocess
+
+    bash = shutil.which("bash")
+    if bash is None:
+        return
+    for relative in (
+        "scripts/paper_runtime_audit.sh",
+        "scripts/clickhouse_runtime_forensics.sh",
+    ):
+        subprocess.run([bash, "-n", str(ROOT / relative)], check=True)
