@@ -279,6 +279,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         cursor_pending = (
                             stream_key,
                             group,
+                            consumer,
                         ) in getattr(self, "_pending_reclaim_cursors", {})
                         if pending:
                             batch_samples = getattr(self, "_consumer_batch_sizes", None)
@@ -366,6 +367,10 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                             )
             except asyncio.CancelledError:
                 raise
+            finally:
+                cursors = getattr(self, "_pending_reclaim_cursors", None)
+                if cursors is not None:
+                    cursors.pop((stream_key, group, consumer), None)
 
         def _on_stream_task_done(topic: str, task: asyncio.Task) -> None:
             # A completed older task must never remove a newer replacement.

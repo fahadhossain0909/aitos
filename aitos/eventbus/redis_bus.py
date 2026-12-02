@@ -142,7 +142,7 @@ class EventBus(AITOSModule):
         self._last_error: str | None = None
         self._known_topics: set[str] = set()
         self._ensured_groups: set[tuple[str, str]] = set()
-        self._pending_reclaim_cursors: dict[tuple[str, str], str] = {}
+        self._pending_reclaim_cursors: dict[tuple[str, str, str], str] = {}
         self._subscriptions: list[Subscription] = []
         self._pending_replies: dict[str, asyncio.Future] = {}
         self._published_events = 0
@@ -684,7 +684,7 @@ class EventBus(AITOSModule):
         """
         read_started = time.perf_counter()
         reclaimed: list[tuple[Any, dict[str, Any]]] = []
-        cursor_key = (stream_key, group)
+        cursor_key = (stream_key, group, consumer)
         cursor = self._pending_reclaim_cursors.get(cursor_key, "0-0")
         try:
             for _ in range(PENDING_RECLAIM_MAX_PAGES):
@@ -697,6 +697,7 @@ class EventBus(AITOSModule):
                     count=PENDING_RECLAIM_BATCH_SIZE,
                 )
                 if not isinstance(result, (list, tuple)) or len(result) < 2:
+                    self._pending_reclaim_cursors.pop(cursor_key, None)
                     break
                 reclaimed.extend(list(result[1]))
                 if len(result) < 1:
@@ -713,8 +714,9 @@ class EventBus(AITOSModule):
         except (AttributeError, TypeError):
             # Older Redis clients without XAUTOCLAIM retain the legacy no-op
             # behavior; do not silently fall back to unsafe XPENDING scans.
-            pass
+            self._pending_reclaim_cursors.pop(cursor_key, None)
         except Exception as exc:
+            self._pending_reclaim_cursors.pop(cursor_key, None)
             self._last_error = str(exc)[:500]
             logger.warning(
                 "pending reclaim failed",
@@ -851,7 +853,7 @@ class EventBus(AITOSModule):
                         ):
                             pending_entries.append((stream_key, entry_id, fields))
                 reclaim_more = any(
-                    (stream_key, group) in self._pending_reclaim_cursors
+                    (stream_key, group, consumer) in self._pending_reclaim_cursors
                     for stream_key in stream_names
                 )
                 if not pending_entries and reclaim_more:
