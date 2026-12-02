@@ -674,19 +674,39 @@ class EventBus(AITOSModule):
     async def _reclaim_pending(
         self, stream_key: str, group: str, consumer: str
     ) -> list[tuple[Any, dict[str, Any]]]:
+        """Reclaim a bounded, cursor-paginated slice of abandoned PEL entries.
+
+        XAUTOCLAIM returns a continuation cursor. Ignoring it and always
+        restarting at 0-0 repeatedly inspects the same first page, starving
+        later pending IDs whenever the PEL is larger than COUNT.
+        """
         read_started = time.perf_counter()
+        reclaimed: list[tuple[Any, dict[str, Any]]] = []
+        cursor = "0-0"
         try:
-            result = await self._redis.xautoclaim(
-                stream_key,
-                group,
-                consumer,
-                min_idle_time=PENDING_RECLAIM_IDLE_MS,
-                start_id="0-0",
-                count=PENDING_RECLAIM_BATCH_SIZE,
-            )
-            if isinstance(result, (list, tuple)) and len(result) >= 2:
-                return list(result[1])
+            for _ in range(PENDING_RECLAIM_MAX_PAGES):
+                result = await self._redis.xautoclaim(
+                    stream_key,
+                    group,
+                    consumer,
+                    min_idle_time=PENDING_RECLAIM_IDLE_MS,
+                    start_id=cursor,
+                    count=PENDING_RECLAIM_BATCH_SIZE,
+                )
+                if not isinstance(result, (list, tuple)) or len(result) < 2:
+                    break
+                reclaimed.extend(list(result[1]))
+                if len(result) < 1:
+                    break
+                next_cursor = result[0]
+                if isinstance(next_cursor, bytes):
+                    next_cursor = next_cursor.decode()
+                if not next_cursor or next_cursor == "0-0":
+                    break
+                cursor = str(next_cursor)
         except (AttributeError, TypeError):
+            # Older Redis clients without XAUTOCLAIM retain the legacy no-op
+            # behavior; do not silently fall back to unsafe XPENDING scans.
             pass
         except Exception as exc:
             self._last_error = str(exc)[:500]
@@ -697,17 +717,15 @@ class EventBus(AITOSModule):
                         "stream": stream_key,
                         "group": group,
                         "error": str(exc),
+                        "reclaimed_before_error": len(reclaimed),
                     }
                 },
             )
         finally:
-            # XAUTOCLAIM is also a Redis consumer read operation. Record it
-            # separately in the read-path distribution so reclaimed deliveries
-            # do not produce handler samples without corresponding read samples.
             self._consumer_read_samples_ms.append(
                 (time.perf_counter() - read_started) * 1000.0
             )
-        return []
+        return reclaimed
 
     async def _cleanup_idle_live_consumers(
         self, stream_key: str, group: str, active_consumer: str
