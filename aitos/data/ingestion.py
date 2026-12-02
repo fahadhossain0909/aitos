@@ -186,7 +186,9 @@ class DataIngestionService(_LegacyDataIngestionService):
                 historical_orderbook_levels=historical_orderbook_levels,
                 historical_trade_symbols=DEEP_HISTORICAL_SYMBOLS,
                 workers=min(4, get_settings().tuning.hardware.cpu_worker_budget),
-                consumer_max_in_flight=16,
+                # Keep durable Redis deliveries close to writer capacity;
+                # excess in-flight entries only inflate the PEL while ClickHouse commits.
+                consumer_max_in_flight=8,
             )
             if self._deep_history_enabled:
                 deep_adapter = BinanceCanonicalMarketDataAdapter(
