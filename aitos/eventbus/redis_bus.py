@@ -142,6 +142,7 @@ class EventBus(AITOSModule):
         self._last_error: str | None = None
         self._known_topics: set[str] = set()
         self._ensured_groups: set[tuple[str, str]] = set()
+        self._pending_reclaim_cursors: dict[tuple[str, str], str] = {}
         self._subscriptions: list[Subscription] = []
         self._pending_replies: dict[str, asyncio.Future] = {}
         self._published_events = 0
@@ -159,6 +160,7 @@ class EventBus(AITOSModule):
         self._publish_batch_sizes: deque[int] = deque(maxlen=2048)
         self._consumer_read_samples_ms: deque[float] = deque(maxlen=2048)
         self._consumer_handler_samples_ms: deque[float] = deque(maxlen=2048)
+        self._consumer_handler_completion_samples_ms: deque[float] = deque(maxlen=2048)
         self._consumer_ack_samples_ms: deque[float] = deque(maxlen=2048)
         self._consumer_batch_sizes: deque[int] = deque(maxlen=2048)
 
@@ -682,7 +684,8 @@ class EventBus(AITOSModule):
         """
         read_started = time.perf_counter()
         reclaimed: list[tuple[Any, dict[str, Any]]] = []
-        cursor = "0-0"
+        cursor_key = (stream_key, group)
+        cursor = self._pending_reclaim_cursors.get(cursor_key, "0-0")
         try:
             for _ in range(PENDING_RECLAIM_MAX_PAGES):
                 result = await self._redis.xautoclaim(
@@ -702,8 +705,11 @@ class EventBus(AITOSModule):
                 if isinstance(next_cursor, bytes):
                     next_cursor = next_cursor.decode()
                 if not next_cursor or next_cursor == "0-0":
+                    self._pending_reclaim_cursors.pop(cursor_key, None)
+                    cursor = "0-0"
                     break
                 cursor = str(next_cursor)
+                self._pending_reclaim_cursors[cursor_key] = cursor
         except (AttributeError, TypeError):
             # Older Redis clients without XAUTOCLAIM retain the legacy no-op
             # behavior; do not silently fall back to unsafe XPENDING scans.
@@ -844,6 +850,14 @@ class EventBus(AITOSModule):
                             stream_key, group, consumer
                         ):
                             pending_entries.append((stream_key, entry_id, fields))
+                reclaim_more = any(
+                    (stream_key, group) in self._pending_reclaim_cursors
+                    for stream_key in stream_names
+                )
+                if not pending_entries and reclaim_more:
+                    # Continue the bounded PEL scan from its saved cursor before
+                    # reading new entries; otherwise later PEL pages can starve.
+                    continue
                 if pending_entries:
                     batches = pending_entries
                 else:

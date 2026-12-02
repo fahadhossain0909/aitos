@@ -6,6 +6,7 @@ import asyncio
 import fnmatch
 import os
 import time
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Any
 
@@ -18,6 +19,20 @@ from .redis_bus import (
 )
 
 logger = get_logger("aitos.eventbus")
+
+_PERSISTENCE_WAIT_SECONDS: ContextVar[float] = ContextVar(
+    "aitos_persistence_wait_seconds", default=0.0
+)
+
+
+def record_persistence_wait(seconds: float) -> None:
+    """Attribute awaited durable-storage time to persistence, not handler work."""
+    try:
+        elapsed = max(0.0, float(seconds))
+    except (TypeError, ValueError):
+        return
+    _PERSISTENCE_WAIT_SECONDS.set(_PERSISTENCE_WAIT_SECONDS.get() + elapsed)
+
 
 DEFAULT_CONSUMER_CONCURRENCY = 8
 
@@ -100,12 +115,27 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                 event = Event.from_wire(fields)
 
             handler_started = time.perf_counter()
+            wait_token = _PERSISTENCE_WAIT_SECONDS.set(0.0)
             try:
                 response = await handler(event)
-                handler_latency_ms = (time.perf_counter() - handler_started) * 1000.0
+            finally:
+                handler_completion_ms = (
+                    time.perf_counter() - handler_started
+                ) * 1000.0
+                persistence_wait_ms = _PERSISTENCE_WAIT_SECONDS.get() * 1000.0
+                _PERSISTENCE_WAIT_SECONDS.reset(wait_token)
+                handler_latency_ms = max(
+                    0.0, handler_completion_ms - persistence_wait_ms
+                )
                 handler_samples = getattr(self, "_consumer_handler_samples_ms", None)
                 if handler_samples is not None:
                     handler_samples.append(handler_latency_ms)
+                completion_samples = getattr(
+                    self, "_consumer_handler_completion_samples_ms", None
+                )
+                if completion_samples is not None:
+                    completion_samples.append(handler_completion_ms)
+            try:
                 _record_consumer_timing(
                     "redis_consumer_handler",
                     handler_latency_ms,
@@ -244,6 +274,10 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         pending = await self._reclaim_pending(
                             stream_key, group, consumer
                         )
+                        cursor_pending = (
+                            stream_key,
+                            group,
+                        ) in getattr(self, "_pending_reclaim_cursors", {})
                         if pending:
                             batch_samples = getattr(self, "_consumer_batch_sizes", None)
                             if batch_samples is not None:
@@ -256,16 +290,17 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                                         for entry_id, fields in chunk
                                     )
                                 )
-                            # A full reclaim batch means more abandoned entries
-                            # may remain. Drain the next bounded page immediately;
-                            # otherwise back off to avoid an extra Redis command
-                            # on every normal consumer poll.
                             next_reclaim_at = (
                                 asyncio.get_running_loop().time()
-                                if len(pending) >= PENDING_RECLAIM_BATCH_SIZE
+                                if cursor_pending
                                 else asyncio.get_running_loop().time()
                                 + PENDING_RECLAIM_SCAN_INTERVAL_SECONDS
                             )
+                            continue
+                        if cursor_pending:
+                            # No eligible IDs on this page does not mean the
+                            # full PEL has been scanned. Resume at the saved cursor.
+                            next_reclaim_at = asyncio.get_running_loop().time()
                             continue
                         next_reclaim_at = (
                             asyncio.get_running_loop().time()

@@ -11,6 +11,7 @@ from aitos.core.contracts import Event
 from aitos.eventbus.consumer_concurrency import (
     _bounded_read_count,
     install_eventbus_consumer_concurrency,
+    record_persistence_wait,
 )
 from aitos.eventbus.redis_bus import EventBus
 
@@ -87,3 +88,55 @@ async def test_pending_reclaim_is_bounded_when_cursor_never_finishes() -> None:
 
     assert len(reclaimed) == 10
     assert redis.xautoclaim.await_count == 10
+    assert bus._pending_reclaim_cursors[
+        ("stream:market.trade.BTCUSDT", "g")
+    ] == "0-100"
+
+
+@pytest.mark.asyncio
+async def test_pending_reclaim_resumes_from_saved_cursor_on_next_sweep() -> None:
+    redis = AsyncMock()
+    redis.xautoclaim.return_value = ("0-100", [("1-0", {"payload": "one"})], [])
+    bus = EventBus(redis_client=redis)
+
+    await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
+    redis.xautoclaim.reset_mock()
+    redis.xautoclaim.return_value = ("0-0", [("2-0", {"payload": "two"})], [])
+
+    reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
+
+    assert [entry_id for entry_id, _ in reclaimed] == ["2-0"]
+    assert redis.xautoclaim.await_args.kwargs["start_id"] == "0-100"
+    assert ("stream:market.trade.BTCUSDT", "g") not in bus._pending_reclaim_cursors
+
+
+@pytest.mark.asyncio
+async def test_handler_latency_excludes_recorded_durable_persistence_wait(
+    fake_redis,
+) -> None:
+    install_eventbus_consumer_concurrency(EventBus)
+    bus = EventBus(redis_client=fake_redis)
+    event = Event(
+        topic="market.trade.PERSISTENCE-WAIT",
+        payload={"symbol": "BTCUSDT", "trade_id": 101},
+        source_module="consumer-latency-regression",
+    )
+
+    async def handler(_event: Event) -> None:
+        wait_started = asyncio.get_running_loop().time()
+        await asyncio.sleep(0.05)
+        record_persistence_wait(asyncio.get_running_loop().time() - wait_started)
+        await asyncio.sleep(0.01)
+
+    await bus._process_message(
+        "stream:market.trade.PERSISTENCE-WAIT",
+        "1-0",
+        event.to_wire(),
+        "consumer-latency-regression",
+        handler,
+    )
+
+    handler_ms = bus._consumer_handler_samples_ms[-1]
+    completion_ms = bus._consumer_handler_completion_samples_ms[-1]
+    assert 5.0 <= handler_ms < 40.0
+    assert completion_ms >= handler_ms + 40.0
