@@ -202,6 +202,7 @@ async def test_start_and_stop_binds_and_releases_a_real_port():
 
     await server.stop()
 
+
 @pytest.mark.asyncio
 async def test_health_and_metrics_probes_reuse_background_snapshot():
     module = FakeModule("mod-a", ModuleStatus.HEALTHY, details={"trades_open": 3})
