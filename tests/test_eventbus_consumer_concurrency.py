@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 
 from aitos.core.contracts import Event
 from aitos.eventbus.consumer_concurrency import (
+    _bounded_read_count,
     install_eventbus_consumer_concurrency,
 )
 from aitos.eventbus.redis_bus import EventBus
@@ -47,3 +49,42 @@ async def test_live_subscription_receives_events_published_after_subscribe(fake_
         assert received_topics == [topic]
     finally:
         await bus.shutdown(grace_period_seconds=2.0)
+
+
+
+def test_consumer_read_count_never_exceeds_stream_in_flight_budget() -> None:
+    assert _bounded_read_count(100, 8) == 8
+    assert _bounded_read_count(5, 8) == 5
+    assert _bounded_read_count(100, 0) == 1
+
+
+@pytest.mark.asyncio
+async def test_pending_reclaim_follows_xautoclaim_cursor_across_pages() -> None:
+    redis = AsyncMock()
+    redis.xautoclaim.side_effect = [
+        ("0-100", [("1-0", {"payload": "one"})], []),
+        ("0-200", [("2-0", {"payload": "two"})], []),
+        ("0-0", [("3-0", {"payload": "three"})], []),
+    ]
+    bus = EventBus(redis_client=redis)
+
+    reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
+
+    assert [entry_id for entry_id, _ in reclaimed] == ["1-0", "2-0", "3-0"]
+    assert [call.kwargs["start_id"] for call in redis.xautoclaim.await_args_list] == [
+        "0-0",
+        "0-100",
+        "0-200",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_pending_reclaim_is_bounded_when_cursor_never_finishes() -> None:
+    redis = AsyncMock()
+    redis.xautoclaim.return_value = ("0-100", [("1-0", {"payload": "one"})], [])
+    bus = EventBus(redis_client=redis)
+
+    reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
+
+    assert len(reclaimed) == 10 * 100
+    assert redis.xautoclaim.await_count == 10
