@@ -9,10 +9,10 @@ on:
     branches: [main, master, develop, 'fix/**', 'perf/**']
   workflow_dispatch:
 
-# Keep only the newest validation for each PR/branch.
+# Serialize PR/branch validation without canceling an in-progress run.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
