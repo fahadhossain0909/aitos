@@ -139,3 +139,20 @@ def test_depth_update_does_not_scan_all_recent_reductions():
     result = book.apply(DepthUpdate(101, 101, 100, (), (), 1000))
 
     assert result.last_update_id == 101
+
+def test_order_book_retains_bounded_top_depth_under_new_tail_prices():
+    book = LocalOrderBook("BTCUSDT", max_levels=20)
+    book.seed(snapshot(100))
+    bids = tuple((float(price), 1.0) for price in range(101, 131))
+    asks = tuple((float(price), 1.0) for price in range(102, 132))
+
+    result = book.apply(DepthUpdate(101, 101, 100, bids, asks, 1000))
+
+    assert len(book._bids) <= book._retention_limit
+    assert len(book._asks) <= book._retention_limit
+    assert len(result.bids) == 20
+    assert len(result.asks) == 20
+    assert result.bids[0] == (130.0, 1.0)
+    assert result.asks[0] == (101.0, 4.0)
+    assert book.forensics_snapshot()["pruned_bid_levels"] > 0
+    assert book.forensics_snapshot()["pruned_ask_levels"] > 0
