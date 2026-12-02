@@ -261,6 +261,7 @@ def test_incremental_matcher_scales_with_same_level_pending_items():
     assert len(matcher._trades_by_level[("bid", 100.0)]) == 0
     assert len(matcher._reductions_by_level[("bid", 100.0)]) == 0
 
+
 def test_pending_depth_events_finalize_in_exchange_deadline_order():
     matcher = TradeDepthMatcher(match_window_ms=500)
     first = matcher.add_depth_event(_depth_event(quantity=2.0, offset_ms=0))
