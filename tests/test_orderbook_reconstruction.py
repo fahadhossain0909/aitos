@@ -156,3 +156,31 @@ def test_order_book_retains_bounded_top_depth_under_new_tail_prices():
     assert result.asks[0] == (101.0, 4.0)
     assert book.forensics_snapshot()["pruned_bid_levels"] > 0
     assert book.forensics_snapshot()["pruned_ask_levels"] > 0
+
+def test_truncated_book_requests_rest_rebootstrap_before_depth_becomes_incomplete():
+    book = LocalOrderBook("BTCUSDT", max_levels=20)
+    initial = OrderBookSnapshot(
+        symbol="BTCUSDT",
+        bids=tuple((float(price), 1.0) for price in range(100, 80, -1)),
+        asks=tuple((float(price), 1.0) for price in range(101, 121)),
+        last_update_id=100,
+        timestamp=datetime.now(timezone.utc),
+    )
+    book.seed(initial)
+
+    book.apply(
+        DepthUpdate(
+            101,
+            101,
+            100,
+            tuple((float(price), 1.0) for price in range(80, 71, -1)),
+            tuple((float(price), 1.0) for price in range(121, 130)),
+            1000,
+        )
+    )
+
+    assert book._bids_depth_truncated is True
+    assert book._asks_depth_truncated is True
+    with pytest.raises(OrderBookSequenceError, match="fresh REST bootstrap"):
+        book.apply(DepthUpdate(102, 102, 101, ((81.0, 0.0),), (), 1100))
+    assert book.forensics_snapshot()["depth_truncations"] == 1
