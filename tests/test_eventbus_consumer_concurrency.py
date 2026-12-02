@@ -51,7 +51,6 @@ async def test_live_subscription_receives_events_published_after_subscribe(fake_
         await bus.shutdown(grace_period_seconds=2.0)
 
 
-
 def test_consumer_read_count_never_exceeds_stream_in_flight_budget() -> None:
     assert _bounded_read_count(100, 8) == 8
     assert _bounded_read_count(5, 8) == 5
