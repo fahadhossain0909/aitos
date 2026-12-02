@@ -346,8 +346,8 @@ jobs:
                 market_data_e2e = event_details.get("market_data_e2e", {})
                 event_loop = market_data_e2e.get("event_loop", {})
                 handler_latency = market_data_e2e.get("handler_latency", {})
-handler_completion_latency = market_data_e2e.get("handler_completion_latency", {})
-delivery_latency = market_data_e2e.get("delivery_latency", {})
+                handler_completion_latency = market_data_e2e.get("handler_completion_latency", {})
+                delivery_latency = market_data_e2e.get("delivery_latency", {})
                 publisher = event_details.get("publisher", {}).get("redis_execute_latency", {})
                 batch_write = persistence.get("batch_write", {})
                 checks = []
