@@ -446,24 +446,47 @@ jobs:
                         checks.append(f"{stream} persistence pending exceeds 1000: {pending}")
                     if lag > 2000:
                         checks.append(f"{stream} persistence lag exceeds 2000: {lag}")
+                # Universe context is subscribed to market.ticker, not the
+                # final stream in the persistence loop (market.trade).
+                live_stream = "stream:market.ticker"
+                live_result = subprocess.run(
+                    [
+                        "docker", "exec", "-e",
+                        f"REDISCLI_AUTH={redis_password}",
+                        "aitos-redis", "redis-cli", "--json",
+                        "XINFO", "GROUPS", live_stream,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=10,
+                )
+                live_groups = json.loads(live_result.stdout or "[]")
                 live_group = next(
-                    (item for item in groups if item.get("name") == "hmie-universe-context-v1"),
+                    (
+                        item for item in live_groups
+                        if item.get("name") == "hmie-universe-context-v1"
+                    ),
                     None,
                 )
-                if live_group is not None:
+                if live_group is None:
+                    checks.append(
+                        f"missing hmie-universe-context-v1 consumer group for {live_stream}"
+                    )
+                else:
                     live_pending = int(live_group.get("pending") or 0)
                     live_lag = int(live_group.get("lag") or 0)
                     print(
-                        f"redis_backlog {stream} group=hmie-universe-context-v1 "
+                        f"redis_backlog {live_stream} group=hmie-universe-context-v1 "
                         f"pending={live_pending} lag={live_lag}"
                     )
                     if live_pending > 100:
                         checks.append(
-                            f"{stream} live-only abandoned pending exceeds 100: {live_pending}"
+                            f"{live_stream} live-only abandoned pending exceeds 100: {live_pending}"
                         )
                     if live_lag > 2000:
                         checks.append(
-                            f"{stream} live-only consumer lag exceeds 2000: {live_lag}"
+                            f"{live_stream} live-only consumer lag exceeds 2000: {live_lag}"
                         )
                 if health.get("connected") is not True:
                     checks.append("Binance market-data gateway is disconnected")
