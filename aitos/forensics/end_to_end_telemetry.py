@@ -142,7 +142,7 @@ def install(eventbus_cls: type[Any]) -> None:
         details = dict(status.details)
         details["market_data_e2e"] = {
             "publish_latency": _format(self._e2e_publish_stats),
-            "handler_latency": _format(self._e2e_handler_stats),
+            "delivery_latency": _format(self._e2e_handler_stats),
             "event_loop": {
                 "samples": self._e2e_loop_samples,
                 "last_lag_ms": round(self._e2e_loop_lag_ms, 3),
