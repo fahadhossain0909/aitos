@@ -296,10 +296,7 @@ class TradeDepthMatcher:
         # Only inspect events whose exchange-time attribution deadline has
         # elapsed. The heap keeps this hot path O(log N) per finalized event,
         # independent of the number of still-pending events.
-        while (
-            self._pending_events
-            and self._pending_events[0][0] <= self._watermark_ms
-        ):
+        while self._pending_events and self._pending_events[0][0] <= self._watermark_ms:
             _, _, event = heapq.heappop(self._pending_events)
             for level in event.get("reductions", ()):
                 pending = float(level.get("unmatched_reduction_qty", 0.0))
