@@ -14,6 +14,9 @@ reverse proxy in any real deployment.
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import time
 from collections.abc import Iterable
 from typing import Any
 
@@ -23,6 +26,9 @@ from aitos.core.contracts import AITOSModule, ModuleStatus
 from aitos.logging_setup import get_logger
 
 logger = get_logger("aitos.health_server")
+HEALTH_REFRESH_INTERVAL_SECONDS = 5.0
+HEALTH_CHECK_TIMEOUT_SECONDS = 2.0
+HEALTH_SNAPSHOT_MAX_AGE_SECONDS = 15.0
 
 
 class HealthServer:
@@ -51,6 +57,10 @@ class HealthServer:
         self._console_account_observer = console_account_observer
         self._console_protection_observer = console_protection_observer
         self._console_history_pages = console_history_pages
+        self._health_snapshot: list[dict[str, Any]] | None = None
+        self._health_snapshot_at = 0.0
+        self._rate_limiter_snapshot: dict[str, Any] = {}
+        self._health_refresh_task: asyncio.Task | None = None
 
     def set_rate_limiter(self, rate_limiter) -> None:
         """Attach the exchange rate limiter for health/metrics reporting."""
@@ -379,103 +389,102 @@ class HealthServer:
         except Exception:
             logger.exception("data-flow metrics export failed")
 
-    async def _handle_health(self, request: web.Request) -> web.Response:
-        results = []
-        overall_healthy = True
-        logger.info(
-            "health check requested",
-            extra={
-                "aitos_extra": {
-                    "path": str(request.path),
-                    "module_count": len(self._modules),
-                }
-            },
+    async def _on_app_startup(self, app: web.Application) -> None:
+        # Collect one initial snapshot before exposing readiness. Subsequent
+        # HTTP probes read this cache and never issue database/Redis work.
+        await self._refresh_health_snapshot()
+        self._health_refresh_task = asyncio.create_task(
+            self._health_refresh_loop(), name="aitos-health-refresh"
         )
-        # Check rate limiter status
-        await self._get_rate_limiter_status()
-        for module in self._modules:
-            module_id = getattr(module, "module_id", module.__class__.__name__)
-            logger.info(
-                "checking module health",
-                extra={"aitos_extra": {"module": module_id}},
-            )
+
+    async def _on_app_cleanup(self, app: web.Application) -> None:
+        task = self._health_refresh_task
+        self._health_refresh_task = None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _health_refresh_loop(self) -> None:
+        while True:
+            await asyncio.sleep(HEALTH_REFRESH_INTERVAL_SECONDS)
             try:
-                health = await module.health_check()
-                if health.status == ModuleStatus.UNHEALTHY:
-                    overall_healthy = False
-                    logger.warning(
-                        "module reported unhealthy",
-                        extra={
-                            "aitos_extra": {
-                                "module": health.module_id,
-                                "status": health.status.value,
-                                "latency_ms": health.latency_ms,
-                                "last_event_time": health.last_event_time,
-                                "details": health.details,
-                            }
-                        },
-                    )
-                elif health.status == ModuleStatus.DEGRADED:
-                    overall_healthy = False
-                    logger.warning(
-                        "module reported degraded",
-                        extra={
-                            "aitos_extra": {
-                                "module": health.module_id,
-                                "status": health.status.value,
-                                "latency_ms": health.latency_ms,
-                                "last_event_time": health.last_event_time,
-                                "details": health.details,
-                            }
-                        },
-                    )
-                else:
-                    logger.info(
-                        "module reported healthy",
-                        extra={
-                            "aitos_extra": {
-                                "module": health.module_id,
-                                "latency_ms": health.latency_ms,
-                                "details": health.details,
-                            }
-                        },
-                    )
-                results.append(
-                    {
-                        "module_id": health.module_id,
+                await self._refresh_health_snapshot()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("background health snapshot refresh failed")
+
+    async def _sample_module_health(self, module: AITOSModule) -> dict[str, Any]:
+        module_id = getattr(module, "module_id", module.__class__.__name__)
+        started = time.perf_counter()
+        try:
+            health = await asyncio.wait_for(
+                module.health_check(), timeout=HEALTH_CHECK_TIMEOUT_SECONDS
+            )
+            item = {
+                "module_id": health.module_id,
+                "status": health.status.value,
+                "latency_ms": health.latency_ms,
+                "last_event_time": health.last_event_time,
+                "details": health.details,
+            }
+            logger.log(
+                logging.WARNING
+                if health.status in {ModuleStatus.UNHEALTHY, ModuleStatus.DEGRADED}
+                else logging.INFO,
+                "module health sampled",
+                extra={
+                    "aitos_extra": {
+                        "module": health.module_id,
                         "status": health.status.value,
                         "latency_ms": health.latency_ms,
-                        "last_event_time": health.last_event_time,
                         "details": health.details,
                     }
-                )
-            except Exception as exc:
-                overall_healthy = False
-                logger.exception(
-                    "module health check raised exception",
-                    extra={
-                        "aitos_extra": {
-                            "module": module_id,
-                            "error_type": type(exc).__name__,
-                        }
-                    },
-                )
-                results.append(
-                    {
-                        "module_id": module_id,
-                        "status": "unhealthy",
-                        "latency_ms": None,
-                        "last_event_time": None,
-                        "details": {
-                            "error": str(exc),
-                            "error_type": type(exc).__name__,
-                        },
+                },
+            )
+            return item
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            logger.warning(
+                "module health sample failed",
+                extra={
+                    "aitos_extra": {
+                        "module": module_id,
+                        "error_type": type(exc).__name__,
+                        "latency_ms": round(elapsed_ms, 3),
                     }
-                )
-        # Hard fail (503) only when at least one module is UNHEALTHY — intentional
-        # diagnostic for dead streams / broken dependencies. Soft DEGRADED (e.g.
-        # historical stream errors after successful restart) stays HTTP 200 so CD
-        # audit does not false-fail while still exposing status in the JSON body.
+                },
+            )
+            return {
+                "module_id": module_id,
+                "status": ModuleStatus.UNHEALTHY.value,
+                "latency_ms": round(elapsed_ms, 3),
+                "last_event_time": None,
+                "details": {
+                    "error": str(exc)[:300],
+                    "error_type": type(exc).__name__,
+                },
+            }
+
+    async def _refresh_health_snapshot(self) -> None:
+        results = await asyncio.gather(
+            *(self._sample_module_health(module) for module in self._modules)
+        )
+        self._rate_limiter_snapshot = await self._get_rate_limiter_status()
+        self._health_snapshot = list(results)
+        self._health_snapshot_at = time.monotonic()
+
+    def _health_snapshot_age(self) -> float:
+        if self._health_snapshot is None or self._health_snapshot_at <= 0:
+            return float("inf")
+        return max(0.0, time.monotonic() - self._health_snapshot_at)
+
+    async def _handle_health(self, request: web.Request) -> web.Response:
+        results = self._health_snapshot or []
+        age = self._health_snapshot_age()
+        stale = age > HEALTH_SNAPSHOT_MAX_AGE_SECONDS
         has_unhealthy = any(
             item["status"] == ModuleStatus.UNHEALTHY.value for item in results
         )
@@ -483,121 +492,94 @@ class HealthServer:
             item["status"] == ModuleStatus.DEGRADED.value for item in results
         )
         strict_readiness = request.path == "/ready"
-        if has_unhealthy or (
-            strict_readiness and (has_degraded or not overall_healthy)
+        if stale or has_unhealthy or (
+            strict_readiness and (has_degraded or self._health_snapshot is None)
         ):
             payload_status = "degraded"
             status_code = 503
-        elif has_degraded or not overall_healthy:
+        elif has_degraded:
             payload_status = "degraded"
             status_code = 200
         else:
             payload_status = "healthy"
             status_code = 200
-        payload = {
-            "status": payload_status,
-            "modules": results,
-        }
         logger.info(
-            "health check completed",
-            extra={
-                "aitos_extra": {
-                    "status": payload["status"],
-                    "http_status": status_code,
-                    "unhealthy_modules": [
-                        item["module_id"]
-                        for item in results
-                        if item["status"] == ModuleStatus.UNHEALTHY.value
-                    ],
-                }
-            },
-        )
-        return web.json_response(payload, status=status_code)
-
-    async def _handle_metrics(self, request: web.Request) -> web.Response:
-        logger.info(
-            "metrics check requested",
+            "cached health snapshot served",
             extra={
                 "aitos_extra": {
                     "path": str(request.path),
-                    "module_count": len(self._modules),
+                    "status": payload_status,
+                    "module_count": len(results),
+                    "snapshot_age_seconds": round(age, 3)
+                    if age != float("inf")
+                    else None,
+                    "snapshot_stale": stale,
+                    "http_status": status_code,
                 }
             },
         )
+        return web.json_response(
+            {
+                "status": payload_status,
+                "modules": results,
+                "snapshot_age_seconds": round(age, 3)
+                if age != float("inf")
+                else None,
+                "snapshot_stale": stale,
+            },
+            status=status_code,
+        )
+
+    async def _handle_metrics(self, request: web.Request) -> web.Response:
+        # Metrics scrape is intentionally cache-only: never fan out health
+        # checks or issue SELECT 1 against ClickHouse on the request path.
+        results = self._health_snapshot or []
+        age = self._health_snapshot_age()
         lines = [
             "# HELP aitos_module_healthy Whether a module reports healthy (1) or not (0)",
             "# TYPE aitos_module_healthy gauge",
         ]
-        # Add rate limiter metrics
-        rl_status = await self._get_rate_limiter_status()
+        rl_status = self._rate_limiter_snapshot
         if rl_status:
-            lines.append(
-                "# HELP aitos_rate_limiter_tokens Remaining tokens in the bucket"
+            lines.extend(
+                [
+                    "# HELP aitos_rate_limiter_tokens Remaining tokens in the bucket",
+                    "# TYPE aitos_rate_limiter_tokens gauge",
+                    f'aitos_rate_limiter_tokens {rl_status.get("tokens_remaining", 0)}',
+                    "# HELP aitos_rate_limiter_acquire_count Total acquires",
+                    "# TYPE aitos_rate_limiter_acquire_count counter",
+                    f'aitos_rate_limiter_acquire_count {rl_status.get("acquire_count", 0)}',
+                    "# HELP aitos_rate_limiter_wait_count Total waits",
+                    "# TYPE aitos_rate_limiter_wait_count counter",
+                    f'aitos_rate_limiter_wait_count {rl_status.get("wait_count", 0)}',
+                    "# HELP aitos_rate_limiter_slow_wait_count Total slow waits (>100ms)",
+                    "# TYPE aitos_rate_limiter_slow_wait_count gauge",
+                    f'aitos_rate_limiter_slow_wait_count {rl_status.get("slow_wait_count", 0)}',
+                    f'aitos_rate_limiter_status {1 if rl_status.get("_status") == "OK" else 0}',
+                ]
             )
-            lines.append("# TYPE aitos_rate_limiter_tokens gauge")
-            lines.append(
-                f'aitos_rate_limiter_tokens {rl_status.get("tokens_remaining", 0)}'
-            )
-            lines.append("# HELP aitos_rate_limiter_acquire_count Total acquires")
-            lines.append("# TYPE aitos_rate_limiter_acquire_count counter")
-            lines.append(
-                f'aitos_rate_limiter_acquire_count {rl_status.get("acquire_count", 0)}'
-            )
-            lines.append("# HELP aitos_rate_limiter_wait_count Total waits")
-            lines.append("# TYPE aitos_rate_limiter_wait_count counter")
-            lines.append(
-                f'aitos_rate_limiter_wait_count {rl_status.get("wait_count", 0)}'
-            )
-            lines.append(
-                "# HELP aitos_rate_limiter_slow_wait_count Total slow waits (>100ms)"
-            )
-            lines.append("# TYPE aitos_rate_limiter_slow_wait_count counter")
-            lines.append(
-                f'aitos_rate_limiter_slow_wait_count {rl_status.get("slow_wait_count", 0)}'
-            )
-            lines.append(
-                f'aitos_rate_limiter_status {1 if rl_status.get("_status") == "OK" else 0}'
-            )
-        for module in self._modules:
-            module_id = getattr(module, "module_id", module.__class__.__name__)
-            try:
-                health = await module.health_check()
-                value = 1 if health.status == ModuleStatus.HEALTHY else 0
-                logger.info(
-                    "metrics module health sampled",
-                    extra={
-                        "aitos_extra": {
-                            "module": health.module_id,
-                            "healthy": value,
-                            "details": health.details,
-                        }
-                    },
-                )
-            except Exception as exc:
-                value = 0
-                health = None
-                logger.exception(
-                    "metrics module health check raised exception",
-                    extra={
-                        "aitos_extra": {
-                            "module": module_id,
-                            "error_type": type(exc).__name__,
-                        }
-                    },
-                )
-            metric_module = health.module_id if health is not None else module_id
-            lines.append(f'aitos_module_healthy{{module="{metric_module}"}} {value}')
-
-            if health is not None:
-                for key, val in health.details.items():
+        for health in results:
+            module_id = str(health["module_id"])
+            value = 1 if health["status"] == ModuleStatus.HEALTHY.value else 0
+            lines.append(f'aitos_module_healthy{{module="{module_id}"}} {value}')
+            details = health.get("details", {})
+            if isinstance(details, dict):
+                for key, val in details.items():
                     if isinstance(val, (int, float)) and not isinstance(val, bool):
-                        metric_name = (
-                            f"aitos_{health.module_id.replace('-', '_')}_{key}"
-                        )
+                        metric_name = f"aitos_{module_id.replace('-', '_')}_{key}"
                         lines.append(f"# TYPE {metric_name} gauge")
                         lines.append(f"{metric_name} {val}")
-
+        lines.extend(
+            [
+                "# HELP aitos_health_snapshot_age_seconds Age of the cached module health snapshot",
+                "# TYPE aitos_health_snapshot_age_seconds gauge",
+                f"aitos_health_snapshot_age_seconds {age if age != float('inf') else -1}",
+                "# HELP aitos_health_snapshot_stale Whether the health snapshot is stale",
+                "# TYPE aitos_health_snapshot_stale gauge",
+                f"aitos_health_snapshot_stale {1 if age > HEALTH_SNAPSHOT_MAX_AGE_SECONDS else 0}",
+            ]
+        )
         self._append_data_flow_metrics(lines)
-
-        logger.info("metrics check completed")
-        return web.Response(text="\n".join(lines) + "\n", content_type="text/plain")
+        return web.Response(
+            text="\\n".join(lines) + "\\n", content_type="text/plain"
+        )
