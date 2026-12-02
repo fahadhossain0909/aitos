@@ -185,7 +185,9 @@ class DataIngestionService(_LegacyDataIngestionService):
                 book_interval_seconds=1.0,
                 historical_orderbook_levels=historical_orderbook_levels,
                 historical_trade_symbols=DEEP_HISTORICAL_SYMBOLS,
-                workers=min(2, get_settings().tuning.hardware.cpu_worker_budget),
+                workers=min(4, get_settings().tuning.hardware.cpu_worker_budget),
+                # Keep durable Redis deliveries close to writer capacity;
+                # excess in-flight entries only inflate the PEL while ClickHouse commits.
                 consumer_max_in_flight=8,
             )
             if self._deep_history_enabled:

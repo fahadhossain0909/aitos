@@ -15,6 +15,7 @@ class FakeModule(AITOSModule):
         self._id = module_id
         self._status = status
         self._details = details or {}
+        self.health_checks = 0
 
     @property
     def module_id(self) -> str:
@@ -28,6 +29,7 @@ class FakeModule(AITOSModule):
         pass
 
     async def health_check(self) -> HealthStatus:
+        self.health_checks += 1
         return HealthStatus(
             module_id=self._id,
             status=self._status,
@@ -199,3 +201,23 @@ async def test_start_and_stop_binds_and_releases_a_real_port():
             assert resp.status == 200
 
     await server.stop()
+
+
+@pytest.mark.asyncio
+async def test_health_and_metrics_probes_reuse_background_snapshot():
+    module = FakeModule("mod-a", ModuleStatus.HEALTHY, details={"trades_open": 3})
+    server = HealthServer([module])
+    client = TestClient(TestServer(server._build_app()))
+    await client.start_server()
+
+    assert module.health_checks == 1
+    for _ in range(3):
+        health = await client.get("/health")
+        metrics = await client.get("/metrics")
+        assert health.status == 200
+        assert metrics.status == 200
+        await health.read()
+        await metrics.read()
+
+    assert module.health_checks == 1
+    await client.close()

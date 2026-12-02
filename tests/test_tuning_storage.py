@@ -30,26 +30,19 @@ async def test_clickhouse_bulk_insert_is_split_into_configured_batches():
     )
 
     assert repository._client.insert.await_count == 3
-    assert repository._client.insert.await_args_list == [
-        call(
-            "trade_ticks",
-            [[1], [2]],
-            column_names=["value"],
-            settings={"async_insert": 1, "wait_for_async_insert": 1},
-        ),
-        call(
-            "trade_ticks",
-            [[3], [4]],
-            column_names=["value"],
-            settings={"async_insert": 1, "wait_for_async_insert": 1},
-        ),
-        call(
-            "trade_ticks",
-            [[5]],
-            column_names=["value"],
-            settings={"async_insert": 1, "wait_for_async_insert": 1},
-        ),
+    calls = repository._client.insert.await_args_list
+    assert [item.args[0] for item in calls] == ["trade_ticks"] * 3
+    assert [item.args[1] for item in calls] == [
+        [[1], [2]],
+        [[3], [4]],
+        [[5]],
     ]
+    for item in calls:
+        assert item.kwargs["column_names"] == ["value"]
+        assert item.kwargs["settings"]["async_insert"] == 1
+        assert item.kwargs["settings"]["wait_for_async_insert"] == 1
+        assert item.kwargs["settings"]["async_insert_use_adaptive_busy_timeout"] == 1
+        assert item.kwargs["settings"]["async_insert_busy_timeout_ms"] > 0
 
 
 @pytest.mark.asyncio
@@ -84,8 +77,9 @@ async def test_market_event_versions_use_durable_async_insert():
     args = repository._client.insert.await_args
     assert args.args[0] == "market_event_versions"
     assert len(args.args[1]) == 1
-    assert args.kwargs["settings"] == {
-        "async_insert": 1,
-        "wait_for_async_insert": 1,
-    }
+    settings = args.kwargs["settings"]
+    assert settings["async_insert"] == 1
+    assert settings["wait_for_async_insert"] == 1
+    assert settings["async_insert_use_adaptive_busy_timeout"] == 1
+    assert settings["async_insert_busy_timeout_ms"] > 0
     assert repository._last_event_time == event_time.isoformat()

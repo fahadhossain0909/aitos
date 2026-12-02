@@ -142,7 +142,13 @@ def install(eventbus_cls: type[Any]) -> None:
         details = dict(status.details)
         details["market_data_e2e"] = {
             "publish_latency": _format(self._e2e_publish_stats),
-            "handler_latency": _format(self._e2e_handler_stats),
+            "handler_latency": _format_samples(
+                getattr(self, "_consumer_handler_samples_ms", ())
+            ),
+            "handler_completion_latency": _format_samples(
+                getattr(self, "_consumer_handler_completion_samples_ms", ())
+            ),
+            "delivery_latency": _format(self._e2e_handler_stats),
             "event_loop": {
                 "samples": self._e2e_loop_samples,
                 "last_lag_ms": round(self._e2e_loop_lag_ms, 3),
@@ -166,6 +172,18 @@ def install(eventbus_cls: type[Any]) -> None:
     eventbus_cls.health_check = health
     eventbus_cls.shutdown = shutdown
     _install_parser_wrappers()
+
+
+def _format_samples(samples: Any) -> dict[str, float | int | None]:
+    """Summarize the callback duration separately from full delivery/ACK time."""
+    values = [max(0.0, float(sample)) for sample in samples]
+    if not values:
+        return {"count": 0, "avg_ms": None, "max_ms": None}
+    return {
+        "count": len(values),
+        "avg_ms": round(sum(values) / len(values), 3),
+        "max_ms": round(max(values), 3),
+    }
 
 
 def _format(stats: dict[str, dict[str, float]]) -> dict[str, dict[str, float | int]]:

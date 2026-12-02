@@ -243,3 +243,39 @@ async def test_depth_producer_to_live_scanner_to_ofi_side_attribution_replay():
     assert result["ask_replenishment_qty"] == 0.5
     assert result["bid_replenishment_ratio"] == pytest.approx(0.5)
     assert result["ask_replenishment_ratio"] == pytest.approx(0.5)
+
+
+def test_incremental_matcher_scales_with_same_level_pending_items():
+    matcher = TradeDepthMatcher(max_pending_items=1_000)
+    for trade_id in range(1, 1_001):
+        matcher.add_trade(_trade(trade_id, quantity=1.0, offset_ms=100))
+
+    events = [
+        matcher.add_depth_event(_depth_event(quantity=1.0, offset_ms=100))
+        for _ in range(1_000)
+    ]
+
+    assert sum(event["matched_execution_qty"] for event in events) == 1_000.0
+    assert all(event["matched_trade_count"] == 1.0 for event in events)
+    assert all(event["unmatched_reduction_qty"] == 0.0 for event in events)
+    assert len(matcher._trades_by_level[("bid", 100.0)]) == 0
+    assert len(matcher._reductions_by_level[("bid", 100.0)]) == 0
+
+
+def test_pending_depth_events_finalize_in_exchange_deadline_order():
+    matcher = TradeDepthMatcher(match_window_ms=500)
+    first = matcher.add_depth_event(_depth_event(quantity=2.0, offset_ms=0))
+    second = matcher.add_depth_event(_depth_event(quantity=3.0, offset_ms=200))
+    third = matcher.add_depth_event(_depth_event(quantity=4.0, offset_ms=600))
+
+    assert first["attribution_complete"] is True
+    assert second["attribution_complete"] is False
+    assert third["attribution_complete"] is False
+
+    matcher.add_trade(_trade(1, price=101.0, offset_ms=701))
+    assert second["attribution_complete"] is True
+    assert third["attribution_complete"] is False
+
+    matcher.add_trade(_trade(2, price=101.0, offset_ms=1100))
+    assert third["attribution_complete"] is True
+    assert len(matcher._pending_events) == 0

@@ -5,11 +5,19 @@ on:
   # must never deploy to the VPS as a side effect of code review or CI.
   workflow_dispatch:
     inputs:
-      confirm_deploy:
-        description: "Explicitly authorize deployment to the AITOS staging VPS"
+      deployment_mode:
+        description: "Publish an immutable image only, or deploy a previously published and reviewed digest"
         required: true
-        default: false
-        type: boolean
+        default: publish_only
+        type: choice
+        options:
+          - publish_only
+          - deploy
+      image_digest:
+        description: "Previously published sha256 digest; required only when deployment_mode=deploy"
+        required: false
+        default: ""
+        type: string
       test_profile:
         description: "Select the staging observation window after deployment"
         required: true
@@ -43,32 +51,58 @@ jobs:
     environment: staging
     outputs:
       enabled: ${{ steps.gate.outputs.enabled }}
+      publish: ${{ steps.gate.outputs.publish }}
     steps:
-      - name: Resolve staging deployment switch
+      - name: Resolve staging image publication and deployment gates
         id: gate
         shell: bash
         env:
           AITOS_VPS_ENABLED: ${{ vars.AITOS_VPS_ENABLED }}
-          CONFIRM_DEPLOY: ${{ inputs.confirm_deploy }}
+          DEPLOYMENT_MODE: ${{ inputs.deployment_mode }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
         run: |
           set -euo pipefail
-          if [[ "${CONFIRM_DEPLOY:-false}" == "true" && "${AITOS_VPS_ENABLED:-}" == "true" ]]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "Staging deployment is enabled by the staging Environment variable."
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Staging deployment requires confirm_deploy=true and staging Environment variable AITOS_VPS_ENABLED=true."
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+          if [[ "${AITOS_VPS_ENABLED:-}" != "true" ]]; then
+            echo "::error::Staging Environment variable AITOS_VPS_ENABLED must be true."
+            exit 1
           fi
+          case "${DEPLOYMENT_MODE:-}" in
+            publish_only)
+              if [[ -n "${IMAGE_DIGEST:-}" ]]; then
+                echo "::error::image_digest must be empty when deployment_mode=publish_only."
+                exit 1
+              fi
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              echo "Image publication only; deploy-and-audit remains disabled and the VPS will not be contacted."
+              ;;
+            deploy)
+              if [[ ! "${IMAGE_DIGEST:-}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+                echo "::error::deployment_mode=deploy requires a previously published sha256 image_digest. Publish first, inspect the digest and rollback target, then dispatch again."
+                exit 1
+              fi
+              echo "enabled=true" >> "$GITHUB_OUTPUT"
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              echo "Deployment authorized for the separately reviewed immutable digest."
+              ;;
+            *)
+              echo "::error::Invalid deployment_mode. Choose exactly one of: publish_only, deploy."
+              exit 1
+              ;;
+          esac
 
   publish-image:
     needs: staging-gate
-    if: ${{ needs.staging-gate.outputs.enabled == 'true' }}
+    if: ${{ needs.staging-gate.outputs.publish == 'true' }}
     outputs:
-      digest: ${{ steps.build.outputs.digest }}
+      digest: ${{ steps.resolve.outputs.digest }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout branch under test
         uses: actions/checkout@v7.0.1
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
       - name: Login to GHCR
         uses: docker/login-action@v4.6.0
         with:
@@ -79,6 +113,7 @@ jobs:
         run: echo "repo=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - name: Build immutable staging image
         id: build
+        if: ${{ inputs.image_digest == '' }}
         uses: docker/build-push-action@v7.3.0
         with:
           context: .
@@ -86,6 +121,54 @@ jobs:
           tags: ${{ env.REGISTRY }}/${{ steps.repo.outputs.repo }}:staging-sha-${{ github.sha }}
           provenance: mode=max
           sbom: true
+      - name: Verify and resolve immutable image digest
+        id: resolve
+        shell: bash
+        env:
+          INPUT_DIGEST: ${{ inputs.image_digest }}
+          BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE_TAG: ${{ env.REGISTRY }}/${{ steps.repo.outputs.repo }}:staging-sha-${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${INPUT_DIGEST:-}" ]]; then
+            # Deploy dispatch: resolve the already-published tag and verify the
+            # operator-supplied digest before any SSH/VPS job can run.
+            [[ "$INPUT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::Invalid supplied image digest."; exit 1; }
+            remote_digest=""
+            inspect_error=""
+            for attempt in 1 2 3 4 5; do
+              if inspect_output="$(docker buildx imagetools inspect "$IMAGE_TAG" 2>&1)"; then
+                remote_digest="$(awk '/^Digest:/ {print $2; exit}' <<<"$inspect_output")"
+                if [[ -n "$remote_digest" ]]; then
+                  break
+                fi
+                inspect_error="Registry inspection succeeded but returned no top-level Digest field: $inspect_output"
+              else
+                inspect_status=$?
+                inspect_error="docker buildx imagetools inspect exited $inspect_status: $inspect_output"
+              fi
+              echo "GHCR digest lookup attempt $attempt/5 did not resolve; retrying shortly."
+              sleep "$((attempt * 2))"
+            done
+            if [[ -z "$remote_digest" ]]; then
+              echo "::error::Unable to resolve immutable GHCR tag $IMAGE_TAG after 5 attempts."
+              echo "::error::$inspect_error"
+              exit 1
+            fi
+            [[ "$remote_digest" == "$INPUT_DIGEST" ]] || { echo "::error::Supplied digest does not match this branch SHA's GHCR tag: tag=$remote_digest supplied=$INPUT_DIGEST"; exit 1; }
+            digest="$INPUT_DIGEST"
+          else
+            # Publish dispatch: build-push-action's digest is the registry
+            # manifest digest returned by the successful push. Avoid a
+            # redundant immediate registry read, which can fail transiently
+            # while the registry/tag index is propagating.
+            [[ "${BUILT_DIGEST:-}" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::Build/push did not return a valid immutable image digest: ${BUILT_DIGEST:-<empty>}"; exit 1; }
+            digest="$BUILT_DIGEST"
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Verified image: ${{ env.REGISTRY }}/${{ github.repository }}@$digest" >> "$GITHUB_STEP_SUMMARY"
+          echo "Source commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "Image tag: $IMAGE_TAG" >> "$GITHUB_STEP_SUMMARY"
 
   deploy-and-audit:
     needs: [staging-gate, publish-image]
@@ -119,7 +202,38 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > /tmp/aitos_staging_key
           chmod 600 /tmp/aitos_staging_key
 
+      - name: Verify previous immutable rollback target
+        id: rollback_preflight
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
+          command_timeout: 5m
+          script: |
+            set -Eeuo pipefail
+            cd /opt/aitos-staging
+            previous_image="$(sed -n 's/^AITOS_RUNTIME_IMAGE=//p' .env | tail -n 1)"
+            previous_tag="$(sed -n 's/^AITOS_IMAGE_TAG=//p' .env | tail -n 1)"
+            [[ "$previous_image" =~ ^ghcr\.io/.+@sha256:[a-f0-9]{64}$ ]] || {
+              echo "::error::No previous immutable runtime digest is configured; refusing a deployment without a rollback target."
+              exit 1
+            }
+            [[ "$previous_tag" =~ ^staging-sha-[a-f0-9]{40}$ ]] || {
+              echo "::error::Previous immutable staging tag is invalid; refusing deployment."
+              exit 1
+            }
+            test -f scripts/rollback_deploy.sh || {
+              echo "::error::Staging rollback script is missing."
+              exit 1
+            }
+            # Remove stale state so a connection failure before the new deploy
+            # script starts can never roll back to an older-than-current image.
+            rm -f "$HOME/.aitos-staging-previous-image"
+            echo "Verified rollback target: $previous_tag ($previous_image)"
+
       - name: Deploy immutable branch image to staging
+        id: deploy_image
         uses: appleboy/ssh-action@v1.2.5
         env:
           AITOS_DATA_ROOT: ${{ env.AITOS_DATA_ROOT }}
@@ -142,6 +256,36 @@ jobs:
           command_timeout: 20m
           envs: AITOS_DATA_ROOT,BOOT_FREE_RESERVE_BYTES,DATA_DISK_MIN_FREE_GB,AITOS_DATA_DISK_UUID,AITOS_SUDO_PASSWORD,REDIS_PASSWORD,CLICKHOUSE_PASSWORD,NEO4J_PASSWORD,GHCR_USERNAME,GHCR_TOKEN,AITOS_RUNTIME_IMAGE,AITOS_REPO,AITOS_COMMIT
           script_path: scripts/deploy_staging_remote.sh
+
+      - name: Benchmark ClickHouse durable insert modes
+        id: clickhouse_insert_benchmark
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
+          command_timeout: 15m
+          script: |
+            set -Eeuo pipefail
+            cd /opt/aitos-staging
+            mkdir -p "$HOME/aitos-staging-audit"
+            CLICKHOUSE_USERNAME="$(sed -n 's/^CLICKHOUSE_USER=//p' .env | tail -n 1)"
+            CLICKHOUSE_PASSWORD="$(sed -n 's/^CLICKHOUSE_PASSWORD=//p' .env | tail -n 1)"
+            CLICKHOUSE_USERNAME="${CLICKHOUSE_USERNAME:-default}"
+            REPORT="$HOME/aitos-staging-audit/clickhouse-insert-benchmark.log"
+            : > "$REPORT"
+            for workers in 1 2 4; do
+              echo "=== ClickHouse insert-mode benchmark workers=$workers ===" | tee -a "$REPORT"
+              docker compose exec -T \
+                -e CLICKHOUSE_HOST=clickhouse \
+                -e CLICKHOUSE_PORT=8123 \
+                -e CLICKHOUSE_DATABASE=aitos \
+                -e CLICKHOUSE_USERNAME="$CLICKHOUSE_USERNAME" \
+                -e CLICKHOUSE_PASSWORD="$CLICKHOUSE_PASSWORD" \
+                aitos-paper python3 scripts/benchmark_clickhouse_insert_modes.py \
+                  --allow-ddl --rows 10000 --batch-size 500 \
+                  --workers "$workers" --rounds 20 --timeout 30 | tee -a "$REPORT"
+            done
 
       - name: ${{ inputs.test_profile }} staging paper validation
         id: staging_soak
@@ -220,6 +364,7 @@ jobs:
               printf 'baseline_restart_count %s=%s\n' "$container" "${BASELINE_RESTARTS[$container]}" | tee -a "$REPORT"
             done
             echo "Paper health endpoint is ready; beginning ${DURATION_MINUTES}-minute observation." | tee -a "$REPORT"
+            ACCEPTANCE_STATUS=0
             while [ "$(date +%s)" -lt "$DEADLINE" ]; do
               CYCLE=$((CYCLE + 1))
               {
@@ -249,7 +394,7 @@ jobs:
                 echo "--- container resource usage ---"
                 docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}'
                 echo "--- market-data, event-loop and persistence acceptance telemetry ---"
-                curl -fsS http://127.0.0.1:8090/health | REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c '
+                if ! curl -fsS http://127.0.0.1:8090/health | REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c '
                 import json, os, subprocess, sys
                 data = json.load(sys.stdin)
                 modules = {item.get("module_id"): item.get("details", {}) for item in data.get("modules", [])}
@@ -259,7 +404,11 @@ jobs:
                 transport = canonical.get("transport", {})
                 persistence = ingestion.get("canonical_persistence", {})
                 event_details = modules.get("event-bus", {})
-                event_loop = event_details.get("market_data_e2e", {}).get("event_loop", {})
+                market_data_e2e = event_details.get("market_data_e2e", {})
+                event_loop = market_data_e2e.get("event_loop", {})
+                handler_latency = market_data_e2e.get("handler_latency", {})
+                handler_completion_latency = market_data_e2e.get("handler_completion_latency", {})
+                delivery_latency = market_data_e2e.get("delivery_latency", {})
                 publisher = event_details.get("publisher", {}).get("redis_execute_latency", {})
                 batch_write = persistence.get("batch_write", {})
                 checks = []
@@ -293,11 +442,53 @@ jobs:
                         continue
                     pending = int(group.get("pending") or 0)
                     lag = int(group.get("lag") or 0)
-                    print(f"redis_backlog {stream} pending={pending} lag={lag}")
-                    if pending > 8000:
-                        checks.append(f"{stream} persistence pending exceeds 8000: {pending}")
-                    if lag > 4000:
-                        checks.append(f"{stream} persistence lag exceeds 4000: {lag}")
+                    print(f"redis_backlog {stream} group=market-persistence pending={pending} lag={lag}")
+                    if pending > 1000:
+                        checks.append(f"{stream} persistence pending exceeds 1000: {pending}")
+                    if lag > 2000:
+                        checks.append(f"{stream} persistence lag exceeds 2000: {lag}")
+                # Universe context is subscribed to market.ticker, not the
+                # final stream in the persistence loop (market.trade).
+                live_stream = "stream:market.ticker"
+                live_result = subprocess.run(
+                    [
+                        "docker", "exec", "-e",
+                        f"REDISCLI_AUTH={redis_password}",
+                        "aitos-redis", "redis-cli", "--json",
+                        "XINFO", "GROUPS", live_stream,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=10,
+                )
+                live_groups = json.loads(live_result.stdout or "[]")
+                live_group = next(
+                    (
+                        item for item in live_groups
+                        if item.get("name") == "hmie-universe-context-v1"
+                    ),
+                    None,
+                )
+                if live_group is None:
+                    checks.append(
+                        f"missing hmie-universe-context-v1 consumer group for {live_stream}"
+                    )
+                else:
+                    live_pending = int(live_group.get("pending") or 0)
+                    live_lag = int(live_group.get("lag") or 0)
+                    print(
+                        f"redis_backlog {live_stream} group=hmie-universe-context-v1 "
+                        f"pending={live_pending} lag={live_lag}"
+                    )
+                    if live_pending > 100:
+                        checks.append(
+                            f"{live_stream} live-only abandoned pending exceeds 100: {live_pending}"
+                        )
+                    if live_lag > 2000:
+                        checks.append(
+                            f"{live_stream} live-only consumer lag exceeds 2000: {live_lag}"
+                        )
                 if health.get("connected") is not True:
                     checks.append("Binance market-data gateway is disconnected")
                 if health.get("degraded"):
@@ -319,28 +510,70 @@ jobs:
                     checks.append("canonical persistence reported write errors")
                 if int(persistence.get("rejected") or 0) != 0:
                     checks.append("canonical persistence rejected events")
-                if int(persistence.get("queue_depth") or 0) > 5000:
-                    checks.append("canonical persistence backlog exceeded 5000 events")
-                loop_lag = event_loop.get("last_lag_ms")
+                if int(persistence.get("queue_depth") or 0) > 1000:
+                    checks.append("canonical persistence backlog exceeded 1000 events")
+                loop_lag = event_loop.get("max_lag_ms")
                 if loop_lag is None or float(loop_lag) > 1000:
-                    checks.append(f"event-loop last lag exceeds 1000ms: {loop_lag}")
+                    checks.append(f"event-loop maximum lag exceeds 1000ms: {loop_lag}")
+                for handler_name, avg_limit_ms in (
+                    ("market.book.snapshot", 50.0),
+                    ("market.trade", 30.0),
+                ):
+                    handler = handler_latency.get(handler_name, {})
+                    handler_count = int(handler.get("count") or 0)
+                    handler_avg = handler.get("avg_ms")
+                    handler_max = handler.get("max_ms")
+                    print(
+                        f"handler_latency {handler_name} "
+                        f"count={handler_count} avg_ms={handler_avg} max_ms={handler_max}"
+                    )
+                    if handler_count <= 0:
+                        checks.append(f"{handler_name} handler telemetry has no samples")
+                    if handler_avg is None or float(handler_avg) > avg_limit_ms:
+                        checks.append(
+                            f"{handler_name} handler average exceeds {avg_limit_ms}ms: {handler_avg}"
+                        )
+                    if handler_max is None or float(handler_max) > 1000:
+                        checks.append(
+                            f"{handler_name} handler maximum exceeds 1000ms: {handler_max}"
+                        )
                 redis_p95 = publisher.get("p95")
                 if redis_p95 is None or float(redis_p95) > 500:
                     checks.append(f"Redis execute p95 exceeds 500ms: {redis_p95}")
                 write_p95 = batch_write.get("p95_ms")
                 if write_p95 is None or float(write_p95) > 5000:
                     checks.append(f"ClickHouse batch-write p95 exceeds 5000ms: {write_p95}")
+                queue_wait = persistence.get("queue_wait", {})
+                queue_wait_p95 = queue_wait.get("p95_ms")
+                if queue_wait_p95 is None or float(queue_wait_p95) > 1000:
+                    checks.append(
+                        f"canonical persistence queue-wait p95 exceeds 1000ms: {queue_wait_p95}"
+                    )
+                durable_completion = persistence.get("durable_completion", {})
+                durable_p95 = durable_completion.get("p95_ms")
+                if durable_p95 is None or float(durable_p95) > 5000:
+                    checks.append(
+                        f"canonical durable-completion p95 exceeds 5000ms: {durable_p95}"
+                    )
                 print("market_data", json.dumps({key: health.get(key) for key in ("connected", "degraded", "sequence_errors", "received_events", "accepted_events", "rejected_events", "stale_events", "source_age_ms", "last_error")}, sort_keys=True))
                 print("transport", json.dumps({key: transport.get(key) for key in ("connect_attempts", "close_count", "abnormal_close_count", "last_close_code", "last_connection_uptime_seconds", "max_ping_rtt_ms")}, sort_keys=True))
                 print("persistence", json.dumps({key: persistence.get(key) for key in ("queue_depth", "queue_capacity", "processed", "errors", "rejected", "workers", "batch_size", "batch_wait_seconds", "batch_write")}, sort_keys=True))
                 print("event_loop", json.dumps(event_loop, sort_keys=True))
+                print("handler_completion_latency", json.dumps(handler_completion_latency, sort_keys=True))
+                print("delivery_latency", json.dumps(delivery_latency, sort_keys=True))
                 print("redis_execute_latency", json.dumps(publisher, sort_keys=True))
                 if checks:
                     raise SystemExit("SOAK ACCEPTANCE BLOCKED: " + "; ".join(checks))
                 print("market_data_persistence_latency_acceptance=PASS")
-                '
+                '; then
+                  ACCEPTANCE_STATUS=1
+                  echo "SOAK acceptance failed; continuing read-only diagnostics before returning failure."
+                fi
                 echo "--- Redis persistence and market streams ---"
                 docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli INFO memory | grep -E '^(used_memory_human|maxmemory_human|mem_fragmentation_ratio):' || true
+                echo "--- Redis server-side command latency (separate from client execute RTT) ---"
+                docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli LATENCY HISTOGRAM XADD || true
+                docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli INFO commandstats | grep -E '^cmdstat_(xadd|xreadgroup|xack|xautoclaim):' || true
                 for key in $(docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli --raw --scan --pattern 'stream:market.*' | head -n 30); do
                   stream_length="$(docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli XLEN "$key" 2>/dev/null || echo unavailable)"
                   printf '%s XLEN=%s\n' "$key" "$stream_length"
@@ -356,10 +589,14 @@ jobs:
                 docker exec -e CLICKHOUSE_PASSWORD="$CLICKHOUSE_PASSWORD" aitos-clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --database aitos --query "SELECT table, count() AS active_parts, sum(rows) AS rows, formatReadableSize(sum(bytes_on_disk)) AS disk FROM system.parts WHERE database='aitos' AND active GROUP BY table ORDER BY active_parts DESC LIMIT 12 FORMAT PrettyCompact"
                 docker exec -e CLICKHOUSE_PASSWORD="$CLICKHOUSE_PASSWORD" aitos-clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --database aitos --query "SELECT table, count() AS active_merges, round(max(elapsed), 2) AS longest_merge_seconds FROM system.merges WHERE database='aitos' GROUP BY table ORDER BY active_merges DESC FORMAT PrettyCompact"
                 echo "--- paper market-data / decision activity (last 5m) ---"
-                docker logs --since 5m --timestamps aitos-paper 2>&1 | grep -Ei 'websocket|market.?data|aggtrade|depth|order.?book|kline|live scanner freshness|paper signal diagnostics|scanner ranking decision|trade candidate' | tail -n 60 || true
+                docker logs --since 5m --timestamps aitos-paper 2>&1 | grep -Ei 'websocket|market.?data|aggtrade|depth|order.?book|kline|scanner (symbol|cycle) performance|live scanner freshness|paper signal diagnostics|scanner ranking decision|trade candidate' | tail -n 60 || true
                 echo "--- persistent storage ---"
                 df -h /mnt/aitos-staging-data
               } | tee -a "$REPORT"
+              if [ "$ACCEPTANCE_STATUS" -ne 0 ]; then
+                echo "SOAK ACCEPTANCE FAILED after diagnostics were captured." | tee -a "$REPORT"
+                exit "$ACCEPTANCE_STATUS"
+              fi
               remaining=$((DEADLINE - $(date +%s)))
               if [ "$remaining" -gt 0 ]; then
                 sleep_for=300
@@ -469,6 +706,9 @@ jobs:
           if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/startup-diagnostics.txt" aitos-staging-audit/startup-diagnostics.txt; then
             printf 'Startup diagnostics unavailable.\n' > aitos-staging-audit/startup-diagnostics.txt
           fi
+          if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/clickhouse-insert-benchmark.log" aitos-staging-audit/clickhouse-insert-benchmark.log; then
+            printf 'ClickHouse insert-mode benchmark unavailable.\n' > aitos-staging-audit/clickhouse-insert-benchmark.log
+          fi
 
       - name: Print staging audit report
         if: always()
@@ -476,6 +716,7 @@ jobs:
           cat aitos-staging-audit/report.txt
           cat aitos-staging-audit/soak.txt
           cat aitos-staging-audit/startup-diagnostics.txt
+          cat aitos-staging-audit/clickhouse-insert-benchmark.log
 
       - name: Upload staging audit artifact
         if: always()
@@ -487,12 +728,24 @@ jobs:
           retention-days: 7
 
       - name: Enforce staging audit gate
+        id: staging_audit_gate
         if: always()
         shell: bash
         run: |
           set -euo pipefail
+          # A failed deploy prevents dependent validation from starting. Report
+          # that primary failure explicitly; do not mislabel the skipped soak as
+          # an independent validation failure.
+          if [ "${{ steps.deploy_image.outcome }}" != "success" ]; then
+            echo "::error::Staging deployment failed (outcome=${{ steps.deploy_image.outcome }}). Paper validation may be skipped because deployment did not complete; inspect the deploy SSH logs and captured diagnostics."
+            exit 1
+          fi
+          if [ "${{ steps.clickhouse_insert_benchmark.outcome }}" != "success" ]; then
+            echo "::error::ClickHouse insert-mode benchmark failed (outcome=${{ steps.clickhouse_insert_benchmark.outcome }})."
+            exit 1
+          fi
           if [ "${{ steps.staging_soak.outcome }}" != "success" ]; then
-            echo "Selected staging validation did not complete successfully."
+            echo "::error::Deployment completed, but selected staging paper validation did not complete successfully (outcome=${{ steps.staging_soak.outcome }})."
             exit 1
           fi
           status="$(tr -d '[:space:]' < aitos-staging-audit/exit_code)"
@@ -501,6 +754,19 @@ jobs:
             ''|*[!0-9]*) echo "Invalid staging audit exit code: $status"; exit 1 ;;
             *) echo "Staging runtime audit FAILED: exit code $status"; exit "$status" ;;
           esac
+
+      - name: Roll back staging after failed deployment or validation
+        if: ${{ failure() && steps.deploy_image.outcome != 'skipped' && (steps.deploy_image.outcome == 'failure' || steps.clickhouse_insert_benchmark.outcome == 'failure' || steps.staging_soak.outcome == 'failure' || steps.staging_audit_gate.outcome == 'failure') }}
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
+          command_timeout: 15m
+          script: |
+            set -Eeuo pipefail
+            cd /opt/aitos-staging
+            bash scripts/rollback_deploy.sh
 
       - name: Cleanup SSH key
         if: always()

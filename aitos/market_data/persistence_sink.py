@@ -169,7 +169,13 @@ class CanonicalMarketDataPersistenceSink:
         """Return to Redis only after the event has reached durable storage."""
         completion = await self._enqueue(event)
         if completion is not None:
-            await completion
+            from aitos.eventbus.consumer_concurrency import record_persistence_wait
+
+            wait_started = time.perf_counter()
+            try:
+                await completion
+            finally:
+                record_persistence_wait(time.perf_counter() - wait_started)
 
     async def _enqueue(self, event: MarketEvent) -> asyncio.Future[None] | None:
         """Admit a historical event and expose its durable-write completion."""

@@ -69,3 +69,34 @@ def test_bootstrap_rejects_first_new_diff_that_does_not_bridge_snapshot():
     diagnostics = book.forensics_snapshot()
     assert diagnostics["sequence_errors"] == 1
     assert diagnostics["awaiting_first_update"] is True
+
+
+def test_orderbook_recovery_metrics_record_snapshot_to_first_bridge():
+    book = LocalOrderBook("BTCUSDT", max_levels=20)
+    book.seed(_snapshot(100))
+
+    pending = book.forensics_snapshot()
+    assert pending["recovery_count"] == 1
+    assert pending["recovery_in_progress"] is True
+    assert pending["recovery_success_count"] == 0
+
+    assert book.apply(_update(101, 102, previous=100)) is not None
+
+    recovered = book.forensics_snapshot()
+    assert recovered["recovery_in_progress"] is False
+    assert recovered["recovery_success_count"] == 1
+    assert recovered["last_recovery_duration_ms"] >= 0
+    assert recovered["sequence_gap_rate"] == 0.0
+
+
+def test_orderbook_recovery_metrics_count_sequence_gap():
+    book = LocalOrderBook("BTCUSDT", max_levels=20)
+    book.seed(_snapshot(100))
+
+    with pytest.raises(OrderBookSequenceError, match="does not bridge snapshot"):
+        book.apply(_update(105, 106, previous=104))
+
+    diagnostics = book.forensics_snapshot()
+    assert diagnostics["sequence_gap_count"] == 1
+    assert diagnostics["recovery_failure_count"] == 1
+    assert diagnostics["sequence_gap_rate"] == 1.0

@@ -71,7 +71,7 @@ async def connect_raw_dynamic(
         url = f"{base_url}?streams={'/'.join(streams)}"
         subscribed = set(streams)
         ws = None
-        recv_task: asyncio.Task | None = None
+        subscription_task: asyncio.Task | None = None
         termination_class = "unknown"
         connection_started_monotonic: float | None = None
         try:
@@ -146,141 +146,131 @@ async def connect_raw_dynamic(
                 )
                 sub_request_id = 0
                 first_message = True
-                # Do not clear changed here: a universe update can arrive
-                # while the TCP/WebSocket handshake is in progress. Clearing
-                # it after the handshake loses that update and leaves the
-                # connection subscribed to the stale bootstrap cohort.
 
-                async def _recv() -> str:
-                    return await ws.recv()
+                # Subscription changes run in one long-lived task. The previous
+                # implementation created and cancelled a second task for every
+                # market frame just to wait for ``changed``. Under a busy
+                # combined stream that task churn delayed keepalive processing
+                # and caused avoidable Binance ping timeouts.
+                async def _apply_subscription_changes() -> None:
+                    nonlocal sub_request_id, subscribed
+                    while True:
+                        await changed.wait()
+                        changed.clear()
+                        desired = set(dict.fromkeys(get_streams()))
+                        to_add = sorted(desired - subscribed)
+                        to_remove = sorted(subscribed - desired)
+                        if to_add:
+                            sub_request_id += 1
+                            await ws.send(
+                                json.dumps(
+                                    {
+                                        "method": "SUBSCRIBE",
+                                        "params": to_add,
+                                        "id": sub_request_id,
+                                    }
+                                )
+                            )
+                        if to_remove:
+                            sub_request_id += 1
+                            await ws.send(
+                                json.dumps(
+                                    {
+                                        "method": "UNSUBSCRIBE",
+                                        "params": to_remove,
+                                        "id": sub_request_id,
+                                    }
+                                )
+                            )
+                        if to_add or to_remove:
+                            subscribed = desired
+                            adapter._ws_transport["streams"] = list(desired)
+                            logger.info(
+                                "Binance managed stream subscription delta applied",
+                                extra={
+                                    "aitos_extra": {
+                                        "stage": "subscribe_delta",
+                                        "label": label,
+                                        "added": to_add,
+                                        "removed": to_remove,
+                                    }
+                                },
+                            )
+
+                # Do not clear ``changed`` after the handshake: an update may
+                # arrive while connecting. The updater sees that pending event.
+                subscription_task = asyncio.create_task(
+                    _apply_subscription_changes(),
+                    name=f"aitos-ws-subscriptions-{label}",
+                )
 
                 async with asyncio.timeout(BINANCE_USDM_WS_MAX_LIFETIME_SECONDS):
                     while True:
-                        recv_task = asyncio.create_task(_recv())
-                        changed_task = asyncio.create_task(changed.wait())
-                        done, pending = await asyncio.wait(
-                            {recv_task, changed_task},
-                            return_when=asyncio.FIRST_COMPLETED,
-                        )
-                        for t in pending:
-                            t.cancel()
-                        await asyncio.gather(*pending, return_exceptions=True)
-
-                        if changed_task in done and changed.is_set():
-                            changed.clear()
-                            desired = set(dict.fromkeys(get_streams()))
-                            to_add = sorted(desired - subscribed)
-                            to_remove = sorted(subscribed - desired)
-                            if to_add:
-                                sub_request_id += 1
-                                await ws.send(
-                                    json.dumps(
-                                        {
-                                            "method": "SUBSCRIBE",
-                                            "params": to_add,
-                                            "id": sub_request_id,
-                                        }
-                                    )
-                                )
-                            if to_remove:
-                                sub_request_id += 1
-                                await ws.send(
-                                    json.dumps(
-                                        {
-                                            "method": "UNSUBSCRIBE",
-                                            "params": to_remove,
-                                            "id": sub_request_id,
-                                        }
-                                    )
-                                )
-                            if to_add or to_remove:
-                                subscribed = desired
-                                adapter._ws_transport["streams"] = list(desired)
-                                logger.info(
-                                    "Binance managed stream subscription delta applied",
-                                    extra={
-                                        "aitos_extra": {
-                                            "stage": "subscribe_delta",
-                                            "label": label,
-                                            "added": to_add,
-                                            "removed": to_remove,
-                                        }
-                                    },
-                                )
-                            if recv_task not in done:
-                                continue
-
-                        if recv_task in done:
-                            try:
-                                raw_message = recv_task.result()
-                            except Exception:
-                                raise
-                            frame_received_monotonic = time.monotonic()
-                            frame_received_epoch_ms = time.time() * 1000.0
-                            adapter._ws_transport["frames_received"] += 1
-                            if first_message:
-                                adapter._ws_transport["last_first_frame_at"] = (
-                                    _now_iso()
-                                )
-                                first_message = False
-                            decode_started_monotonic = time.monotonic()
-                            envelope = json.loads(raw_message)
-                            decode_completed_monotonic = time.monotonic()
-                            decode_completed_epoch_ms = time.time() * 1000.0
-                            # Control-frame acks have no "stream" / "data"
-                            if (
-                                isinstance(envelope, dict)
-                                and (
-                                    "result" in envelope
-                                    or envelope.get("id") is not None
-                                )
-                                and "stream" not in envelope
-                                and "data" not in envelope
-                            ):
-                                continue
-                            if "stream" in envelope or "data" in envelope:
-                                payload = envelope.get("data", envelope)
-                                stream_name = envelope.get("stream", "")
-                            else:
-                                payload, stream_name = envelope, ""
-                            adapter._ws_transport["market_events_received"] += 1
-                            adapter._ws_transport["last_market_event_at"] = _now_iso()
-                            latency = getattr(ws, "latency", None)
-                            if isinstance(latency, (int, float)) and latency >= 0:
-                                rtt_ms = float(latency) * 1000.0
-                                adapter._ws_transport["last_ping_rtt_ms"] = round(
-                                    rtt_ms, 3
-                                )
-                                adapter._ws_transport["max_ping_rtt_ms"] = max(
-                                    float(
-                                        adapter._ws_transport.get(
-                                            "max_ping_rtt_ms", 0.0
-                                        )
-                                    ),
-                                    rtt_ms,
-                                )
-                            timing_token = _WS_FRAME_TIMING.set(
-                                {
-                                    "ws_frame_received_monotonic": frame_received_monotonic,
-                                    "ws_frame_received_epoch_ms": frame_received_epoch_ms,
-                                    "ws_decode_started_monotonic": decode_started_monotonic,
-                                    "ws_decode_completed_monotonic": decode_completed_monotonic,
-                                    "ws_decode_completed_epoch_ms": decode_completed_epoch_ms,
-                                }
+                        if subscription_task.done():
+                            error = subscription_task.exception()
+                            if error is not None:
+                                raise error
+                            raise RuntimeError(
+                                "Binance subscription updater exited unexpectedly"
                             )
+                        raw_message = await ws.recv()
+                        frame_received_monotonic = time.monotonic()
+                        frame_received_epoch_ms = time.time() * 1000.0
+                        adapter._ws_transport["frames_received"] += 1
+                        if first_message:
+                            adapter._ws_transport["last_first_frame_at"] = _now_iso()
+                            first_message = False
+                        decode_started_monotonic = time.monotonic()
+                        envelope = json.loads(raw_message)
+                        decode_completed_monotonic = time.monotonic()
+                        decode_completed_epoch_ms = time.time() * 1000.0
+                        # Control-frame acks have no "stream" / "data"
+                        if (
+                            isinstance(envelope, dict)
+                            and ("result" in envelope or envelope.get("id") is not None)
+                            and "stream" not in envelope
+                            and "data" not in envelope
+                        ):
+                            continue
+                        if "stream" in envelope or "data" in envelope:
+                            payload = envelope.get("data", envelope)
+                            stream_name = envelope.get("stream", "")
+                        else:
+                            payload, stream_name = envelope, ""
+                        adapter._ws_transport["market_events_received"] += 1
+                        adapter._ws_transport["last_market_event_at"] = _now_iso()
+                        latency = getattr(ws, "latency", None)
+                        if isinstance(latency, (int, float)) and latency >= 0:
+                            rtt_ms = float(latency) * 1000.0
+                            adapter._ws_transport["last_ping_rtt_ms"] = round(rtt_ms, 3)
+                            adapter._ws_transport["max_ping_rtt_ms"] = max(
+                                float(
+                                    adapter._ws_transport.get("max_ping_rtt_ms", 0.0)
+                                ),
+                                rtt_ms,
+                            )
+                        timing_token = _WS_FRAME_TIMING.set(
+                            {
+                                "ws_frame_received_monotonic": frame_received_monotonic,
+                                "ws_frame_received_epoch_ms": frame_received_epoch_ms,
+                                "ws_decode_started_monotonic": decode_started_monotonic,
+                                "ws_decode_completed_monotonic": decode_completed_monotonic,
+                                "ws_decode_completed_epoch_ms": decode_completed_epoch_ms,
+                            }
+                        )
+                        try:
+                            yield payload, stream_name
+                        finally:
                             try:
-                                yield payload, stream_name
-                            finally:
-                                try:
-                                    _WS_FRAME_TIMING.reset(timing_token)
-                                except ValueError:
-                                    # Async generators may be closed from a different
-                                    # task/context than the one that first advanced
-                                    # them. ContextVar tokens are context-bound; on
-                                    # cross-context close, clear the timing snapshot
-                                    # in the closing context instead of treating
-                                    # cleanup as a transport failure and reconnecting.
-                                    _WS_FRAME_TIMING.set({})
+                                _WS_FRAME_TIMING.reset(timing_token)
+                            except ValueError:
+                                # Async generators may be closed from a different
+                                # task/context than the one that first advanced
+                                # them. ContextVar tokens are context-bound; on
+                                # cross-context close, clear the timing snapshot
+                                # in the closing context instead of treating
+                                # cleanup as a transport failure and reconnecting.
+                                _WS_FRAME_TIMING.set({})
         except asyncio.CancelledError:
             termination_class = "intentional_cancel"
             if ws is not None:
@@ -363,9 +353,9 @@ async def connect_raw_dynamic(
                 },
             )
         finally:
-            if recv_task is not None and not recv_task.done():
-                recv_task.cancel()
-                await asyncio.gather(recv_task, return_exceptions=True)
+            if subscription_task is not None and not subscription_task.done():
+                subscription_task.cancel()
+                await asyncio.gather(subscription_task, return_exceptions=True)
             if ws is not None:
                 transport = adapter._ws_transport
                 for metric in (

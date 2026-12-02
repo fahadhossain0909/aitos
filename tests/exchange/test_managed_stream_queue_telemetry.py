@@ -69,3 +69,29 @@ async def test_managed_queue_metrics_are_isolated_by_stream_kind(monkeypatch):
 
     await trades.aclose()
     await books.aclose()
+
+
+@pytest.mark.asyncio
+async def test_managed_queue_preserves_websocket_frame_timing(monkeypatch):
+    from aitos.exchange import connect_raw_dynamic
+
+    timing = {
+        "ws_frame_received_monotonic": 12.5,
+        "ws_frame_received_epoch_ms": 1796148528000.0,
+        "ws_decode_started_monotonic": 12.501,
+        "ws_decode_completed_monotonic": 12.502,
+    }
+    monkeypatch.setattr(
+        connect_raw_dynamic, "current_ws_frame_timing", lambda: dict(timing)
+    )
+    adapter = _FakeAdapter([({"E": 1796148528000}, "btcusdt@markPrice@1s")])
+    stream = managed_streams.ManagedStreamSet(
+        adapter, "funding", ["btcusdt@markPrice@1s"]
+    )
+
+    await asyncio.sleep(0)
+    data, stream_name = await stream.__anext__()
+
+    assert stream_name == "btcusdt@markPrice@1s"
+    assert data["_aitos_ws_frame_timing"] == timing
+    await stream.aclose()
