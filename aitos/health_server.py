@@ -431,9 +431,11 @@ class HealthServer:
                 "details": health.details,
             }
             logger.log(
-                logging.WARNING
-                if health.status in {ModuleStatus.UNHEALTHY, ModuleStatus.DEGRADED}
-                else logging.INFO,
+                (
+                    logging.WARNING
+                    if health.status in {ModuleStatus.UNHEALTHY, ModuleStatus.DEGRADED}
+                    else logging.INFO
+                ),
                 "module health sampled",
                 extra={
                     "aitos_extra": {
@@ -494,8 +496,10 @@ class HealthServer:
             item["status"] == ModuleStatus.DEGRADED.value for item in results
         )
         strict_readiness = request.path == "/ready"
-        if stale or has_unhealthy or (
-            strict_readiness and (has_degraded or self._health_snapshot is None)
+        if (
+            stale
+            or has_unhealthy
+            or (strict_readiness and (has_degraded or self._health_snapshot is None))
         ):
             payload_status = "degraded"
             status_code = 503
@@ -512,9 +516,9 @@ class HealthServer:
                     "path": str(request.path),
                     "status": payload_status,
                     "module_count": len(results),
-                    "snapshot_age_seconds": round(age, 3)
-                    if age != float("inf")
-                    else None,
+                    "snapshot_age_seconds": (
+                        round(age, 3) if age != float("inf") else None
+                    ),
                     "snapshot_stale": stale,
                     "http_status": status_code,
                 }
@@ -524,9 +528,7 @@ class HealthServer:
             {
                 "status": payload_status,
                 "modules": results,
-                "snapshot_age_seconds": round(age, 3)
-                if age != float("inf")
-                else None,
+                "snapshot_age_seconds": round(age, 3) if age != float("inf") else None,
                 "snapshot_stale": stale,
             },
             status=status_code,
@@ -582,6 +584,4 @@ class HealthServer:
             ]
         )
         self._append_data_flow_metrics(lines)
-        return web.Response(
-            text="\n".join(lines) + "\n", content_type="text/plain"
-        )
+        return web.Response(text="\n".join(lines) + "\n", content_type="text/plain")
