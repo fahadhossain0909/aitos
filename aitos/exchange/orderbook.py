@@ -35,8 +35,15 @@ class LocalOrderBook:
     def __init__(self, symbol: str, max_levels: int = 1000) -> None:
         self.symbol = symbol
         self.max_levels = max(20, max_levels)
+        # Retain a small insertion buffer, then trim back to the requested
+        # depth. Binance snapshots are depth-limited; retaining every newly
+        # observed tail price forever causes unbounded growth and repeated
+        # full-book selection work on the event loop.
+        self._retention_limit = self.max_levels + max(8, self.max_levels // 4)
         self._bids: dict[float, float] = {}
         self._asks: dict[float, float] = {}
+        self._pruned_bid_levels = 0
+        self._pruned_ask_levels = 0
         self.last_update_id: int | None = None
         self.initialized = False
         self._awaiting_first_update = False
@@ -65,6 +72,8 @@ class LocalOrderBook:
             "last_asks_size": 0,
             "max_bids_size": 0,
             "max_asks_size": 0,
+            "pruned_bid_levels": 0,
+            "pruned_ask_levels": 0,
             "last_first_update_id": None,
             "last_final_update_id": None,
             "last_previous_update_id": None,
@@ -75,6 +84,8 @@ class LocalOrderBook:
         snapshot = dict(self._forensics)
         snapshot["symbol"] = self.symbol
         snapshot["last_update_id"] = self.last_update_id
+        snapshot["pruned_bid_levels"] = self._pruned_bid_levels
+        snapshot["pruned_ask_levels"] = self._pruned_ask_levels
         snapshot["initialized"] = self.initialized
         snapshot["awaiting_first_update"] = self._awaiting_first_update
         snapshot["recovery_count"] = self._recovery_count
@@ -94,6 +105,8 @@ class LocalOrderBook:
         """Initialize the order book from a single depth update (used when REST bootstrap fails)."""
         self._bids = {p: q for p, q in diff.bids if q > 0}
         self._asks = {p: q for p, q in diff.asks if q > 0}
+        self._trim_book_side("bid")
+        self._trim_book_side("ask")
         self.last_update_id = diff.final_update_id
         self.initialized = True
         self._awaiting_first_update = False
@@ -107,6 +120,8 @@ class LocalOrderBook:
     def seed(self, snapshot: OrderBookSnapshot) -> None:
         self._bids = {p: q for p, q in snapshot.bids if q > 0}
         self._asks = {p: q for p, q in snapshot.asks if q > 0}
+        self._trim_book_side("bid")
+        self._trim_book_side("ask")
         self.last_update_id = snapshot.last_update_id
         self.initialized = True
         self._best_bid = max(self._bids, default=None)
@@ -386,6 +401,33 @@ class LocalOrderBook:
             "attribution_complete": not reductions,
         }
 
+    def _trim_book_side(self, side: str) -> None:
+        """Bound retained levels while preserving the best requested depth.
+
+        A Binance REST snapshot contains only the requested top-N levels.
+        Diff updates can introduce new prices outside that original range;
+        keeping all of them indefinitely makes local-book memory and every
+        subsequent snapshot increasingly expensive. A small hysteresis buffer
+        amortizes pruning while preserving the exact best-N view.
+        """
+        book = self._bids if side == "bid" else self._asks
+        if len(book) <= self._retention_limit:
+            return
+        if side == "bid":
+            retained = heapq.nlargest(
+                self.max_levels, book.items(), key=lambda item: item[0]
+            )
+            removed = len(book) - len(retained)
+            self._bids = dict(retained)
+            self._pruned_bid_levels += removed
+        else:
+            retained = heapq.nsmallest(
+                self.max_levels, book.items(), key=lambda item: item[0]
+            )
+            removed = len(book) - len(retained)
+            self._asks = dict(retained)
+            self._pruned_ask_levels += removed
+
     def _apply_side_levels(
         self, side: str, levels: Iterable[tuple[float, float]]
     ) -> None:
@@ -411,6 +453,7 @@ class LocalOrderBook:
             self._best_bid = best
         else:
             self._best_ask = best
+        self._trim_book_side(side)
 
     def snapshot(
         self, event_time_ms: int = 0, *, depth_event: dict[str, Any] | None = None
