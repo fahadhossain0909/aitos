@@ -128,7 +128,9 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     handler_latency_ms = max(
                         0.0, handler_completion_ms - persistence_wait_ms
                     )
-                    handler_samples = getattr(self, "_consumer_handler_samples_ms", None)
+                    handler_samples = getattr(
+                        self, "_consumer_handler_samples_ms", None
+                    )
                     if handler_samples is not None:
                         handler_samples.append(handler_latency_ms)
                     completion_samples = getattr(
