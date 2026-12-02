@@ -583,5 +583,5 @@ class HealthServer:
         )
         self._append_data_flow_metrics(lines)
         return web.Response(
-            text="\\n".join(lines) + "\\n", content_type="text/plain"
+            text="\n".join(lines) + "\n", content_type="text/plain"
         )
