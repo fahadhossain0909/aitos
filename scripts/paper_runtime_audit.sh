@@ -211,8 +211,8 @@ else
   echo
   echo '--- ClickHouse latency/merge/disk forensic breakdown ---'
   if [ -f scripts/clickhouse_runtime_forensics.sh ]; then
-    AITOS_DIAGNOSTIC_LOG_MINUTES="$DIAGNOSTIC_LOG_MINUTES" \\
-      AITOS_CLICKHOUSE_CONTAINER=aitos-clickhouse \\
+    AITOS_DIAGNOSTIC_LOG_MINUTES="$DIAGNOSTIC_LOG_MINUTES" \
+      AITOS_CLICKHOUSE_CONTAINER=aitos-clickhouse \
       bash scripts/clickhouse_runtime_forensics.sh || {
         echo 'WARNING: ClickHouse detailed forensic queries were partially unavailable.'
       }
