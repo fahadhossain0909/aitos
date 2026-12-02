@@ -110,6 +110,8 @@ class HealthServer:
         app.router.add_get(
             "/position-lifecycle/{position_id}", self._handle_position_lifecycle
         )
+        app.on_startup.append(self._on_app_startup)
+        app.on_cleanup.append(self._on_app_cleanup)
         if self._console_token is not None:
             from aitos.console_api import register_console_routes
 
