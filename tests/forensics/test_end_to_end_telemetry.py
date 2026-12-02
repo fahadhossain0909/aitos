@@ -24,7 +24,6 @@ def test_latency_stats_accumulate_without_losing_samples() -> None:
     assert stats["market.trade.BTCUSDT"]["max_ms"] == 6.0
 
 
-
 def test_handler_completion_latency_is_summarized_independently() -> None:
     assert _format_samples([10.0, 30.0]) == {
         "count": 2,
