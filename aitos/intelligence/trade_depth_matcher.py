@@ -14,6 +14,7 @@ quadratic work per event under sustained market activity.
 
 from __future__ import annotations
 
+import heapq
 from collections import deque
 from typing import Any
 
@@ -23,7 +24,7 @@ MATCH_WINDOW_MS = 500
 PRICE_EPSILON = 1e-8
 MAX_PENDING_ITEMS = 2_000
 _MATCH_EPSILON = 1e-12
-_PRUNE_INTERVAL_MS = 50
+_PRUNE_INTERVAL_MS = 250
 
 
 class TradeDepthMatcher:
@@ -41,7 +42,10 @@ class TradeDepthMatcher:
         self._reductions: deque[dict[str, Any]] = deque()
         self._trades_by_level: dict[tuple[str, float], deque[dict[str, Any]]] = {}
         self._reductions_by_level: dict[tuple[str, float], deque[dict[str, Any]]] = {}
-        self._pending_events: deque[dict[str, Any]] = deque()
+        # Expiry is deadline-ordered. Scanning every pending depth event on
+        # every trade/depth update made matching O(events × pending_events).
+        self._pending_events: list[tuple[int, int, dict[str, Any]]] = []
+        self._pending_event_sequence = 0
         self._watermark_ms = 0
         self._last_prune_watermark_ms = 0
 
@@ -275,30 +279,34 @@ class TradeDepthMatcher:
 
         self._refresh_event(event)
         if event.get("reductions"):
-            self._pending_events.append(event)
+            self._pending_event_sequence += 1
+            heapq.heappush(
+                self._pending_events,
+                (
+                    timestamp_ms + self.match_window_ms,
+                    self._pending_event_sequence,
+                    event,
+                ),
+            )
         self._finalize_expired_events()
         self._prune_if_due()
         return event
 
     def _finalize_expired_events(self) -> None:
-        if not self._pending_events:
-            return
-        remaining: deque[dict[str, Any]] = deque()
-        for event in self._pending_events:
-            complete = (
-                self._watermark_ms
-                >= int(event.get("event_time_ms", 0)) + self.match_window_ms
-            )
-            if not complete:
-                remaining.append(event)
-                continue
+        # Only inspect events whose exchange-time attribution deadline has
+        # elapsed. The heap keeps this hot path O(log N) per finalized event,
+        # independent of the number of still-pending events.
+        while (
+            self._pending_events
+            and self._pending_events[0][0] <= self._watermark_ms
+        ):
+            _, _, event = heapq.heappop(self._pending_events)
             for level in event.get("reductions", ()):
                 pending = float(level.get("unmatched_reduction_qty", 0.0))
                 level["attribution_pending_qty"] = 0.0
                 level["cancellation_proxy_qty"] = pending
                 level["attribution_complete"] = True
             self._refresh_event(event)
-        self._pending_events = remaining
 
     def _prune_if_due(self) -> None:
         if (
@@ -353,5 +361,6 @@ class TradeDepthMatcher:
         self._trades_by_level.clear()
         self._reductions_by_level.clear()
         self._pending_events.clear()
+        self._pending_event_sequence = 0
         self._watermark_ms = 0
         self._last_prune_watermark_ms = 0
