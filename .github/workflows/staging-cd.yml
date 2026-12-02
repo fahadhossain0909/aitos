@@ -364,6 +364,7 @@ jobs:
               printf 'baseline_restart_count %s=%s\n' "$container" "${BASELINE_RESTARTS[$container]}" | tee -a "$REPORT"
             done
             echo "Paper health endpoint is ready; beginning ${DURATION_MINUTES}-minute observation." | tee -a "$REPORT"
+            ACCEPTANCE_STATUS=0
             while [ "$(date +%s)" -lt "$DEADLINE" ]; do
               CYCLE=$((CYCLE + 1))
               {
@@ -393,7 +394,7 @@ jobs:
                 echo "--- container resource usage ---"
                 docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}'
                 echo "--- market-data, event-loop and persistence acceptance telemetry ---"
-                curl -fsS http://127.0.0.1:8090/health | REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c '
+                if ! curl -fsS http://127.0.0.1:8090/health | REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c '
                 import json, os, subprocess, sys
                 data = json.load(sys.stdin)
                 modules = {item.get("module_id"): item.get("details", {}) for item in data.get("modules", [])}
@@ -564,7 +565,10 @@ jobs:
                 if checks:
                     raise SystemExit("SOAK ACCEPTANCE BLOCKED: " + "; ".join(checks))
                 print("market_data_persistence_latency_acceptance=PASS")
-                '
+                '; then
+                  ACCEPTANCE_STATUS=1
+                  echo "SOAK acceptance failed; continuing read-only diagnostics before returning failure."
+                fi
                 echo "--- Redis persistence and market streams ---"
                 docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli INFO memory | grep -E '^(used_memory_human|maxmemory_human|mem_fragmentation_ratio):' || true
                 echo "--- Redis server-side command latency (separate from client execute RTT) ---"
@@ -589,6 +593,10 @@ jobs:
                 echo "--- persistent storage ---"
                 df -h /mnt/aitos-staging-data
               } | tee -a "$REPORT"
+              if [ "$ACCEPTANCE_STATUS" -ne 0 ]; then
+                echo "SOAK ACCEPTANCE FAILED after diagnostics were captured." | tee -a "$REPORT"
+                exit "$ACCEPTANCE_STATUS"
+              fi
               remaining=$((DEADLINE - $(date +%s)))
               if [ "$remaining" -gt 0 ]; then
                 sleep_for=300
