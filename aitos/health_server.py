@@ -553,7 +553,7 @@ class HealthServer:
                     "# TYPE aitos_rate_limiter_wait_count counter",
                     f'aitos_rate_limiter_wait_count {rl_status.get("wait_count", 0)}',
                     "# HELP aitos_rate_limiter_slow_wait_count Total slow waits (>100ms)",
-                    "# TYPE aitos_rate_limiter_slow_wait_count gauge",
+                    "# TYPE aitos_rate_limiter_slow_wait_count counter",
                     f'aitos_rate_limiter_slow_wait_count {rl_status.get("slow_wait_count", 0)}',
                     f'aitos_rate_limiter_status {1 if rl_status.get("_status") == "OK" else 0}',
                 ]
