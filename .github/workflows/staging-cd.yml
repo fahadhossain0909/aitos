@@ -202,6 +202,36 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > /tmp/aitos_staging_key
           chmod 600 /tmp/aitos_staging_key
 
+      - name: Verify previous immutable rollback target
+        id: rollback_preflight
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
+          command_timeout: 5m
+          script: |
+            set -Eeuo pipefail
+            cd /opt/aitos-staging
+            previous_image="$(sed -n 's/^AITOS_RUNTIME_IMAGE=//p' .env | tail -n 1)"
+            previous_tag="$(sed -n 's/^AITOS_IMAGE_TAG=//p' .env | tail -n 1)"
+            [[ "$previous_image" =~ ^ghcr\.io/.+@sha256:[a-f0-9]{64}$ ]] || {
+              echo "::error::No previous immutable runtime digest is configured; refusing a deployment without a rollback target."
+              exit 1
+            }
+            [[ "$previous_tag" =~ ^staging-sha-[a-f0-9]{40}$ ]] || {
+              echo "::error::Previous immutable staging tag is invalid; refusing deployment."
+              exit 1
+            }
+            test -f scripts/rollback_deploy.sh || {
+              echo "::error::Staging rollback script is missing."
+              exit 1
+            }
+            # Remove stale state so a connection failure before the new deploy
+            # script starts can never roll back to an older-than-current image.
+            rm -f "$HOME/.aitos-staging-previous-image"
+            echo "Verified rollback target: $previous_tag ($previous_image)"
+
       - name: Deploy immutable branch image to staging
         id: deploy_image
         uses: appleboy/ssh-action@v1.2.5
@@ -645,6 +675,9 @@ jobs:
           if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/startup-diagnostics.txt" aitos-staging-audit/startup-diagnostics.txt; then
             printf 'Startup diagnostics unavailable.\n' > aitos-staging-audit/startup-diagnostics.txt
           fi
+          if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/clickhouse-insert-benchmark.log" aitos-staging-audit/clickhouse-insert-benchmark.log; then
+            printf 'ClickHouse insert-mode benchmark unavailable.\n' > aitos-staging-audit/clickhouse-insert-benchmark.log
+          fi
 
       - name: Print staging audit report
         if: always()
@@ -652,6 +685,7 @@ jobs:
           cat aitos-staging-audit/report.txt
           cat aitos-staging-audit/soak.txt
           cat aitos-staging-audit/startup-diagnostics.txt
+          cat aitos-staging-audit/clickhouse-insert-benchmark.log
 
       - name: Upload staging audit artifact
         if: always()
@@ -663,6 +697,7 @@ jobs:
           retention-days: 7
 
       - name: Enforce staging audit gate
+        id: staging_audit_gate
         if: always()
         shell: bash
         run: |
@@ -672,6 +707,10 @@ jobs:
           # an independent validation failure.
           if [ "${{ steps.deploy_image.outcome }}" != "success" ]; then
             echo "::error::Staging deployment failed (outcome=${{ steps.deploy_image.outcome }}). Paper validation may be skipped because deployment did not complete; inspect the deploy SSH logs and captured diagnostics."
+            exit 1
+          fi
+          if [ "${{ steps.clickhouse_insert_benchmark.outcome }}" != "success" ]; then
+            echo "::error::ClickHouse insert-mode benchmark failed (outcome=${{ steps.clickhouse_insert_benchmark.outcome }})."
             exit 1
           fi
           if [ "${{ steps.staging_soak.outcome }}" != "success" ]; then
@@ -684,6 +723,19 @@ jobs:
             ''|*[!0-9]*) echo "Invalid staging audit exit code: $status"; exit 1 ;;
             *) echo "Staging runtime audit FAILED: exit code $status"; exit "$status" ;;
           esac
+
+      - name: Roll back staging after failed deployment or validation
+        if: ${{ failure() && steps.deploy_image.outcome != 'skipped' && (steps.deploy_image.outcome == 'failure' || steps.clickhouse_insert_benchmark.outcome == 'failure' || steps.staging_soak.outcome == 'failure' || steps.staging_audit_gate.outcome == 'failure') }}
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
+          command_timeout: 15m
+          script: |
+            set -Eeuo pipefail
+            cd /opt/aitos-staging
+            bash scripts/rollback_deploy.sh
 
       - name: Cleanup SSH key
         if: always()
