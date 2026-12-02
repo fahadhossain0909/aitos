@@ -260,3 +260,21 @@ def test_incremental_matcher_scales_with_same_level_pending_items():
     assert all(event["unmatched_reduction_qty"] == 0.0 for event in events)
     assert len(matcher._trades_by_level[("bid", 100.0)]) == 0
     assert len(matcher._reductions_by_level[("bid", 100.0)]) == 0
+
+def test_pending_depth_events_finalize_in_exchange_deadline_order():
+    matcher = TradeDepthMatcher(match_window_ms=500)
+    first = matcher.add_depth_event(_depth_event(quantity=2.0, offset_ms=0))
+    second = matcher.add_depth_event(_depth_event(quantity=3.0, offset_ms=200))
+    third = matcher.add_depth_event(_depth_event(quantity=4.0, offset_ms=600))
+
+    assert first["attribution_complete"] is True
+    assert second["attribution_complete"] is False
+    assert third["attribution_complete"] is False
+
+    matcher.add_trade(_trade(1, price=101.0, offset_ms=701))
+    assert second["attribution_complete"] is True
+    assert third["attribution_complete"] is False
+
+    matcher.add_trade(_trade(2, price=101.0, offset_ms=1100))
+    assert third["attribution_complete"] is True
+    assert len(matcher._pending_events) == 0
