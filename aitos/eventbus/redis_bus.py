@@ -700,8 +700,6 @@ class EventBus(AITOSModule):
                     self._pending_reclaim_cursors.pop(cursor_key, None)
                     break
                 reclaimed.extend(list(result[1]))
-                if len(result) < 1:
-                    break
                 next_cursor = result[0]
                 if isinstance(next_cursor, bytes):
                     next_cursor = next_cursor.decode()

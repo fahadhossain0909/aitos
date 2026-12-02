@@ -88,7 +88,7 @@ async def test_pending_reclaim_is_bounded_when_cursor_never_finishes() -> None:
 
     assert len(reclaimed) == 10
     assert redis.xautoclaim.await_count == 10
-    assert bus._pending_reclaim_cursors[("stream:market.trade.BTCUSDT", "g")] == "0-100"
+    assert bus._pending_reclaim_cursors[("stream:market.trade.BTCUSDT", "g", "c")] == "0-100"
 
 
 @pytest.mark.asyncio
@@ -138,7 +138,7 @@ async def test_handler_latency_excludes_recorded_durable_persistence_wait(
     completion_ms = bus._consumer_handler_completion_samples_ms[-1]
     assert 5.0 <= handler_ms < 40.0
     assert completion_ms >= handler_ms + 40.0
-
+    await bus.shutdown()
 
 
 @pytest.mark.asyncio
