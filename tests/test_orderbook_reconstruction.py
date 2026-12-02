@@ -140,6 +140,7 @@ def test_depth_update_does_not_scan_all_recent_reductions():
 
     assert result.last_update_id == 101
 
+
 def test_order_book_retains_bounded_top_depth_under_new_tail_prices():
     book = LocalOrderBook("BTCUSDT", max_levels=20)
     book.seed(snapshot(100))
@@ -156,6 +157,7 @@ def test_order_book_retains_bounded_top_depth_under_new_tail_prices():
     assert result.asks[0] == (101.0, 4.0)
     assert book.forensics_snapshot()["pruned_bid_levels"] > 0
     assert book.forensics_snapshot()["pruned_ask_levels"] > 0
+
 
 def test_truncated_book_requests_rest_rebootstrap_before_depth_becomes_incomplete():
     book = LocalOrderBook("BTCUSDT", max_levels=20)
