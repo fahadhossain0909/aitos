@@ -44,6 +44,8 @@ class LocalOrderBook:
         self._asks: dict[float, float] = {}
         self._pruned_bid_levels = 0
         self._pruned_ask_levels = 0
+        self._bids_depth_truncated = False
+        self._asks_depth_truncated = False
         self.last_update_id: int | None = None
         self.initialized = False
         self._awaiting_first_update = False
@@ -74,6 +76,7 @@ class LocalOrderBook:
             "max_asks_size": 0,
             "pruned_bid_levels": 0,
             "pruned_ask_levels": 0,
+            "depth_truncations": 0,
             "last_first_update_id": None,
             "last_final_update_id": None,
             "last_previous_update_id": None,
@@ -86,6 +89,8 @@ class LocalOrderBook:
         snapshot["last_update_id"] = self.last_update_id
         snapshot["pruned_bid_levels"] = self._pruned_bid_levels
         snapshot["pruned_ask_levels"] = self._pruned_ask_levels
+        snapshot["bids_depth_truncated"] = self._bids_depth_truncated
+        snapshot["asks_depth_truncated"] = self._asks_depth_truncated
         snapshot["initialized"] = self.initialized
         snapshot["awaiting_first_update"] = self._awaiting_first_update
         snapshot["recovery_count"] = self._recovery_count
@@ -103,6 +108,8 @@ class LocalOrderBook:
 
     def seed_from_diff(self, diff: DepthUpdate) -> None:
         """Initialize the order book from a single depth update (used when REST bootstrap fails)."""
+        self._bids_depth_truncated = False
+        self._asks_depth_truncated = False
         self._bids = {p: q for p, q in diff.bids if q > 0}
         self._asks = {p: q for p, q in diff.asks if q > 0}
         self._trim_book_side("bid")
@@ -118,6 +125,8 @@ class LocalOrderBook:
         self._forensics["max_asks_size"] = len(self._asks)
 
     def seed(self, snapshot: OrderBookSnapshot) -> None:
+        self._bids_depth_truncated = False
+        self._asks_depth_truncated = False
         self._bids = {p: q for p, q in snapshot.bids if q > 0}
         self._asks = {p: q for p, q in snapshot.asks if q > 0}
         self._trim_book_side("bid")
@@ -420,6 +429,7 @@ class LocalOrderBook:
             removed = len(book) - len(retained)
             self._bids = dict(retained)
             self._pruned_bid_levels += removed
+            self._bids_depth_truncated = True
         else:
             retained = heapq.nsmallest(
                 self.max_levels, book.items(), key=lambda item: item[0]
@@ -427,6 +437,7 @@ class LocalOrderBook:
             removed = len(book) - len(retained)
             self._asks = dict(retained)
             self._pruned_ask_levels += removed
+            self._asks_depth_truncated = True
 
     def _apply_side_levels(
         self, side: str, levels: Iterable[tuple[float, float]]
@@ -454,6 +465,18 @@ class LocalOrderBook:
         else:
             self._best_ask = best
         self._trim_book_side(side)
+        current_book = self._bids if side == "bid" else self._asks
+        depth_truncated = (
+            self._bids_depth_truncated if side == "bid" else self._asks_depth_truncated
+        )
+        if depth_truncated and len(current_book) < self.max_levels:
+            self._forensics["depth_truncations"] = (
+                int(self._forensics["depth_truncations"]) + 1
+            )
+            raise OrderBookSequenceError(
+                f"{side} depth was truncated by the REST snapshot limit; "
+                "a fresh REST bootstrap is required before depth can be trusted"
+            )
 
     def snapshot(
         self, event_time_ms: int = 0, *, depth_event: dict[str, Any] | None = None
@@ -527,5 +550,7 @@ class LocalOrderBook:
         self._snapshot_seeded_at = None
         self._recent_reductions.clear()
         self._recent_reduction_expiry_heap.clear()
+        self._bids_depth_truncated = False
+        self._asks_depth_truncated = False
         self._best_bid = None
         self._best_ask = None
