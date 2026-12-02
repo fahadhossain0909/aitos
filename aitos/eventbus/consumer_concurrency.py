@@ -25,6 +25,8 @@ DEFAULT_CONSUMER_CONCURRENCY = 8
 def _bounded_read_count(batch_size: int, max_in_flight: int) -> int:
     """Never prefetch more entries into the PEL than this stream can process."""
     return max(1, min(int(batch_size), max(1, int(max_in_flight))))
+
+
 MAX_CONSUMER_CONCURRENCY = 32
 # Revisit the Pending Entries List while a consumer is running. A one-time
 # startup reclaim strands entries that were delivered just before a previous
