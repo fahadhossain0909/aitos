@@ -20,6 +20,11 @@ from .redis_bus import (
 logger = get_logger("aitos.eventbus")
 
 DEFAULT_CONSUMER_CONCURRENCY = 8
+
+
+def _bounded_read_count(batch_size: int, max_in_flight: int) -> int:
+    """Never prefetch more entries into the PEL than this stream can process."""
+    return max(1, min(int(batch_size), max(1, int(max_in_flight))))
 MAX_CONSUMER_CONCURRENCY = 32
 # Revisit the Pending Entries List while a consumer is running. A one-time
 # startup reclaim strands entries that were delivered just before a previous
@@ -96,6 +101,9 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
             try:
                 response = await handler(event)
                 handler_latency_ms = (time.perf_counter() - handler_started) * 1000.0
+                handler_samples = getattr(self, "_consumer_handler_samples_ms", None)
+                if handler_samples is not None:
+                    handler_samples.append(handler_latency_ms)
                 _record_consumer_timing(
                     "redis_consumer_handler",
                     handler_latency_ms,
@@ -272,7 +280,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                                 groupname=group,
                                 consumername=consumer,
                                 streams={stream_key: ">"},
-                                count=batch_size,
+                                count=_bounded_read_count(batch_size, max_in_flight),
                                 block=CONSUMER_BLOCK_MS,
                             )
                         finally:
