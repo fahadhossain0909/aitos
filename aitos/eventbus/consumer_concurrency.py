@@ -136,46 +136,46 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     )
                     if completion_samples is not None:
                         completion_samples.append(handler_completion_ms)
-                    _record_consumer_timing(
-                        "redis_consumer_handler",
-                        handler_latency_ms,
-                        event=event,
-                        stream=stream_key,
-                        group=group,
-                    )
-                    ack_helper = getattr(self, "_ack_with_telemetry", None)
-                    if callable(ack_helper):
-                        ack_latency_ms = await ack_helper(stream_key, group, entry_id)
-                    else:
-                        ack_started = time.perf_counter()
-                        try:
-                            await self._redis.xack(stream_key, group, entry_id)
-                        except BaseException:
-                            ack_samples = getattr(self, "_consumer_ack_samples_ms", None)
-                            if ack_samples is not None:
-                                ack_samples.append(
-                                    (time.perf_counter() - ack_started) * 1000.0
-                                )
-                            raise
-                        ack_latency_ms = (time.perf_counter() - ack_started) * 1000.0
-                    ack_samples = getattr(self, "_consumer_ack_samples_ms", None)
-                    if ack_samples is not None:
-                        ack_samples.append(ack_latency_ms)
-                    _record_consumer_timing(
-                        "redis_consumer_ack",
-                        ack_latency_ms,
-                        event=event,
-                        stream=stream_key,
-                        group=group,
-                    )
-                    self._acked_events += 1
-                    self._last_acked_at = datetime.now(timezone.utc).isoformat()
-                    if (
-                        response is not None
-                        and hasattr(response, "success")
-                        and hasattr(self, "_maybe_publish_response")
-                    ):
-                        await self._maybe_publish_response(event, response)
+                _record_consumer_timing(
+                    "redis_consumer_handler",
+                    handler_latency_ms,
+                    event=event,
+                    stream=stream_key,
+                    group=group,
+                )
+                ack_helper = getattr(self, "_ack_with_telemetry", None)
+                if callable(ack_helper):
+                    ack_latency_ms = await ack_helper(stream_key, group, entry_id)
+                else:
+                    ack_started = time.perf_counter()
+                    try:
+                        await self._redis.xack(stream_key, group, entry_id)
+                    except BaseException:
+                        ack_samples = getattr(self, "_consumer_ack_samples_ms", None)
+                        if ack_samples is not None:
+                            ack_samples.append(
+                                (time.perf_counter() - ack_started) * 1000.0
+                            )
+                        raise
+                    ack_latency_ms = (time.perf_counter() - ack_started) * 1000.0
+                ack_samples = getattr(self, "_consumer_ack_samples_ms", None)
+                if ack_samples is not None:
+                    ack_samples.append(ack_latency_ms)
+                _record_consumer_timing(
+                    "redis_consumer_ack",
+                    ack_latency_ms,
+                    event=event,
+                    stream=stream_key,
+                    group=group,
+                )
+                self._acked_events += 1
+                self._last_acked_at = datetime.now(timezone.utc).isoformat()
+                if (
+                    response is not None
+                    and hasattr(response, "success")
+                    and hasattr(self, "_maybe_publish_response")
+                ):
+                    await self._maybe_publish_response(event, response)
             except Exception as exc:
                 _record_consumer_error(
                     "redis_consumer_processing_error",
