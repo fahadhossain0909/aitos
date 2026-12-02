@@ -227,6 +227,36 @@ jobs:
           envs: AITOS_DATA_ROOT,BOOT_FREE_RESERVE_BYTES,DATA_DISK_MIN_FREE_GB,AITOS_DATA_DISK_UUID,AITOS_SUDO_PASSWORD,REDIS_PASSWORD,CLICKHOUSE_PASSWORD,NEO4J_PASSWORD,GHCR_USERNAME,GHCR_TOKEN,AITOS_RUNTIME_IMAGE,AITOS_REPO,AITOS_COMMIT
           script_path: scripts/deploy_staging_remote.sh
 
+      - name: Benchmark ClickHouse durable insert modes
+        id: clickhouse_insert_benchmark
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
+          command_timeout: 15m
+          script: |
+            set -Eeuo pipefail
+            cd /opt/aitos-staging
+            mkdir -p "$HOME/aitos-staging-audit"
+            CLICKHOUSE_USERNAME="$(sed -n 's/^CLICKHOUSE_USER=//p' .env | tail -n 1)"
+            CLICKHOUSE_PASSWORD="$(sed -n 's/^CLICKHOUSE_PASSWORD=//p' .env | tail -n 1)"
+            CLICKHOUSE_USERNAME="${CLICKHOUSE_USERNAME:-default}"
+            REPORT="$HOME/aitos-staging-audit/clickhouse-insert-benchmark.log"
+            : > "$REPORT"
+            for workers in 1 2 4; do
+              echo "=== ClickHouse insert-mode benchmark workers=$workers ===" | tee -a "$REPORT"
+              docker compose exec -T \
+                -e CLICKHOUSE_HOST=clickhouse \
+                -e CLICKHOUSE_PORT=8123 \
+                -e CLICKHOUSE_DATABASE=aitos \
+                -e CLICKHOUSE_USERNAME="$CLICKHOUSE_USERNAME" \
+                -e CLICKHOUSE_PASSWORD="$CLICKHOUSE_PASSWORD" \
+                aitos-paper python3 scripts/benchmark_clickhouse_insert_modes.py \
+                  --allow-ddl --rows 10000 --batch-size 500 \
+                  --workers "$workers" --rounds 20 --timeout 30 | tee -a "$REPORT"
+            done
+
       - name: ${{ inputs.test_profile }} staging paper validation
         id: staging_soak
         uses: appleboy/ssh-action@v1.2.5
@@ -502,7 +532,7 @@ jobs:
                 docker exec -e CLICKHOUSE_PASSWORD="$CLICKHOUSE_PASSWORD" aitos-clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --database aitos --query "SELECT table, count() AS active_parts, sum(rows) AS rows, formatReadableSize(sum(bytes_on_disk)) AS disk FROM system.parts WHERE database='aitos' AND active GROUP BY table ORDER BY active_parts DESC LIMIT 12 FORMAT PrettyCompact"
                 docker exec -e CLICKHOUSE_PASSWORD="$CLICKHOUSE_PASSWORD" aitos-clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --database aitos --query "SELECT table, count() AS active_merges, round(max(elapsed), 2) AS longest_merge_seconds FROM system.merges WHERE database='aitos' GROUP BY table ORDER BY active_merges DESC FORMAT PrettyCompact"
                 echo "--- paper market-data / decision activity (last 5m) ---"
-                docker logs --since 5m --timestamps aitos-paper 2>&1 | grep -Ei 'websocket|market.?data|aggtrade|depth|order.?book|kline|live scanner freshness|paper signal diagnostics|scanner ranking decision|trade candidate' | tail -n 60 || true
+                docker logs --since 5m --timestamps aitos-paper 2>&1 | grep -Ei 'websocket|market.?data|aggtrade|depth|order.?book|kline|scanner (symbol|cycle) performance|live scanner freshness|paper signal diagnostics|scanner ranking decision|trade candidate' | tail -n 60 || true
                 echo "--- persistent storage ---"
                 df -h /mnt/aitos-staging-data
               } | tee -a "$REPORT"
