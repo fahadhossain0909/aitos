@@ -145,6 +145,7 @@ class MarketDataBus:
         self._event_bus = event_bus
         self._local_dispatcher: MarketEventHandler | None = None
         self._local_dispatch_errors = 0
+        self._local_dispatch_slow_handlers = 0
         # Redis is durable; this bounded queue keeps scanner/cache work off the publisher path.
         self._local_dispatch_queue: asyncio.Queue[tuple[MarketEvent, float]] = (
             asyncio.Queue(maxsize=LOCAL_DISPATCH_QUEUE_CAPACITY)
@@ -250,16 +251,22 @@ class MarketDataBus:
                 handler_ms = max(0.0, time.perf_counter() - started) * 1000.0
                 self._local_dispatch_handler_samples_ms.append(handler_ms)
                 if handler_ms >= 50.0:
-                    logger.warning(
-                        "local market-data scanner dispatch exceeded latency budget",
-                        extra={
-                            "aitos_extra": {
-                                "event_id": event.event_id,
-                                "symbol": event.symbol,
-                                "handler_latency_ms": round(handler_ms, 3),
-                            }
-                        },
-                    )
+                    self._local_dispatch_slow_handlers += 1
+                    if (
+                        self._local_dispatch_slow_handlers == 1
+                        or self._local_dispatch_slow_handlers % 100 == 0
+                    ):
+                        logger.warning(
+                            "local market-data scanner dispatch exceeded latency budget",
+                            extra={
+                                "aitos_extra": {
+                                    "event_id": event.event_id,
+                                    "symbol": event.symbol,
+                                    "handler_latency_ms": round(handler_ms, 3),
+                                    "slow_handler_count": self._local_dispatch_slow_handlers,
+                                }
+                            },
+                        )
                 self._local_dispatch_queue.task_done()
             processed_since_yield += 1
             if processed_since_yield >= 32:
@@ -329,6 +336,7 @@ class MarketDataBus:
             "completed": self._local_dispatch_completed,
             "skipped_fallback_to_redis": self._local_dispatch_skipped,
             "errors": self._local_dispatch_errors,
+            "slow_handlers_over_50ms": self._local_dispatch_slow_handlers,
             "queue_wait_p50_ms": percentile(0.50),
             "queue_wait_p95_ms": percentile(0.95),
             "queue_wait_max_ms": round(samples[-1], 3) if samples else None,

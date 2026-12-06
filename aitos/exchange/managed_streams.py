@@ -63,6 +63,11 @@ class ManagedStreamSet:
         }
         self._closed = False
         self._queue_wait_samples_ms: deque[float] = deque(maxlen=2048)
+        self._queue_wait_percentiles_updated_at = 0
+        self._queue_wait_percentiles: dict[str, float | None] = {
+            "queue_wait_p50_ms": None,
+            "queue_wait_p95_ms": None,
+        }
         self._publish_queue_stats()
         self._task = asyncio.create_task(
             self._run(), name=f"aitos-managed-stream-{kind}"
@@ -102,17 +107,28 @@ class ManagedStreamSet:
         stats["queue_wait_max_ms"] = round(
             float(stats.get("queue_wait_max_ms", 0.0)), 3
         )
-        ordered_waits = sorted(self._queue_wait_samples_ms)
-        if ordered_waits:
-            stats["queue_wait_p50_ms"] = round(
-                ordered_waits[int((len(ordered_waits) - 1) * 0.50 + 0.5)], 3
-            )
-            stats["queue_wait_p95_ms"] = round(
-                ordered_waits[int((len(ordered_waits) - 1) * 0.95 + 0.5)], 3
-            )
-        else:
-            stats["queue_wait_p50_ms"] = None
-            stats["queue_wait_p95_ms"] = None
+        if count and (
+            self._queue_wait_percentiles_updated_at == 0
+            or count - self._queue_wait_percentiles_updated_at >= 64
+        ):
+            ordered_waits = sorted(self._queue_wait_samples_ms)
+            if ordered_waits:
+                self._queue_wait_percentiles = {
+                    "queue_wait_p50_ms": round(
+                        ordered_waits[
+                            int((len(ordered_waits) - 1) * 0.50 + 0.5)
+                        ],
+                        3,
+                    ),
+                    "queue_wait_p95_ms": round(
+                        ordered_waits[
+                            int((len(ordered_waits) - 1) * 0.95 + 0.5)
+                        ],
+                        3,
+                    ),
+                }
+            self._queue_wait_percentiles_updated_at = count
+        stats.update(self._queue_wait_percentiles)
         queues[self._kind] = stats
         transport["managed_queue_overflow_total"] = sum(
             int(item.get("overflow_events", 0)) for item in queues.values()
