@@ -155,10 +155,11 @@ class HealthServer:
 
         class ProbeHandler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
-                path = self.path.split("?", 1)[0]
+                path, _, query = self.path.partition("?")
                 if path in {"/health", "/ready"}:
                     status, payload = owner._health_probe_payload(
-                        strict_readiness=path == "/ready"
+                        strict_readiness=path == "/ready",
+                        compact_market_data="compact=market-data" in query,
                     )
                     body = json.dumps(payload, default=str).encode("utf-8")
                     content_type = "application/json"
@@ -566,24 +567,85 @@ class HealthServer:
                 return float("inf")
             return max(0.0, time.monotonic() - self._health_snapshot_at)
 
+    @staticmethod
+    def _compact_market_data_modules(
+        results: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Return only bounded market-data evidence needed by runtime acceptance.
+
+        Full scanner health details can contain large candidate/funnel histories.
+        The compact probe keeps the same cached evidence for ingestion, event-bus
+        and analytics persistence without serializing unrelated module state.
+        """
+        allowed_details = {
+            "data-ingestion-service": {
+                "canonical_market_data",
+                "canonical_persistence",
+            },
+            "event-bus": {
+                "market_data_e2e",
+                "runtime_contention",
+                "publisher",
+            },
+            "market-os-persistence": {"table_write_latency"},
+        }
+        compact: list[dict[str, Any]] = []
+        for item in results:
+            module_id = str(item.get("module_id") or "")
+            selected = allowed_details.get(module_id)
+            if selected is None:
+                continue
+            details = item.get("details", {})
+            details = details if isinstance(details, dict) else {}
+            compact_details = {
+                key: details[key] for key in selected if key in details
+            }
+            e2e = compact_details.get("market_data_e2e")
+            if isinstance(e2e, dict):
+                traces = e2e.get("recent_traces")
+                if isinstance(traces, list):
+                    e2e = dict(e2e)
+                    e2e["recent_traces"] = traces[-200:]
+                    compact_details["market_data_e2e"] = e2e
+            compact.append(
+                {
+                    "module_id": module_id,
+                    "status": item.get("status"),
+                    "latency_ms": item.get("latency_ms"),
+                    "last_event_time": item.get("last_event_time"),
+                    "details": compact_details,
+                }
+            )
+        return compact
+
     def _health_probe_payload(
-        self, *, strict_readiness: bool
+        self,
+        *,
+        strict_readiness: bool,
+        compact_market_data: bool = False,
     ) -> tuple[int, dict[str, Any]]:
         with self._snapshot_lock:
-            results = list(self._health_snapshot or [])
+            all_results = list(self._health_snapshot or [])
             snapshot_exists = self._health_snapshot is not None
             snapshot_at = self._health_snapshot_at
+        results = (
+            self._compact_market_data_modules(all_results)
+            if compact_market_data
+            else all_results
+        )
         age = (
             max(0.0, time.monotonic() - snapshot_at)
             if snapshot_exists and snapshot_at > 0
             else float("inf")
         )
         stale = age > HEALTH_SNAPSHOT_MAX_AGE_SECONDS
+        # Probe status remains based on every module even when the response
+        # body is compacted for the market-data acceptance consumer.
         has_unhealthy = any(
-            item["status"] == ModuleStatus.UNHEALTHY.value for item in results
+            item["status"] == ModuleStatus.UNHEALTHY.value for item in all_results
         )
         has_degraded = any(
-            item["status"] == ModuleStatus.DEGRADED.value for item in results
+            item["status"] == ModuleStatus.DEGRADED.value for item in all_results
         )
         if (
             stale
@@ -604,7 +666,8 @@ class HealthServer:
 
     async def _handle_health(self, request: web.Request) -> web.Response:
         status_code, payload = self._health_probe_payload(
-            strict_readiness=request.path == "/ready"
+            strict_readiness=request.path == "/ready",
+            compact_market_data=request.query.get("compact") == "market-data",
         )
         logger.info(
             "cached health snapshot served",
