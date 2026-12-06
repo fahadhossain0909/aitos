@@ -252,3 +252,67 @@ async def test_health_and_metrics_probes_reuse_background_snapshot():
 
     assert module.health_checks == 1
     await client.close()
+
+
+
+@pytest.mark.asyncio
+async def test_compact_market_data_health_probe_omits_large_unrelated_module_details():
+    modules = [
+        FakeModule(
+            "data-ingestion-service",
+            ModuleStatus.HEALTHY,
+            details={
+                "canonical_market_data": {"health": {"received_events": 100}},
+                "canonical_persistence": {"batch_write": {"p95_ms": 10}},
+                "unrelated_large_detail": {"payload": "x" * 100_000},
+            },
+        ),
+        FakeModule(
+            "event-bus",
+            ModuleStatus.HEALTHY,
+            details={
+                "market_data_e2e": {
+                    "event_loop": {"max_lag_ms": 10},
+                    "recent_traces": [{"topic": "market.trade", "latency_ms": i} for i in range(250)],
+                },
+                "runtime_contention": {"event_loop": {"p95_ms": 5}},
+                "publisher": {"total_latency": {"p95_ms": 10}},
+                "unrelated_large_detail": {"payload": "x" * 100_000},
+            },
+        ),
+        FakeModule(
+            "market-os-persistence",
+            ModuleStatus.HEALTHY,
+            details={"table_write_latency": {"live_analytics_events": {"p95_ms": 10}}},
+        ),
+        FakeModule(
+            "opportunity-scanner",
+            ModuleStatus.UNHEALTHY,
+            details={"directional_funnel": {"payload": "x" * 100_000}},
+        ),
+    ]
+    server = HealthServer(modules)
+    client = TestClient(TestServer(server._build_app()))
+    await client.start_server()
+
+    response = await client.get("/health?compact=market-data")
+    payload = await response.json()
+
+    assert response.status == 503
+    assert {item["module_id"] for item in payload["modules"]} == {
+        "data-ingestion-service",
+        "event-bus",
+        "market-os-persistence",
+    }
+    ingestion = next(
+        item for item in payload["modules"]
+        if item["module_id"] == "data-ingestion-service"
+    )
+    assert "canonical_market_data" in ingestion["details"]
+    assert "unrelated_large_detail" not in ingestion["details"]
+    event_bus = next(
+        item for item in payload["modules"] if item["module_id"] == "event-bus"
+    )
+    assert len(event_bus["details"]["market_data_e2e"]["recent_traces"]) == 200
+
+    await client.close()
