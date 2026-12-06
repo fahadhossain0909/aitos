@@ -74,7 +74,6 @@ async def test_rest_recovery_is_explicitly_rest():
     assert event.source is MarketSource.REST
 
 
-
 def test_managed_orderbook_wrapper_exposes_recovery_diagnostics():
     from aitos.market_data.binance_adapter import _ManagedCanonicalOrderBookStream
 
