@@ -69,9 +69,7 @@ logger = get_logger("aitos.run_live_trading")
 SCAN_INTERVAL_SECONDS = get_settings().tuning.scanner.refresh_interval_seconds
 KLINE_TIMEFRAME = "15m"
 HEALTH_SERVER_PORT = 8091
-HEALTH_PROBE_PORT = int(
-    os.getenv("AITOS_LIVE_HEALTH_PROBE_PORT", "8093")
-)
+HEALTH_PROBE_PORT = int(os.getenv("AITOS_LIVE_HEALTH_PROBE_PORT", "8093"))
 SYMBOL_FILTER_TTL_SECONDS = 300.0
 
 
