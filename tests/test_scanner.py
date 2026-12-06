@@ -674,6 +674,7 @@ async def test_iter_candidate_batches_records_timeout_and_queue_latency(event_bu
 
     runtime = scanner._scan_runtime_snapshot()
     assert runtime["timeouts"] == 1
+    assert runtime["timeout_by_stage"] == {"scanner_start": 1}
     assert runtime["completed_symbols"] == 0
     assert runtime["symbol_execution"]["count"] == 1
     assert runtime["semaphore_wait"]["count"] == 1

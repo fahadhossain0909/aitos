@@ -3019,6 +3019,12 @@ class OpportunityScanner(AITOSModule):
                             (time.perf_counter() - semaphore_started) * 1000.0
                         )
                         scan_started = time.perf_counter()
+                        stage_context: dict[str, Any] = {
+                            "stage": "scanner_start",
+                            "stage_started_at": scan_started,
+                            "last_completed_stage": None,
+                        }
+                        stage_token = _ACTIVE_SCAN_STAGE_CONTEXT.set(stage_context)
                         try:
                             result = await asyncio.wait_for(
                                 self.scan_symbol(symbol, reference_klines),
@@ -3032,33 +3038,45 @@ class OpportunityScanner(AITOSModule):
                         except Exception as exc:
                             elapsed_ms = (time.perf_counter() - scan_started) * 1000.0
                             self._scan_symbol_latency_samples_ms.append(elapsed_ms)
-                            if isinstance(exc, asyncio.TimeoutError):
+                            timeout_stage = str(stage_context.get("stage") or "unknown")
+                            stage_elapsed_ms = max(
+                                0.0,
+                                (
+                                    time.perf_counter()
+                                    - float(stage_context.get("stage_started_at", scan_started))
+                                ) * 1000.0,
+                            )
+                            is_timeout = isinstance(exc, asyncio.TimeoutError)
+                            if is_timeout:
                                 self._scan_timeout_count += 1
+                                self._scan_timeout_stage_counts[timeout_stage] = (
+                                    self._scan_timeout_stage_counts.get(timeout_stage, 0) + 1
+                                )
                             else:
                                 self._scan_exception_count += 1
+                            failure_details = {
+                                "error": str(exc)[:500],
+                                "timeout_stage": timeout_stage if is_timeout else None,
+                                "timeout_stage_elapsed_ms": round(stage_elapsed_ms, 3),
+                                "scan_elapsed_ms": round(elapsed_ms, 3),
+                                "last_completed_stage": stage_context.get("last_completed_stage"),
+                            }
                             for rejected_side in ("LONG", "SHORT"):
                                 await self._record_funnel(
                                     symbol=symbol,
                                     side=rejected_side,
                                     stage="scanner_batch",
                                     accepted=False,
-                                    reason=(
-                                        "scan_timeout"
-                                        if isinstance(exc, asyncio.TimeoutError)
-                                        else "scan_exception"
-                                    ),
-                                    details={"error": str(exc)[:500]},
+                                    reason="scan_timeout" if is_timeout else "scan_exception",
+                                    details=failure_details,
                                 )
                             logger.error(
                                 "candidate batch scan failed",
-                                extra={
-                                    "aitos_extra": {
-                                        "symbol": symbol,
-                                        "error": str(exc),
-                                    }
-                                },
+                                extra={"aitos_extra": {"symbol": symbol, **failure_details}},
                             )
                             return None
+                        finally:
+                            _ACTIVE_SCAN_STAGE_CONTEXT.reset(stage_token)
 
                 gate = getattr(self, "_aitos_adaptive_concurrency_gate", None)
                 if gate is None:
