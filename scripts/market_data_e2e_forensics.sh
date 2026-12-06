@@ -17,7 +17,7 @@ GROUP_INFO="$REPORT_DIR/consumer_groups.txt"
 : > "$SAMPLES"; : > "$HEALTH_RAW"; : > "$STREAM_LENGTHS"; : > "$STREAM_INFO"; : > "$GROUP_INFO"
 
 redis() { docker exec "$REDIS_CONTAINER" redis-cli "$@"; }
-health() { curl -fsS --max-time 5 http://127.0.0.1:8090/health; }
+health() { curl -fsS --max-time 5 http://127.0.0.1:8092/health; }
 
 printf '# AITOS Market Data E2E Forensic Report\n\n' > "$REPORT"
 printf '%s\n' "- Started UTC: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$REPORT"
