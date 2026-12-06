@@ -563,6 +563,7 @@ jobs:
                 print("delivery_latency", json.dumps(delivery_latency, sort_keys=True))
                 print("redis_execute_latency", json.dumps(publisher, sort_keys=True))
                 redis_contention = event_details.get("runtime_contention", {})
+                print("runtime_contention", json.dumps(redis_contention, sort_keys=True))
                 redis_server = redis_contention.get("redis_server", {})
                 print("redis_server_commandstats", json.dumps(redis_server.get("commandstats", {}), sort_keys=True))
                 repository_details = modules.get("market-data-repository", {})
