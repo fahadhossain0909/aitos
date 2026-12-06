@@ -97,12 +97,9 @@ async def test_redis_server_diagnostics_timeout_is_bounded():
         await _read_redis_server_info(SlowRedis(), timeout_seconds=0.001)
 
 
-
 def test_redis_commandstats_reports_interval_server_execution_time():
     class FakeEventBus:
-        _contention_commandstats_previous = {
-            "xadd": {"calls": 100, "usec": 5000}
-        }
+        _contention_commandstats_previous = {"xadd": {"calls": 100, "usec": 5000}}
 
     event_bus = FakeEventBus()
     server = {
