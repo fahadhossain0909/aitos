@@ -53,6 +53,7 @@ SCAN_INTERVAL_SECONDS = get_settings().tuning.scanner.refresh_interval_seconds
 KLINE_TIMEFRAME = "15m"
 STARTING_EQUITY_USD = 1_000.0
 HEALTH_SERVER_PORT = 8090
+HEALTH_PROBE_PORT = int(os.getenv("AITOS_HEALTH_PROBE_PORT", "8092"))
 PAPER_MIN_SCORE_THRESHOLD = 50.0
 STALE_POSITION_MAX_MARK_AGE_SECONDS = 300.0
 STALE_POSITION_MAX_HOURS = get_settings().tuning.positions.stale_position_max_hours
@@ -677,6 +678,7 @@ async def _run_paper_trading(cleanup: AsyncExitStack) -> None:
         # nosec B104 - binding all interfaces is required for the Docker health check.
         host="0.0.0.0",  # nosec B104
         port=HEALTH_SERVER_PORT,
+        health_probe_port=HEALTH_PROBE_PORT,
         console_token=os.getenv("AITOS_CONSOLE_TOKEN"),
         console_state_store=state_store,
         console_runtime_mode="paper",
