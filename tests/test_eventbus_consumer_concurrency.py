@@ -70,12 +70,17 @@ async def test_pending_reclaim_follows_xautoclaim_cursor_across_pages() -> None:
 
     reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
 
-    assert [entry_id for entry_id, _ in reclaimed] == ["1-0", "2-0", "3-0"]
+    assert [entry_id for entry_id, _ in reclaimed] == ["1-0", "2-0"]
     assert [call.kwargs["start_id"] for call in redis.xautoclaim.await_args_list] == [
         "0-0",
         "0-100",
-        "0-200",
     ]
+
+    redis.xautoclaim.reset_mock()
+    reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
+
+    assert [entry_id for entry_id, _ in reclaimed] == ["3-0"]
+    assert redis.xautoclaim.await_args.kwargs["start_id"] == "0-200"
 
 
 @pytest.mark.asyncio
