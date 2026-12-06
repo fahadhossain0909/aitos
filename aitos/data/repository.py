@@ -185,7 +185,7 @@ class MarketDataRepository(AITOSModule):
         self._insert_latency_samples_ms: dict[str, deque[float]] = defaultdict(
             lambda: deque(maxlen=512)
         )
-        self._insert_query_ids: dict[str, deque[str]] = defaultdict(
+        self._insert_correlation_ids: dict[str, deque[str]] = defaultdict(
             lambda: deque(maxlen=16)
         )
 
