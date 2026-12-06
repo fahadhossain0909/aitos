@@ -154,6 +154,7 @@ class MarketDataBus:
         self._local_dispatch_completed = 0
         self._local_dispatch_skipped = 0
         self._local_dispatch_queue_wait_ms: deque[float] = deque(maxlen=2048)
+        self._local_dispatch_handler_samples_ms: deque[float] = deque(maxlen=2048)
 
     def set_local_dispatcher(self, dispatcher: MarketEventHandler | None) -> None:
         """Attach a best-effort in-process fast path after transport acceptance.
@@ -235,15 +236,29 @@ class MarketDataBus:
     async def _run_local_dispatch_worker(self) -> None:
         while True:
             event, queued_at = await self._local_dispatch_queue.get()
+            started = time.perf_counter()
             try:
                 self._local_dispatch_queue_wait_ms.append(
-                    max(0.0, time.perf_counter() - queued_at) * 1000.0
+                    max(0.0, started - queued_at) * 1000.0
                 )
                 await self._dispatch_local(event)
                 self._local_dispatch_completed += 1
             except asyncio.CancelledError:
                 raise
             finally:
+                handler_ms = max(0.0, time.perf_counter() - started) * 1000.0
+                self._local_dispatch_handler_samples_ms.append(handler_ms)
+                if handler_ms >= 50.0:
+                    logger.warning(
+                        "local market-data scanner dispatch exceeded latency budget",
+                        extra={
+                            "aitos_extra": {
+                                "event_id": event.event_id,
+                                "symbol": event.symbol,
+                                "handler_latency_ms": round(handler_ms, 3),
+                            }
+                        },
+                    )
                 self._local_dispatch_queue.task_done()
 
     def _queue_local_dispatch(self, event: MarketEvent) -> None:
@@ -291,6 +306,17 @@ class MarketDataBus:
             )
             return round(samples[index], 3)
 
+        handler_samples = sorted(self._local_dispatch_handler_samples_ms)
+
+        def handler_percentile(fraction: float) -> float | None:
+            if not handler_samples:
+                return None
+            index = min(
+                len(handler_samples) - 1,
+                int((len(handler_samples) - 1) * fraction + 0.5),
+            )
+            return round(handler_samples[index], 3)
+
         return {
             "queue_depth": self._local_dispatch_queue.qsize(),
             "queue_capacity": self._local_dispatch_queue.maxsize,
@@ -301,6 +327,12 @@ class MarketDataBus:
             "queue_wait_p50_ms": percentile(0.50),
             "queue_wait_p95_ms": percentile(0.95),
             "queue_wait_max_ms": round(samples[-1], 3) if samples else None,
+            "handler_latency": {
+                "count": len(handler_samples),
+                "p50_ms": handler_percentile(0.50),
+                "p95_ms": handler_percentile(0.95),
+                "max_ms": round(handler_samples[-1], 3) if handler_samples else None,
+            },
         }
 
     async def shutdown_local_dispatcher(

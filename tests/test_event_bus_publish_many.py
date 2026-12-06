@@ -275,6 +275,8 @@ async def test_market_data_bus_local_dispatch_does_not_block_redis_publisher():
     snapshot = market_bus.local_dispatch_snapshot()
     assert snapshot["completed"] == 2
     assert snapshot["queue_depth"] == 0
+    assert snapshot["handler_latency"]["count"] == 2
+    assert snapshot["handler_latency"]["p95_ms"] >= 0
     await market_bus.shutdown_local_dispatcher()
 
 
