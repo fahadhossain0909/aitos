@@ -310,7 +310,6 @@ async def test_cpu_slot_is_released_when_executor_setup_fails(monkeypatch):
     assert slot._value == available_before
 
 
-
 def test_scanner_cpu_worker_budget_honors_staging_environment_override(monkeypatch):
     import os
 
