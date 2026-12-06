@@ -389,7 +389,8 @@ def check_trading_summary():
             CLICKHOUSE_CONTAINER,
             "clickhouse-client",
             "--query",
-            "SELECT table, sum(toUInt64OrZero(toString(rows))) FROM system.parts WHERE active AND database='aitos' "
+            "SELECT table, sum(toUInt64OrZero(toString(rows))) "
+            "FROM system.parts WHERE active AND database='aitos' "
             "GROUP BY table ORDER BY sum(toUInt64OrZero(toString(rows))) DESC",
         ],
         timeout=90,
