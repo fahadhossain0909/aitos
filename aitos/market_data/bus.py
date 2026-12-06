@@ -136,6 +136,7 @@ def market_event_from_wire(payload: dict[str, Any]) -> MarketEvent:
 MarketEventHandler = Callable[[MarketEvent], Awaitable[Any]]
 logger = logging.getLogger(__name__)
 LOCAL_DISPATCH_QUEUE_CAPACITY = 4096
+LOCAL_DISPATCH_YIELD_BUDGET_SECONDS = 0.005
 
 
 class MarketDataBus:
@@ -236,6 +237,7 @@ class MarketDataBus:
 
     async def _run_local_dispatch_worker(self) -> None:
         processed_since_yield = 0
+        last_yield_at = time.perf_counter()
         while True:
             event, queued_at = await self._local_dispatch_queue.get()
             started = time.perf_counter()
@@ -269,8 +271,13 @@ class MarketDataBus:
                         )
                 self._local_dispatch_queue.task_done()
             processed_since_yield += 1
-            if processed_since_yield >= 32:
+            elapsed_since_yield = time.perf_counter() - last_yield_at
+            if (
+                processed_since_yield >= 32
+                or elapsed_since_yield >= LOCAL_DISPATCH_YIELD_BUDGET_SECONDS
+            ):
                 processed_since_yield = 0
+                last_yield_at = time.perf_counter()
                 await asyncio.sleep(0)
 
     def _queue_local_dispatch(self, event: MarketEvent) -> None:
