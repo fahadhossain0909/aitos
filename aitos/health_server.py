@@ -597,9 +597,7 @@ class HealthServer:
                 continue
             details = item.get("details", {})
             details = details if isinstance(details, dict) else {}
-            compact_details = {
-                key: details[key] for key in selected if key in details
-            }
+            compact_details = {key: details[key] for key in selected if key in details}
             e2e = compact_details.get("market_data_e2e")
             if isinstance(e2e, dict):
                 traces = e2e.get("recent_traces")
