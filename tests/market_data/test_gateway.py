@@ -515,7 +515,7 @@ async def test_gateway_requeues_failed_batch_ahead_of_newer_events_without_dropp
             if self.fail:
                 self.fail = False
                 raise asyncio.TimeoutError()
-    
+
     publisher = FailOnceBatchPublisher()
     gateway = MarketDataGateway(
         "binance",
