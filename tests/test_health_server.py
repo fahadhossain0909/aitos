@@ -318,3 +318,46 @@ async def test_compact_market_data_health_probe_omits_large_unrelated_module_det
     assert len(event_bus["details"]["market_data_e2e"]["recent_traces"]) == 200
 
     await client.close()
+
+
+
+@pytest.mark.asyncio
+async def test_independent_probe_listener_serves_compact_market_data_health():
+    import asyncio
+    import json
+    import time
+    import urllib.request
+
+    server = HealthServer([], health_probe_port=0)
+    server._health_snapshot = [
+        {
+            "module_id": "data-ingestion-service",
+            "status": ModuleStatus.HEALTHY.value,
+            "details": {"canonical_market_data": {"health": {"received_events": 1}}},
+        },
+        {
+            "module_id": "opportunity-scanner",
+            "status": ModuleStatus.HEALTHY.value,
+            "details": {"directional_funnel": {"payload": "x" * 100_000}},
+        },
+    ]
+    server._health_snapshot_at = time.monotonic()
+    server._start_probe_listener()
+    port = server._probe_server.server_address[1]
+
+    def fetch_probe():
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/health?compact=market-data", timeout=2
+        ) as response:
+            return response.status, json.loads(response.read())
+
+    try:
+        status, payload = await asyncio.to_thread(fetch_probe)
+    finally:
+        await server._stop_probe_listener()
+
+    assert status == 200
+    assert [item["module_id"] for item in payload["modules"]] == [
+        "data-ingestion-service"
+    ]
+    assert "directional_funnel" not in payload["modules"][0]["details"]
