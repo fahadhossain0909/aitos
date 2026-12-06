@@ -6,6 +6,7 @@ import asyncio
 import json
 import math
 import time
+import uuid
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from typing import Any
@@ -183,6 +184,9 @@ class MarketDataRepository(AITOSModule):
         self._last_event_time: str | None = None
         self._insert_latency_samples_ms: dict[str, deque[float]] = defaultdict(
             lambda: deque(maxlen=512)
+        )
+        self._insert_query_ids: dict[str, deque[str]] = defaultdict(
+            lambda: deque(maxlen=16)
         )
 
     @property
@@ -773,12 +777,19 @@ class MarketDataRepository(AITOSModule):
             batch = rows[offset : offset + self._batch_size]
             # Canonical persistence ACKs are issued only after ClickHouse has
             # flushed the async insert. Never fall back to fire-and-forget.
+            query_id = f"aitos:{table}:{uuid.uuid4().hex}"
+            query_ids = getattr(self, "_insert_query_ids", None)
+            if query_ids is None:
+                query_ids = defaultdict(lambda: deque(maxlen=16))
+                self._insert_query_ids = query_ids
+            query_ids[table].append(query_id)
             started = time.perf_counter()
             try:
                 await self._client.insert(
                     table,
                     batch,
                     column_names=column_names,
+                    query_id=query_id,
                     settings={
                         "async_insert": 1,
                         "wait_for_async_insert": 1,
@@ -806,11 +817,14 @@ class MarketDataRepository(AITOSModule):
                 )
                 return round(ordered[index], 3)
 
+            query_ids = getattr(self, "_insert_query_ids", {}).get(table, ())
             result[table] = {
                 "count": len(ordered),
                 "p50_ms": percentile(0.50),
                 "p95_ms": percentile(0.95),
                 "max_ms": round(ordered[-1], 3) if ordered else None,
+                "last_query_id": query_ids[-1] if query_ids else None,
+                "recent_query_ids": list(query_ids),
             }
         return result
 

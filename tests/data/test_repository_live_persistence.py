@@ -30,6 +30,7 @@ class FakeClient:
     def __init__(self) -> None:
         self.inserts = []
         self.insert_settings = []
+        self.insert_query_ids = []
         self.queries = []
 
     async def query(self, sql, parameters, settings):
@@ -41,9 +42,12 @@ class FakeClient:
             ],
         )
 
-    async def insert(self, table, rows, column_names, settings=None):
+    async def insert(
+        self, table, rows, column_names, settings=None, query_id=None
+    ):
         self.inserts.append((table, rows, column_names))
         self.insert_settings.append(settings)
+        self.insert_query_ids.append(query_id)
 
 
 @pytest.mark.asyncio
@@ -245,3 +249,12 @@ async def test_insert_rows_records_client_round_trip_latency():
     assert metrics["trade_ticks"]["count"] == 1
     assert metrics["trade_ticks"]["p50_ms"] >= 0
     assert metrics["trade_ticks"]["p95_ms"] >= 0
+    assert metrics["trade_ticks"]["last_query_id"].startswith(
+        "aitos:trade_ticks:"
+    )
+    assert metrics["trade_ticks"]["recent_query_ids"] == [
+        metrics["trade_ticks"]["last_query_id"]
+    ]
+    assert repo._client.insert_query_ids == [
+        metrics["trade_ticks"]["last_query_id"]
+    ]
