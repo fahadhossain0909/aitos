@@ -34,7 +34,6 @@ def test_runtime_contention_empty_percentiles_are_explicit():
     assert result["percentile_sample_count"] == 0
 
 
-
 @pytest.mark.asyncio
 async def test_redis_server_diagnostics_use_one_bounded_info_call():
     class FakeRedis:

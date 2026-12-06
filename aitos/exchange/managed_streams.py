@@ -115,9 +115,7 @@ class ManagedStreamSet:
             if ordered_waits:
                 self._queue_wait_percentiles = {
                     "queue_wait_p50_ms": round(
-                        ordered_waits[
-                            int((len(ordered_waits) - 1) * 0.50 + 0.5)
-                        ],
+                        ordered_waits[int((len(ordered_waits) - 1) * 0.50 + 0.5)],
                         3,
                     ),
                     "queue_wait_p95_ms": round(

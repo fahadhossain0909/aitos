@@ -143,9 +143,7 @@ async def _watchdog(event_bus: Any) -> None:
                 # The watchdog task cannot run while the loop is blocked. A
                 # separate faulthandler timer captures the synchronous stack
                 # from another thread if a stall lasts beyond this threshold.
-                faulthandler.dump_traceback_later(
-                    stall_timeout, repeat=False
-                )
+                faulthandler.dump_traceback_later(stall_timeout, repeat=False)
             await asyncio.sleep(interval)
             if stall_timeout > 0:
                 faulthandler.cancel_dump_traceback_later()
@@ -232,9 +230,10 @@ def _install_eventbus(cls: type[Any]) -> None:
         details = dict(status.details)
         redis = getattr(self, "_redis", None)
         server: dict[str, Any] = {}
-        if redis is not None and getattr(
-            status.status, "value", status.status
-        ) == "healthy":
+        if (
+            redis is not None
+            and getattr(status.status, "value", status.status) == "healthy"
+        ):
             try:
                 server = await _read_redis_server_info(redis)
             except Exception as exc:
