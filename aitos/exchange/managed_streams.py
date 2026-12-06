@@ -271,6 +271,9 @@ class ManagedOrderBookStream:
         self._bootstrap_retry_at: dict[str, float] = {}
         self._bootstrap_backoff: dict[str, float] = {}
         self._last_frame_timing: dict[str, float] = {}
+        self._reconnect_started_at_by_symbol: dict[str, float] = {}
+        self._reconnect_recovery_by_symbol: dict[str, dict[str, float | int]] = {}
+        self._reconnect_count = 0
         self._lock = asyncio.Lock()
 
         def to_stream(symbol: str) -> str:
@@ -342,10 +345,53 @@ class ManagedOrderBookStream:
     async def __aiter__(self) -> ManagedOrderBookStream:
         return self
 
+    def _record_reconnect_recovery(self, symbol: str) -> None:
+        started = self._reconnect_started_at_by_symbol.pop(symbol, None)
+        if started is None:
+            return
+        elapsed_ms = max(0.0, time.monotonic() - started) * 1000.0
+        previous = self._reconnect_recovery_by_symbol.get(symbol, {})
+        self._reconnect_recovery_by_symbol[symbol] = {
+            "count": int(previous.get("count", 0)) + 1,
+            "last_recovery_ms": round(elapsed_ms, 3),
+        }
+
+    def forensics_snapshot(self) -> dict[str, Any]:
+        return {
+            "reconnect_count": self._reconnect_count,
+            "reconnect_recovery_by_symbol": {
+                symbol: {
+                    "count": int(metrics.get("count", 0)),
+                    "last_recovery_ms": metrics.get("last_recovery_ms"),
+                    "pending": symbol in self._reconnect_started_at_by_symbol,
+                }
+                for symbol, metrics in self._reconnect_recovery_by_symbol.items()
+            } | {
+                symbol: {
+                    "count": 0,
+                    "last_recovery_ms": None,
+                    "pending": True,
+                }
+                for symbol in self._reconnect_started_at_by_symbol
+                if symbol not in self._reconnect_recovery_by_symbol
+            },
+            "books": {
+                symbol: book.forensics_snapshot()
+                for symbol, book in self._books.items()
+            },
+        }
+
     async def __anext__(self) -> OrderBookSnapshot:
         while True:
             data, stream_name = await self._stream_set.__anext__()
             if data is None:
+                if stream_name == "__reconnect__":
+                    self._reconnect_count += 1
+                    reconnect_started = time.monotonic()
+                    for symbol in self._symbols:
+                        self._reconnect_started_at_by_symbol[symbol] = (
+                            reconnect_started
+                        )
                 continue
             timing = data.get("_aitos_ws_frame_timing", {})
             self._last_frame_timing = dict(timing) if isinstance(timing, dict) else {}
@@ -390,6 +436,7 @@ class ManagedOrderBookStream:
                     self._bootstrap_backoff[symbol] = min(delay * 2.0, 30.0)
                     continue
             if snapshot is not None:
+                self._record_reconnect_recovery(symbol)
                 return snapshot
 
     @property

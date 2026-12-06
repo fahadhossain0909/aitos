@@ -73,6 +73,8 @@ async def connect_raw_dynamic(
         ws = None
         subscription_task: asyncio.Task | None = None
         termination_class = "unknown"
+        disconnect_error_type: str | None = None
+        disconnect_error: str | None = None
         connection_started_monotonic: float | None = None
         try:
             started_at = _now_iso()
@@ -308,6 +310,8 @@ async def connect_raw_dynamic(
                 extra={"aitos_extra": {"stage": "lifecycle_rotation", "label": label}},
             )
         except Exception as exc:
+            disconnect_error_type = type(exc).__name__
+            disconnect_error = str(exc)[:500]
             close_code = getattr(ws, "close_code", None)
             termination_class = (
                 "connect_failure"
@@ -332,6 +336,8 @@ async def connect_raw_dynamic(
                         if termination_class == "remote_clean_close"
                         else "error"
                     ),
+                    "last_disconnect_error_type": disconnect_error_type,
+                    "last_disconnect_error": disconnect_error,
                     "last_close_code": getattr(ws, "close_code", None),
                     "last_close_reason": getattr(ws, "close_reason", None),
                     "last_disconnect_class": termination_class,
@@ -374,6 +380,8 @@ async def connect_raw_dynamic(
                 stream_stats = transport.setdefault(
                     "managed_connections", {}
                 ).setdefault(label, {})
+                stream_stats["last_disconnect_error_type"] = disconnect_error_type
+                stream_stats["last_disconnect_error"] = disconnect_error
                 stream_stats["close_count"] = (
                     int(stream_stats.get("close_count", 0)) + 1
                 )

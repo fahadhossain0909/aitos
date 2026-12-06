@@ -695,9 +695,15 @@ class OpportunityScanner(AITOSModule):
                 self._tuning.analysis.expensive_analysis_concurrency,
                 self._tuning.hardware.cpu_worker_budget,
             ),
-            "semaphore_wait": self._scan_latency_summary(self._scan_semaphore_wait_samples_ms),
-            "symbol_execution": self._scan_latency_summary(self._scan_symbol_latency_samples_ms),
-            "batch_execution": self._scan_latency_summary(self._scan_batch_latency_samples_ms),
+            "semaphore_wait": self._scan_latency_summary(
+                self._scan_semaphore_wait_samples_ms
+            ),
+            "symbol_execution": self._scan_latency_summary(
+                self._scan_symbol_latency_samples_ms
+            ),
+            "batch_execution": self._scan_latency_summary(
+                self._scan_batch_latency_samples_ms
+            ),
         }
 
     async def health_check(self) -> HealthStatus:
