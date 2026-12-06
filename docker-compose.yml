@@ -117,6 +117,7 @@ services:
       - "${MODEL_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/models}:/models"
     environment:
       REDIS_HOST: redis
+      AITOS_PAPER_HEALTH_PROBE_PORT: "8092"
       MODEL_DATA_DIR: /models
       REDIS_MAX_CONNECTIONS: "256"
       CLICKHOUSE_HOST: clickhouse
@@ -245,7 +246,7 @@ services:
     user: "${AITOS_UID:-1000}:${AITOS_GID:-1000}"
     command: ["python3", "run_live_trading.py"]
     env_file: [.env]
-    environment: {MODEL_DATA_DIR: /models, REDIS_HOST: redis, CLICKHOUSE_HOST: clickhouse, NEO4J_URI: bolt://neo4j:7687}
+    environment: {MODEL_DATA_DIR: /models, REDIS_HOST: redis, CLICKHOUSE_HOST: clickhouse, NEO4J_URI: bolt://neo4j:7687, AITOS_LIVE_HEALTH_PROBE_PORT: "8093"}
     volumes: ["${MODEL_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/models}:/models"]
     ports: ["127.0.0.1:8091:8091", "127.0.0.1:8093:8093"]
     mem_limit: "${AITOS_TRADING_MEM_LIMIT:-2g}"
