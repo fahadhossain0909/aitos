@@ -95,6 +95,7 @@ _ACTIVE_SCAN_STAGE_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
     "aitos_scan_stage_context", default=None
 )
 
+
 def _set_active_scan_stage(stage: str) -> None:
     context = _ACTIVE_SCAN_STAGE_CONTEXT.get()
     if context is not None:
