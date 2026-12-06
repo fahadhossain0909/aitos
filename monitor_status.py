@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 
 PROJECT_DIR = Path(r"C:\aitos")
-HEALTH_URL = "http://localhost:8090/health"
+HEALTH_URL = "http://localhost:8092/health"
 COMPOSE_PROFILES = ["--profile", "observability"]
 
 # See monitor_aitos.py: a few tmp_insert_* dirs are normal while async inserts

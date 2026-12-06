@@ -44,7 +44,7 @@ EXPECTED_CONTAINERS = (
     "aitos-learning",
     "aitos-storage-maintenance",
 )
-HEALTH_URL = "http://127.0.0.1:8090/health"
+HEALTH_URL = "http://127.0.0.1:8092/health"
 DATAFLOW_URL = "http://127.0.0.1:8090/data-flow"
 POSITIONS_URL = "http://127.0.0.1:8090/position-lifecycle"
 LOG_TAIL_LINES = 400
