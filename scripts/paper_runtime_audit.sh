@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-HEALTH_URL="${AITOS_HEALTH_URL:-http://127.0.0.1:8092/health}"
+HEALTH_URL="${AITOS_HEALTH_URL:-http://127.0.0.1:8092/health?compact=market-data}"
 METRICS_URL="${AITOS_METRICS_URL:-http://127.0.0.1:8092/metrics}"
 MAX_LOG_MB="${AITOS_MAX_LOG_MB:-512}"
 MIN_DISK_FREE_GB="${AITOS_MIN_DISK_FREE_GB:-10}"
