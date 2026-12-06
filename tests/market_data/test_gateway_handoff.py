@@ -43,7 +43,7 @@ def test_full_queue_keeps_newest_event_without_unbounded_growth():
 
 
 @pytest.mark.asyncio
-async def test_failed_publish_is_dropped_instead_of_requeued():
+async def test_failed_publish_is_requeued_without_dropping_the_original_event():
     calls = 0
 
     async def publisher(_):
@@ -54,13 +54,15 @@ async def test_failed_publish_is_dropped_instead_of_requeued():
     gateway = MarketDataGateway("binance", "usd_m_futures", publisher)
     gateway.begin_connect()
     gateway.mark_connected()
-    assert gateway.accept(event()) is True
+    item = event()
+    assert gateway.accept(item) is True
     with pytest.raises(RuntimeError):
         await gateway.drain_once()
     assert calls == 1
-    assert gateway.queue.qsize() == 0
+    assert gateway.queue.qsize() == 1
+    assert gateway.queue._queue._queue[0] is item
     assert gateway.snapshot()["health"]["publish_errors"] == 1
-    assert gateway.snapshot()["health"]["dropped_events"] == 1
+    assert gateway.snapshot()["health"]["dropped_events"] == 0
 
 
 @pytest.mark.asyncio
