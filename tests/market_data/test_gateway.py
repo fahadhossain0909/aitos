@@ -549,4 +549,4 @@ async def test_gateway_requeues_failed_batch_ahead_of_newer_events_without_dropp
     assert await gateway.drain_once() is True
     assert publisher.attempts == [[1, 2], [1, 2]]
     assert gateway.queue.qsize() == 0
-    assert gateway.health.snapshot()["published_events"] == 2
+    assert gateway.health.published_events == 2
