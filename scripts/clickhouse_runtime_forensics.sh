@@ -53,6 +53,17 @@ WHERE event_time >= now() - INTERVAL $WINDOW_MINUTES MINUTE
   AND query_duration_ms >= 100
 ORDER BY query_duration_ms DESC LIMIT 100"
 
+query "Recent insert query IDs" "
+SELECT event_time, query_id, query_duration_ms, written_rows,
+       formatReadableSize(written_bytes) AS written_bytes,
+       left(normalizeQuery(query), 300) AS query
+FROM system.query_log
+WHERE event_time >= now() - INTERVAL $WINDOW_MINUTES MINUTE
+  AND type = 'QueryFinish'
+  AND current_database = 'aitos'
+  AND positionCaseInsensitive(query, 'INSERT') > 0
+ORDER BY event_time DESC LIMIT 200"
+
 if "${CLIENT[@]}" --query "EXISTS TABLE system.asynchronous_insert_log" 2>/dev/null | grep -q '^1$'; then
   query "Recent asynchronous insert outcomes" "
   SELECT event_time, database, table, status, flush_time,
