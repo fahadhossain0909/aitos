@@ -100,7 +100,6 @@ async def test_managed_queue_preserves_websocket_frame_timing(monkeypatch):
     await stream.aclose()
 
 
-
 @pytest.mark.asyncio
 async def test_managed_orderbook_reports_reconnect_recovery_and_sequence_gap_metrics():
     adapter = _FakeAdapter([])

@@ -366,7 +366,8 @@ class ManagedOrderBookStream:
                     "pending": symbol in self._reconnect_started_at_by_symbol,
                 }
                 for symbol, metrics in self._reconnect_recovery_by_symbol.items()
-            } | {
+            }
+            | {
                 symbol: {
                     "count": 0,
                     "last_recovery_ms": None,
@@ -389,9 +390,7 @@ class ManagedOrderBookStream:
                     self._reconnect_count += 1
                     reconnect_started = time.monotonic()
                     for symbol in self._symbols:
-                        self._reconnect_started_at_by_symbol[symbol] = (
-                            reconnect_started
-                        )
+                        self._reconnect_started_at_by_symbol[symbol] = reconnect_started
                 continue
             timing = data.get("_aitos_ws_frame_timing", {})
             self._last_frame_timing = dict(timing) if isinstance(timing, dict) else {}
