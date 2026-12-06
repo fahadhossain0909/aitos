@@ -777,24 +777,28 @@ class MarketDataRepository(AITOSModule):
             batch = rows[offset : offset + self._batch_size]
             # Canonical persistence ACKs are issued only after ClickHouse has
             # flushed the async insert. Never fall back to fire-and-forget.
-            query_id = f"aitos:{table}:{uuid.uuid4().hex}"
-            query_ids = getattr(self, "_insert_query_ids", None)
-            if query_ids is None:
-                query_ids = defaultdict(lambda: deque(maxlen=16))
-                self._insert_query_ids = query_ids
-            query_ids[table].append(query_id)
+            # clickhouse-connect AsyncClient.insert() does not accept the
+            # query_id keyword (unlike some synchronous/query APIs). Keep a
+            # per-insert correlation token in ClickHouse's query log comment
+            # instead of passing an unsupported keyword and failing every batch.
+            correlation_id = f"aitos:{table}:{uuid.uuid4().hex}"
+            correlation_ids = getattr(self, "_insert_correlation_ids", None)
+            if correlation_ids is None:
+                correlation_ids = defaultdict(lambda: deque(maxlen=16))
+                self._insert_correlation_ids = correlation_ids
+            correlation_ids[table].append(correlation_id)
             started = time.perf_counter()
             try:
                 await self._client.insert(
                     table,
                     batch,
                     column_names=column_names,
-                    query_id=query_id,
                     settings={
                         "async_insert": 1,
                         "wait_for_async_insert": 1,
                         "async_insert_use_adaptive_busy_timeout": 1,
                         "async_insert_busy_timeout_ms": CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
+                        "log_comment": correlation_id,
                     },
                 )
             finally:
@@ -817,14 +821,18 @@ class MarketDataRepository(AITOSModule):
                 )
                 return round(ordered[index], 3)
 
-            query_ids = getattr(self, "_insert_query_ids", {}).get(table, ())
+            correlation_ids = getattr(self, "_insert_correlation_ids", {}).get(
+                table, ()
+            )
             result[table] = {
                 "count": len(ordered),
                 "p50_ms": percentile(0.50),
                 "p95_ms": percentile(0.95),
                 "max_ms": round(ordered[-1], 3) if ordered else None,
-                "last_query_id": query_ids[-1] if query_ids else None,
-                "recent_query_ids": list(query_ids),
+                "last_correlation_id": (
+                    correlation_ids[-1] if correlation_ids else None
+                ),
+                "recent_correlation_ids": list(correlation_ids),
             }
         return result
 
