@@ -38,7 +38,7 @@ def test_staging_soak_embedded_python_is_syntactically_valid():
         encoding="utf-8"
     )
     command = (
-        "if ! curl -fsS http://127.0.0.1:8090/health | "
+        "if ! curl -fsS http://127.0.0.1:8092/health | "
         'REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c \''
     )
     source = workflow.split(command, 1)[1].split("\n                '; then", 1)[0]
