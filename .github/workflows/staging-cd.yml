@@ -383,9 +383,9 @@ jobs:
                     exit 1
                   fi
                 done
-                curl -fsS http://127.0.0.1:8090/health >/dev/null
+                curl -fsS http://127.0.0.1:8092/health >/dev/null
                 echo "paper_health=ok"
-                curl -fsS http://127.0.0.1:8090/metrics | grep -E '^(process_cpu_seconds_total|process_resident_memory_bytes|python_gc_objects_collected_total)' | head -n 12 || true
+                curl -fsS --max-time 5 http://127.0.0.1:8090/metrics | grep -E '^(process_cpu_seconds_total|process_resident_memory_bytes|python_gc_objects_collected_total)' | head -n 12 || true
                 echo "--- host resource usage ---"
                 uptime
                 free -h
@@ -394,7 +394,7 @@ jobs:
                 echo "--- container resource usage ---"
                 docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}'
                 echo "--- market-data, event-loop and persistence acceptance telemetry ---"
-                if ! curl -fsS http://127.0.0.1:8090/health | REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c '
+                if ! curl -fsS http://127.0.0.1:8092/health | REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c '
                 import json, os, subprocess, sys
                 data = json.load(sys.stdin)
                 modules = {item.get("module_id"): item.get("details", {}) for item in data.get("modules", [])}
@@ -562,6 +562,15 @@ jobs:
                 print("handler_completion_latency", json.dumps(handler_completion_latency, sort_keys=True))
                 print("delivery_latency", json.dumps(delivery_latency, sort_keys=True))
                 print("redis_execute_latency", json.dumps(publisher, sort_keys=True))
+                redis_contention = event_details.get("runtime_contention", {})
+                redis_server = redis_contention.get("redis_server", {})
+                print("redis_server_commandstats", json.dumps(redis_server.get("commandstats", {}), sort_keys=True))
+                repository_details = modules.get("market-data-repository", {})
+                print("clickhouse_insert_latency_by_table", json.dumps(repository_details.get("insert_latency_by_table", {}), sort_keys=True))
+                scanner_details = modules.get("opportunity-scanner", {})
+                scan_runtime = scanner_details.get("scan_runtime", {})
+                print("scanner_timeout_by_stage", json.dumps(scan_runtime.get("timeout_by_stage", {}), sort_keys=True))
+                print("orderbook_recovery", json.dumps(transport.get("orderbook_recovery", {}), sort_keys=True))
                 if checks:
                     raise SystemExit("SOAK ACCEPTANCE BLOCKED: " + "; ".join(checks))
                 print("market_data_persistence_latency_acceptance=PASS")
@@ -630,7 +639,7 @@ jobs:
                 docker logs --tail 400 --timestamps "$container" 2>&1 || true
               done
               echo "=== paper health ==="
-              curl -v --max-time 10 http://127.0.0.1:8090/health 2>&1 || true
+              curl -v --max-time 10 http://127.0.0.1:8092/health 2>&1 || true
               echo "=== host resources ==="
               free -h
               df -h /

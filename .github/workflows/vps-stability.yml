@@ -109,8 +109,8 @@ jobs:
             curl -fsS --max-time 10 http://127.0.0.1:7474/ >/dev/null
 
             echo '=== Paper runtime APIs ==='
-            curl -fsS --max-time 10 http://127.0.0.1:8090/health
-            curl -fsS --max-time 10 http://127.0.0.1:8090/metrics >/dev/null
+            curl -fsS --max-time 10 http://127.0.0.1:8092/health
+            curl -fsS --max-time 10 http://127.0.0.1:8092/metrics >/dev/null
 
             echo '=== Recent scanner activity (observational) ==='
             docker logs --since 60m aitos-paper 2>&1 | grep -E 'live scanner freshness|paper signal diagnostics|scanner score breakdown|scanner ranking decision|trade candidate' | tail -n 80 || true
