@@ -66,7 +66,7 @@ ORDER BY event_time DESC LIMIT 200"
 
 if "${CLIENT[@]}" --query "EXISTS TABLE system.asynchronous_insert_log" 2>/dev/null | grep -q '^1$'; then
   query "Recent asynchronous insert outcomes" "
-  SELECT event_time, database, table, status, flush_time,
+  SELECT event_time, query_id, database, table, status, flush_time,
          rows, bytes, exception
   FROM system.asynchronous_insert_log
   WHERE event_time >= now() - INTERVAL $WINDOW_MINUTES MINUTE
