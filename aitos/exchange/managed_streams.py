@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -61,6 +62,7 @@ class ManagedStreamSet:
             "last_overflow_at": None,
         }
         self._closed = False
+        self._queue_wait_samples_ms: deque[float] = deque(maxlen=2048)
         self._publish_queue_stats()
         self._task = asyncio.create_task(
             self._run(), name=f"aitos-managed-stream-{kind}"
@@ -100,6 +102,17 @@ class ManagedStreamSet:
         stats["queue_wait_max_ms"] = round(
             float(stats.get("queue_wait_max_ms", 0.0)), 3
         )
+        ordered_waits = sorted(self._queue_wait_samples_ms)
+        if ordered_waits:
+            stats["queue_wait_p50_ms"] = round(
+                ordered_waits[int((len(ordered_waits) - 1) * 0.50 + 0.5)], 3
+            )
+            stats["queue_wait_p95_ms"] = round(
+                ordered_waits[int((len(ordered_waits) - 1) * 0.95 + 0.5)], 3
+            )
+        else:
+            stats["queue_wait_p50_ms"] = None
+            stats["queue_wait_p95_ms"] = None
         queues[self._kind] = stats
         transport["managed_queue_overflow_total"] = sum(
             int(item.get("overflow_events", 0)) for item in queues.values()
@@ -227,6 +240,7 @@ class ManagedStreamSet:
         self._queue_stats["queue_wait_max_ms"] = max(
             float(self._queue_stats["queue_wait_max_ms"]), waited_ms
         )
+        self._queue_wait_samples_ms.append(waited_ms)
         self._publish_queue_stats()
         return data, stream_name
 
