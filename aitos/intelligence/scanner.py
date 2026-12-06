@@ -155,18 +155,27 @@ async def _timed_scanner_await(
         result = await awaitable
     except asyncio.CancelledError:
         _record_scanner_stage(
-            stage, symbol, (time.perf_counter() - started) * 1000.0,
-            failed=True, extra={**(extra or {}), "cancelled": True},
+            stage,
+            symbol,
+            (time.perf_counter() - started) * 1000.0,
+            failed=True,
+            extra={**(extra or {}), "cancelled": True},
         )
         raise
     except Exception:
         _record_scanner_stage(
-            stage, symbol, (time.perf_counter() - started) * 1000.0,
-            failed=True, extra=extra,
+            stage,
+            symbol,
+            (time.perf_counter() - started) * 1000.0,
+            failed=True,
+            extra=extra,
         )
         raise
     _record_scanner_stage(
-        stage, symbol, (time.perf_counter() - started) * 1000.0, extra=extra
+        stage,
+        symbol,
+        (time.perf_counter() - started) * 1000.0,
+        extra=extra
     )
     context = _ACTIVE_SCAN_STAGE_CONTEXT.get()
     if context is not None:
@@ -189,17 +198,25 @@ async def _timed_scanner_context(
         value, cache_status = await cache.get_or_fetch_with_status(symbol, fetch)
     except asyncio.CancelledError:
         _record_scanner_stage(
-            stage, symbol, (time.perf_counter() - started) * 1000.0,
-            failed=True, extra={"cancelled": True},
+            stage,
+            symbol,
+            (time.perf_counter() - started) * 1000.0,
+            failed=True,
+            extra={"cancelled": True},
         )
         raise
     except Exception:
         _record_scanner_stage(
-            stage, symbol, (time.perf_counter() - started) * 1000.0, failed=True
+            stage,
+            symbol,
+            (time.perf_counter() - started) * 1000.0,
+            failed=True
         )
         raise
     _record_scanner_stage(
-        stage, symbol, (time.perf_counter() - started) * 1000.0,
+        stage,
+        symbol,
+        (time.perf_counter() - started) * 1000.0,
         extra={"cache_status": cache_status},
     )
     context = _ACTIVE_SCAN_STAGE_CONTEXT.get()
@@ -3043,8 +3060,13 @@ class OpportunityScanner(AITOSModule):
                                 0.0,
                                 (
                                     time.perf_counter()
-                                    - float(stage_context.get("stage_started_at", scan_started))
-                                ) * 1000.0,
+                                    - float(
+                                        stage_context.get(
+                                            "stage_started_at", scan_started
+                                        )
+                                    )
+                                )
+                                * 1000.0,
                             )
                             is_timeout = isinstance(exc, asyncio.TimeoutError)
                             if is_timeout:
@@ -3073,7 +3095,9 @@ class OpportunityScanner(AITOSModule):
                                     stage="scanner_batch",
                                     accepted=False,
                                     reason=(
-                                        "scan_timeout" if is_timeout else "scan_exception"
+                                        "scan_timeout"
+                                        if is_timeout
+                                        else "scan_exception"
                                     ),
                                     details=failure_details,
                                 )
