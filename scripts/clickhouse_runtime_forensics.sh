@@ -36,7 +36,7 @@ FROM system.merges ORDER BY elapsed DESC LIMIT 50"
 
 query "Active parts by table" "
 SELECT database, table, count() AS active_parts,
-       sum(rows) AS rows,
+       sum(toUInt64OrZero(toString(rows))) AS rows,
        formatReadableSize(sum(bytes_on_disk)) AS bytes_on_disk,
        max(modification_time) AS latest_part
 FROM system.parts WHERE active
