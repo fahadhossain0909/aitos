@@ -26,6 +26,14 @@ def test_staging_rollback_preflight_requires_a_healthy_current_image():
     assert "Refusing deployment." in workflow
 
 
+def test_rollback_skips_when_preflight_failed_before_runtime_mutation():
+    script = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
+
+    skip_guard = script.index("No rollback state was recorded")
+    image_validation = script.index('if [[ ! "$IMAGE" =~')
+    assert skip_guard < image_validation
+
+
 def test_rollback_verifies_immutable_image_before_health_wait():
     script = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
 
