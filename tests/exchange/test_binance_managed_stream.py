@@ -312,3 +312,25 @@ async def test_orderbook_reconnect_invalidates_old_book_and_reseeds_before_publi
     assert diagnostics["reconnect_recovery_by_symbol"]["BTCUSDT"]["pending"] is False
     assert diagnostics["books"]["BTCUSDT"]["recovery_success_count"] == 1
     await stream.aclose()
+
+
+
+@pytest.mark.asyncio
+async def test_managed_orderbook_queue_preserves_reconnect_marker():
+    from aitos.exchange.managed_streams import ManagedStreamSet
+
+    adapter = BinanceFuturesAdapter()
+
+    async def fake_connect_raw_dynamic(**_kwargs):
+        yield None, "__reconnect__"
+        await asyncio.sleep(3600)
+
+    adapter._connect_raw_dynamic = fake_connect_raw_dynamic  # type: ignore[method-assign]
+    stream = ManagedStreamSet(
+        adapter, "orderbook", ["btcusdt@depth@100ms"]
+    )
+    try:
+        marker = await asyncio.wait_for(stream.__anext__(), timeout=1.0)
+        assert marker == (None, "__reconnect__")
+    finally:
+        await stream.aclose()
