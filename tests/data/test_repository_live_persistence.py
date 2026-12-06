@@ -148,14 +148,15 @@ async def test_save_versioned_spot_market_event_preserves_revision_and_identity(
     assert rows[0][8] == "binance:spot:BTCUSDT"
     assert "event_revision" in columns
     assert "payload_json" in columns
-    assert repo._client.insert_settings == [
-        {
-            "async_insert": 1,
-            "wait_for_async_insert": 1,
-            "async_insert_use_adaptive_busy_timeout": 1,
-            "async_insert_busy_timeout_ms": 100,
-        }
-    ]
+    insert_settings = dict(repo._client.insert_settings[0])
+    correlation_id = insert_settings.pop("log_comment")
+    assert correlation_id.startswith("aitos:market_event_versions:")
+    assert insert_settings == {
+        "async_insert": 1,
+        "wait_for_async_insert": 1,
+        "async_insert_use_adaptive_busy_timeout": 1,
+        "async_insert_busy_timeout_ms": 100,
+    }
 
 
 def test_versioned_event_schema_uses_replacing_revision_semantics():
