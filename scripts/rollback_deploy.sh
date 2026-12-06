@@ -15,6 +15,10 @@ fi
 
 IMAGE="${AITOS_ROLLBACK_IMAGE:-$STATE_IMAGE}"
 TAG="${AITOS_ROLLBACK_TAG:-$STATE_TAG}"
+if [[ ! -f "$STATE_FILE" && -z "${AITOS_ROLLBACK_IMAGE:-}" && -z "${AITOS_ROLLBACK_TAG:-}" ]]; then
+  echo "No rollback state was recorded; deployment did not reach a mutating stage. Skipping rollback."
+  exit 0
+fi
 if [[ ! "$IMAGE" =~ ^ghcr\.io/.+@sha256:[a-f0-9]{64}$ ]]; then
   echo "A valid previous immutable digest is required; refusing tag-only rollback." >&2
   exit 2
