@@ -498,3 +498,55 @@ async def test_gateway_queue_wait_metadata_stays_bounded_under_ticker_coalescing
     snapshot = gateway.snapshot()
     assert snapshot["queue"]["depth"] == 1
     assert snapshot["queue_wait_metadata_pending"] <= 4
+
+
+
+@pytest.mark.asyncio
+async def test_gateway_requeues_failed_batch_ahead_of_newer_events_without_dropping():
+    class FailOnceBatchPublisher:
+        def __init__(self):
+            self.attempts = []
+            self.fail = True
+
+        async def publish(self, event):
+            raise AssertionError("batch publisher should be selected")
+
+        async def publish_many(self, events):
+            self.attempts.append([event.sequence for event in events])
+            if self.fail:
+                self.fail = False
+                raise asyncio.TimeoutError()
+    
+    publisher = FailOnceBatchPublisher()
+    gateway = MarketDataGateway(
+        "binance",
+        "usd_m_futures",
+        publisher.publish,
+        GatewayConfig(
+            queue_capacity=8,
+            publish_batch_size=2,
+            publish_batch_window_seconds=0,
+        ),
+    )
+    gateway.begin_connect()
+    gateway.mark_connected()
+    events = [
+        _event(MarketSource.WEBSOCKET, sequence=sequence) for sequence in (1, 2)
+    ]
+    for event in events:
+        assert gateway.accept(event)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await gateway.drain_once()
+
+    assert gateway.queue.qsize() == 2
+    assert list(gateway.queue._queue._queue) == events
+    assert gateway.health.dropped_events == 0
+    assert gateway.snapshot()["freshness_policy"]["failed_publish"] == (
+        "bounded_fifo_requeue_same_event_id"
+    )
+
+    assert await gateway.drain_once() is True
+    assert publisher.attempts == [[1, 2], [1, 2]]
+    assert gateway.queue.qsize() == 0
+    assert gateway.health.snapshot()["published_events"] == 2
