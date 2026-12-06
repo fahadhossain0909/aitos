@@ -548,6 +548,11 @@ class CanonicalMarketDataPersistenceSink:
                 table: self._latency_summary(samples)
                 for table, samples in self._table_write_samples_ms.items()
             },
+            "repository_insert_round_trip": (
+                self._repository.insert_latency_snapshot()
+                if callable(getattr(self._repository, "insert_latency_snapshot", None))
+                else {}
+            ),
             "processed": self._processed,
             "errors": self._errors,
             "rejected": self._rejected,

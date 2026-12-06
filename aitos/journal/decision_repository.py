@@ -92,9 +92,7 @@ class DecisionJournalRepository(AITOSModule):
     async def health_check(self):
         start = time.monotonic()
         try:
-            await asyncio.wait_for(
-                self._client.command("SELECT 1"), timeout=1.0
-            )
+            await asyncio.wait_for(self._client.command("SELECT 1"), timeout=1.0)
             status = ModuleStatus.HEALTHY
             details = {"probe": "bounded_select_1", "probe_timeout_seconds": 1.0}
         except Exception as exc:

@@ -227,3 +227,21 @@ async def test_versioned_insert_fails_closed_without_durable_settings_support():
 
     assert repo._client.calls == 1
 
+
+
+@pytest.mark.asyncio
+async def test_insert_rows_records_client_round_trip_latency():
+    from collections import defaultdict, deque
+
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = FakeClient()
+    repo._initialized = True
+    repo._batch_size = 1000
+    repo._insert_latency_samples_ms = defaultdict(lambda: deque(maxlen=512))
+
+    await repo._insert_rows("trade_ticks", [[datetime.now(timezone.utc)]], ["time"])
+
+    metrics = repo.insert_latency_snapshot()
+    assert metrics["trade_ticks"]["count"] == 1
+    assert metrics["trade_ticks"]["p50_ms"] >= 0
+    assert metrics["trade_ticks"]["p95_ms"] >= 0
