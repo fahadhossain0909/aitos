@@ -297,5 +297,16 @@ class _ManagedCanonicalOrderBookStream:
         if update is not None:
             await update(levels)
 
+    def forensics_snapshot(self) -> dict[str, object]:
+        """Expose local-book recovery diagnostics to the runtime health snapshot."""
+        snapshot = getattr(self._raw, "forensics_snapshot", None)
+        if not callable(snapshot):
+            return {}
+        try:
+            result = snapshot()
+        except Exception as exc:
+            return {"diagnostics_error": type(exc).__name__}
+        return dict(result) if isinstance(result, dict) else {}
+
     async def aclose(self) -> None:
         await self._raw.aclose()
