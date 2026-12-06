@@ -475,10 +475,22 @@ class MarketDataGateway:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                requeued = 0
+                dropped = 0
+                # A Redis timeout can leave the result of XADD unknown. Retry
+                # with the original event IDs (consumers deduplicate them) and
+                # preserve FIFO by placing the failed batch before newer frames.
+                for event in reversed(publishable):
+                    if self.queue.put_front_nowait(event):
+                        self._queue_enqueued_monotonic[id(event)] = time.monotonic()
+                        self._queue_enqueued_monotonic.move_to_end(id(event))
+                        requeued += 1
+                    else:
+                        self.health.dropped_events += 1
+                        dropped += 1
                 for event in publishable:
                     symbol = self._data_flow_symbol(event)
                     self.health.record_publish_error(str(exc))
-                    self.health.dropped_events += 1
                     try:
                         from aitos.forensics.data_flow_hooks import record_error
                         from aitos.forensics.data_flow_schema import PipelineStage
@@ -499,6 +511,8 @@ class MarketDataGateway:
                             "error": str(exc),
                             "error_type": type(exc).__name__,
                             "batch_size": len(publishable),
+                            "requeued_events": requeued,
+                            "dropped_events": dropped,
                         }
                     },
                 )
@@ -587,7 +601,7 @@ class MarketDataGateway:
                 "publish_timeout_seconds": self.config.publish_timeout_seconds,
                 "publish_batch_size": self.config.publish_batch_size,
                 "overflow": "replace_oldest_with_newest",
-                "failed_publish": "drop_failed_event",
+                "failed_publish": "bounded_fifo_requeue_same_event_id",
             },
         }
         if self._transport_snapshot_provider is not None:
