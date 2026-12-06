@@ -46,6 +46,17 @@ async def test_redis_server_diagnostics_use_one_bounded_info_call():
                 "redis_version": "7.2.17",
                 "instantaneous_ops_per_sec": 123,
                 "connected_clients": 9,
+                "cmdstat_xadd": {
+                    "calls": 10,
+                    "usec": 500,
+                    "usec_per_call": 50,
+                    "rejected_calls": 0,
+                },
+                "cmdstat_xreadgroup": {
+                    "calls": 4,
+                    "usec": 1000,
+                    "usec_per_call": 250,
+                },
             }
 
     redis = FakeRedis()
@@ -56,6 +67,21 @@ async def test_redis_server_diagnostics_use_one_bounded_info_call():
         "redis_version": "7.2.17",
         "instantaneous_ops_per_sec": 123,
         "connected_clients": 9,
+        "commandstats": {
+            "xadd": {
+                "calls": 10,
+                "usec": 500,
+                "usec_per_call": 50,
+                "rejected_calls": 0,
+                "average_server_execution_ms": 0.05,
+            },
+            "xreadgroup": {
+                "calls": 4,
+                "usec": 1000,
+                "usec_per_call": 250,
+                "average_server_execution_ms": 0.25,
+            },
+        },
     }
 
 

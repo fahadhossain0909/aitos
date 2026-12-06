@@ -197,7 +197,32 @@ async def _read_redis_server_info(
         "blocked_clients",
         "connected_clients",
     )
-    return {key: info[key] for key in keys if key in info}
+    result = {key: info[key] for key in keys if key in info}
+    commandstats: dict[str, dict[str, Any]] = {}
+    for command in ("xadd", "xreadgroup", "xack", "ping", "info"):
+        raw_stats = info.get(f"cmdstat_{command}")
+        if not isinstance(raw_stats, dict):
+            continue
+        stats = {
+            key: raw_stats[key]
+            for key in (
+                "calls",
+                "usec",
+                "usec_per_call",
+                "rejected_calls",
+                "failed_calls",
+            )
+            if key in raw_stats
+        }
+        if "usec_per_call" in stats:
+            stats["average_server_execution_ms"] = round(
+                float(stats["usec_per_call"]) / 1000.0, 3
+            )
+        if stats:
+            commandstats[command] = stats
+    if commandstats:
+        result["commandstats"] = commandstats
+    return result
 
 
 def _install_eventbus(cls: type[Any]) -> None:
