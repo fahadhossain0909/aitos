@@ -3050,7 +3050,10 @@ class OpportunityScanner(AITOSModule):
                             if is_timeout:
                                 self._scan_timeout_count += 1
                                 self._scan_timeout_stage_counts[timeout_stage] = (
-                                    self._scan_timeout_stage_counts.get(timeout_stage, 0) + 1
+                                    self._scan_timeout_stage_counts.get(
+                                        timeout_stage, 0
+                                    )
+                                    + 1
                                 )
                             else:
                                 self._scan_exception_count += 1
@@ -3059,7 +3062,9 @@ class OpportunityScanner(AITOSModule):
                                 "timeout_stage": timeout_stage if is_timeout else None,
                                 "timeout_stage_elapsed_ms": round(stage_elapsed_ms, 3),
                                 "scan_elapsed_ms": round(elapsed_ms, 3),
-                                "last_completed_stage": stage_context.get("last_completed_stage"),
+                                "last_completed_stage": stage_context.get(
+                                    "last_completed_stage"
+                                ),
                             }
                             for rejected_side in ("LONG", "SHORT"):
                                 await self._record_funnel(
@@ -3067,12 +3072,19 @@ class OpportunityScanner(AITOSModule):
                                     side=rejected_side,
                                     stage="scanner_batch",
                                     accepted=False,
-                                    reason="scan_timeout" if is_timeout else "scan_exception",
+                                    reason=(
+                                        "scan_timeout" if is_timeout else "scan_exception"
+                                    ),
                                     details=failure_details,
                                 )
                             logger.error(
                                 "candidate batch scan failed",
-                                extra={"aitos_extra": {"symbol": symbol, **failure_details}},
+                                extra={
+                                    "aitos_extra": {
+                                        "symbol": symbol,
+                                        **failure_details,
+                                    }
+                                },
                             )
                             return None
                         finally:
