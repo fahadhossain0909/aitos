@@ -101,6 +101,7 @@ def _set_active_scan_stage(stage: str) -> None:
         context["stage"] = stage
         context["stage_started_at"] = time.perf_counter()
 
+
 _ACTIVE_SCAN_TRACE_ID: ContextVar[str] = ContextVar("aitos_scan_trace_id", default="")
 _ACTIVE_SCAN_EVENT_ID: ContextVar[str] = ContextVar("aitos_scan_event_id", default="")
 
@@ -175,7 +176,7 @@ async def _timed_scanner_await(
         stage,
         symbol,
         (time.perf_counter() - started) * 1000.0,
-        extra=extra
+        extra=extra,
     )
     context = _ACTIVE_SCAN_STAGE_CONTEXT.get()
     if context is not None:
@@ -210,7 +211,7 @@ async def _timed_scanner_context(
             stage,
             symbol,
             (time.perf_counter() - started) * 1000.0,
-            failed=True
+            failed=True,
         )
         raise
     _record_scanner_stage(
