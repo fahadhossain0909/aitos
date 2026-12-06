@@ -320,7 +320,6 @@ async def test_compact_market_data_health_probe_omits_large_unrelated_module_det
     await client.close()
 
 
-
 @pytest.mark.asyncio
 async def test_independent_probe_listener_serves_compact_market_data_health():
     import asyncio
