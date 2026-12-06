@@ -802,7 +802,7 @@ class MarketDataRepository(AITOSModule):
                     (time.perf_counter() - started) * 1000.0
                 )
 
-    def insert_latency_snapshot(self) -> dict[str, dict[str, float | int | None]]:
+    def insert_latency_snapshot(self) -> dict[str, dict[str, Any]]:
         """Client round-trip latency to compare with server-side system.query_log."""
         result = {}
         for table, samples in getattr(self, "_insert_latency_samples_ms", {}).items():
