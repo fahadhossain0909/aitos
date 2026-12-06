@@ -34,9 +34,10 @@ CONSUMER_BLOCK_MS = 100
 CONSUMER_BATCH_SIZE = 100
 PENDING_RECLAIM_IDLE_MS = 15_000
 PENDING_RECLAIM_BATCH_SIZE = 100
-# Bound each recovery sweep while following XAUTOCLAIM's cursor so large PELs
-# are drained fairly without monopolizing the event loop.
-PENDING_RECLAIM_MAX_PAGES = 10
+# Bound recovery work to two XAUTOCLAIM round-trips per consumer cycle. The
+# saved cursor resumes on the next cycle, so large PELs still drain fairly while
+# a transient Redis stall cannot monopolize the loop with a 1,000-entry sweep.
+PENDING_RECLAIM_MAX_PAGES = 2
 REDIS_HEALTH_PING_TIMEOUT_SECONDS = 0.75
 LIVE_CONSUMER_CLEANUP_IDLE_MS = 60_000
 MAX_EVENTBUS_IN_FLIGHT = 32
