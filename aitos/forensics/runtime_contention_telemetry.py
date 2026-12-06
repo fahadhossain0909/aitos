@@ -8,6 +8,8 @@ decide whether the next bottleneck is application code, Redis, or CPU quota.
 from __future__ import annotations
 
 import asyncio
+import faulthandler
+import os
 import time
 from collections import deque
 from dataclasses import replace
@@ -15,6 +17,8 @@ from functools import wraps
 from typing import Any
 
 _INSTALLED = False
+REDIS_SERVER_INFO_TIMEOUT_SECONDS = 0.5
+EVENT_LOOP_STALL_TRACE_SECONDS = 5.0
 
 
 def _logger():
@@ -113,28 +117,57 @@ def _start_watchdog(event_bus: Any) -> None:
     )
 
 
+def _stall_trace_timeout_seconds() -> float:
+    try:
+        return max(
+            0.0,
+            float(
+                os.getenv(
+                    "AITOS_EVENT_LOOP_STALL_TRACE_SECONDS",
+                    str(EVENT_LOOP_STALL_TRACE_SECONDS),
+                )
+            ),
+        )
+    except ValueError:
+        return EVENT_LOOP_STALL_TRACE_SECONDS
+
+
 async def _watchdog(event_bus: Any) -> None:
     loop = asyncio.get_running_loop()
     interval = 0.5
+    stall_timeout = _stall_trace_timeout_seconds()
     expected = loop.time() + interval
-    while True:
-        await asyncio.sleep(interval)
-        now = loop.time()
-        lag_ms = max(0.0, (now - expected) * 1000)
-        expected = now + interval
-        stats = getattr(event_bus, "_contention_loop", _bucket())
-        event_bus._contention_loop = stats
-        _record(stats, lag_ms)
-        event_bus._contention_last = {
-            "lag_ms": round(lag_ms, 3),
-            "at_ms": round(time.time() * 1000, 3),
-            "cgroup_cpu": _cgroup_cpu(),
-        }
-        if lag_ms >= 100:
-            _logger().warning(
-                "event-loop scheduling lag",
-                extra={"aitos_extra": event_bus._contention_last},
-            )
+    try:
+        while True:
+            if stall_timeout > 0:
+                # The watchdog task cannot run while the loop is blocked. A
+                # separate faulthandler timer captures the synchronous stack
+                # from another thread if a stall lasts beyond this threshold.
+                faulthandler.dump_traceback_later(
+                    stall_timeout, repeat=False
+                )
+            await asyncio.sleep(interval)
+            if stall_timeout > 0:
+                faulthandler.cancel_dump_traceback_later()
+            now = loop.time()
+            lag_ms = max(0.0, (now - expected) * 1000)
+            expected = now + interval
+            stats = getattr(event_bus, "_contention_loop", _bucket())
+            event_bus._contention_loop = stats
+            _record(stats, lag_ms)
+            event_bus._contention_last = {
+                "lag_ms": round(lag_ms, 3),
+                "at_ms": round(time.time() * 1000, 3),
+                "cgroup_cpu": _cgroup_cpu(),
+            }
+            if lag_ms >= 100:
+                _logger().warning(
+                    "event-loop scheduling lag",
+                    extra={"aitos_extra": event_bus._contention_last},
+                )
+    finally:
+        if stall_timeout > 0:
+            faulthandler.cancel_dump_traceback_later()
 
 
 def install() -> None:
@@ -148,6 +181,25 @@ def install() -> None:
         return
     _install_eventbus(EventBus)
     _install_repository()
+
+
+async def _read_redis_server_info(
+    redis: Any, timeout_seconds: float = REDIS_SERVER_INFO_TIMEOUT_SECONDS
+) -> dict[str, Any]:
+    """Read Redis server diagnostics in one bounded INFO round-trip."""
+    info = await asyncio.wait_for(redis.info(), timeout=timeout_seconds)
+    keys = (
+        "redis_version",
+        "hz",
+        "uptime_in_seconds",
+        "instantaneous_ops_per_sec",
+        "instantaneous_input_kbps",
+        "instantaneous_output_kbps",
+        "rejected_connections",
+        "blocked_clients",
+        "connected_clients",
+    )
+    return {key: info[key] for key in keys if key in info}
 
 
 def _install_eventbus(cls: type[Any]) -> None:
@@ -180,38 +232,17 @@ def _install_eventbus(cls: type[Any]) -> None:
         details = dict(status.details)
         redis = getattr(self, "_redis", None)
         server: dict[str, Any] = {}
-        if redis is not None:
+        if redis is not None and getattr(
+            status.status, "value", status.status
+        ) == "healthy":
             try:
-                info = await redis.info(section="server")
-                server.update(
-                    {
-                        k: info.get(k)
-                        for k in ("redis_version", "hz", "uptime_in_seconds")
-                        if k in info
-                    }
-                )
+                server = await _read_redis_server_info(redis)
             except Exception as exc:
                 server["error"] = f"{type(exc).__name__}: {exc}"
-            try:
-                stats = await redis.info(section="stats")
-                for key in (
-                    "instantaneous_ops_per_sec",
-                    "instantaneous_input_kbps",
-                    "instantaneous_output_kbps",
-                    "rejected_connections",
-                    "blocked_clients",
-                ):
-                    if key in stats:
-                        server[key] = stats[key]
-            except Exception as exc:
-                server["stats_error"] = f"{type(exc).__name__}: {exc}"
-            try:
-                clients = await redis.info(section="clients")
-                for key in ("connected_clients", "blocked_clients"):
-                    if key in clients:
-                        server[key] = clients[key]
-            except Exception:
-                pass
+        elif redis is not None:
+            # Do not add three more Redis round-trips when the primary ping
+            # already says the transport is unhealthy.
+            server["probe_skipped"] = "event_bus_health_unhealthy"
         self._contention_server = server
         self._contention_server_recent.append(
             {"at_ms": round(time.time() * 1000, 3), **server}
@@ -223,6 +254,7 @@ def _install_eventbus(cls: type[Any]) -> None:
             "redis_server_recent": list(self._contention_server_recent),
             "cgroup_cpu": _cgroup_cpu(),
             "cgroup_memory": _cgroup_memory(),
+            "stall_trace_timeout_seconds": _stall_trace_timeout_seconds(),
         }
         return replace(status, details=details)
 

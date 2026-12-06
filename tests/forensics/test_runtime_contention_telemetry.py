@@ -1,6 +1,15 @@
-"""Percentile reporting tests for runtime contention telemetry."""
+"""Percentile and bounded Redis diagnostics tests for runtime contention telemetry."""
 
-from aitos.forensics.runtime_contention_telemetry import _bucket, _format, _record
+import asyncio
+
+import pytest
+
+from aitos.forensics.runtime_contention_telemetry import (
+    _bucket,
+    _format,
+    _read_redis_server_info,
+    _record,
+)
 
 
 def test_runtime_contention_reports_recent_percentiles_without_samples_payload():
@@ -23,3 +32,40 @@ def test_runtime_contention_empty_percentiles_are_explicit():
     assert result["p95_ms"] is None
     assert result["p99_ms"] is None
     assert result["percentile_sample_count"] == 0
+
+
+
+@pytest.mark.asyncio
+async def test_redis_server_diagnostics_use_one_bounded_info_call():
+    class FakeRedis:
+        def __init__(self):
+            self.calls = 0
+
+        async def info(self):
+            self.calls += 1
+            return {
+                "redis_version": "7.2.17",
+                "instantaneous_ops_per_sec": 123,
+                "connected_clients": 9,
+            }
+
+    redis = FakeRedis()
+    result = await _read_redis_server_info(redis, timeout_seconds=0.1)
+
+    assert redis.calls == 1
+    assert result == {
+        "redis_version": "7.2.17",
+        "instantaneous_ops_per_sec": 123,
+        "connected_clients": 9,
+    }
+
+
+@pytest.mark.asyncio
+async def test_redis_server_diagnostics_timeout_is_bounded():
+    class SlowRedis:
+        async def info(self):
+            await asyncio.sleep(0.05)
+            return {}
+
+    with pytest.raises(asyncio.TimeoutError):
+        await _read_redis_server_info(SlowRedis(), timeout_seconds=0.001)
