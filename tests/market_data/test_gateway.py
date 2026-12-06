@@ -506,6 +506,7 @@ async def test_gateway_requeues_failed_batch_ahead_of_newer_events_without_dropp
         def __init__(self):
             self.attempts = []
             self.fail = True
+            self.on_failure = None
 
         async def publish(self, event):
             raise AssertionError("batch publisher should be selected")
@@ -514,6 +515,7 @@ async def test_gateway_requeues_failed_batch_ahead_of_newer_events_without_dropp
             self.attempts.append([event.sequence for event in events])
             if self.fail:
                 self.fail = False
+                self.on_failure()
                 raise asyncio.TimeoutError()
 
     publisher = FailOnceBatchPublisher()
@@ -527,6 +529,9 @@ async def test_gateway_requeues_failed_batch_ahead_of_newer_events_without_dropp
             publish_batch_window_seconds=0,
         ),
     )
+    publisher.on_failure = lambda: gateway.accept(
+        _event(MarketSource.WEBSOCKET, sequence=3)
+    )
     gateway.begin_connect()
     gateway.mark_connected()
     events = [_event(MarketSource.WEBSOCKET, sequence=sequence) for sequence in (1, 2)]
@@ -536,8 +541,9 @@ async def test_gateway_requeues_failed_batch_ahead_of_newer_events_without_dropp
     with pytest.raises(asyncio.TimeoutError):
         await gateway.drain_once()
 
-    assert gateway.queue.qsize() == 2
-    assert list(gateway.queue._queue._queue) == events
+    assert gateway.queue.qsize() == 3
+    assert list(gateway.queue._queue._queue)[:2] == events
+    assert gateway.queue._queue._queue[2].sequence == 3
     assert gateway.health.dropped_events == 0
     assert gateway.snapshot()["freshness_policy"]["failed_publish"] == (
         "bounded_fifo_requeue_same_event_id"
@@ -545,5 +551,10 @@ async def test_gateway_requeues_failed_batch_ahead_of_newer_events_without_dropp
 
     assert await gateway.drain_once() is True
     assert publisher.attempts == [[1, 2], [1, 2]]
+    assert gateway.queue.qsize() == 1
+    assert gateway.queue._queue._queue[0].sequence == 3
+
+    assert await gateway.drain_once() is True
+    assert publisher.attempts == [[1, 2], [1, 2], [3]]
     assert gateway.queue.qsize() == 0
-    assert gateway.health.published_events == 2
+    assert gateway.health.published_events == 3
