@@ -77,7 +77,7 @@ class AITOSBot:
         try:
             import requests
 
-            resp = requests.get("http://localhost:8090/health", timeout=5)
+            resp = requests.get("http://localhost:8092/health", timeout=5)
             return resp.status_code == 200
         except Exception:
             return False
