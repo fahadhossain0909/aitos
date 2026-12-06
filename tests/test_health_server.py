@@ -254,7 +254,6 @@ async def test_health_and_metrics_probes_reuse_background_snapshot():
     await client.close()
 
 
-
 @pytest.mark.asyncio
 async def test_compact_market_data_health_probe_omits_large_unrelated_module_details():
     modules = [
@@ -273,7 +272,9 @@ async def test_compact_market_data_health_probe_omits_large_unrelated_module_det
             details={
                 "market_data_e2e": {
                     "event_loop": {"max_lag_ms": 10},
-                    "recent_traces": [{"topic": "market.trade", "latency_ms": i} for i in range(250)],
+                    "recent_traces": [
+                        {"topic": "market.trade", "latency_ms": i} for i in range(250)
+                    ],
                 },
                 "runtime_contention": {"event_loop": {"p95_ms": 5}},
                 "publisher": {"total_latency": {"p95_ms": 10}},
@@ -305,7 +306,8 @@ async def test_compact_market_data_health_probe_omits_large_unrelated_module_det
         "market-os-persistence",
     }
     ingestion = next(
-        item for item in payload["modules"]
+        item
+        for item in payload["modules"]
         if item["module_id"] == "data-ingestion-service"
     )
     assert "canonical_market_data" in ingestion["details"]
