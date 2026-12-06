@@ -8,6 +8,7 @@ def test_runtime_audit_script_checks_health_metrics_and_logs():
     text = SCRIPT.read_text(encoding="utf-8")
     checks = (
         "/health",
+        "compact=market-data",
         "/metrics",
         "docker stats",
         "docker system df",
