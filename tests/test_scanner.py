@@ -637,3 +637,46 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
     assert "hit" in kline_statuses
 
     await scanner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_iter_candidate_batches_records_timeout_and_queue_latency(event_bus):
+    settings = TuningSettings()
+    tuning = replace(
+        settings,
+        analysis=replace(
+            settings.analysis,
+            candidate_pool_limit=1,
+            max_candidate_analyses_per_cycle=1,
+            candidate_batch_size=1,
+            timeout_seconds=0.01,
+        ),
+    )
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+        tuning=tuning,
+    )
+    await scanner.initialize({})
+
+    async def rank_one(*_args, **_kwargs):
+        return ["BTCUSDT"]
+
+    async def slow_scan(*_args, **_kwargs):
+        await asyncio.sleep(0.05)
+        return None
+
+    scanner._lightweight_rank_symbols = rank_one
+    scanner.scan_symbol = slow_scan
+    async for _batch in scanner.iter_candidate_batches():
+        pass
+
+    runtime = scanner._scan_runtime_snapshot()
+    assert runtime["timeouts"] == 1
+    assert runtime["completed_symbols"] == 0
+    assert runtime["symbol_execution"]["count"] == 1
+    assert runtime["semaphore_wait"]["count"] == 1
+    assert runtime["batch_execution"]["count"] == 1
+    await scanner.shutdown()

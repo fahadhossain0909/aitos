@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from collections import deque
 from collections.abc import AsyncIterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -525,6 +526,13 @@ class OpportunityScanner(AITOSModule):
                 self._tuning.hardware.cpu_worker_budget,
             )
         )
+        self._scan_symbol_latency_samples_ms: deque[float] = deque(maxlen=1024)
+        self._scan_semaphore_wait_samples_ms: deque[float] = deque(maxlen=1024)
+        self._scan_batch_latency_samples_ms: deque[float] = deque(maxlen=512)
+        self._scan_timeout_count = 0
+        self._scan_exception_count = 0
+        self._scan_completed_count = 0
+        self._scan_batch_count = 0
         self._kline_lookback, self._trade_lookback = kline_lookback, trade_lookback
         self._footprint_tick_sizes = footprint_tick_sizes or {}
         self._live_state_stale_seconds = max(0.5, live_state_stale_seconds)
@@ -654,6 +662,44 @@ class OpportunityScanner(AITOSModule):
                 )
         self._initialized = True
 
+    @staticmethod
+    def _scan_latency_summary(
+        samples: deque[float],
+    ) -> dict[str, float | int | None]:
+        ordered = sorted(samples)
+        if not ordered:
+            return {"count": 0, "p50_ms": None, "p95_ms": None, "max_ms": None}
+
+        def percentile(fraction: float) -> float:
+            index = min(
+                len(ordered) - 1,
+                int((len(ordered) - 1) * fraction + 0.5),
+            )
+            return round(ordered[index], 3)
+
+        return {
+            "count": len(ordered),
+            "p50_ms": percentile(0.50),
+            "p95_ms": percentile(0.95),
+            "max_ms": round(ordered[-1], 3),
+        }
+
+    def _scan_runtime_snapshot(self) -> dict[str, Any]:
+        return {
+            "completed_symbols": self._scan_completed_count,
+            "timeouts": self._scan_timeout_count,
+            "exceptions": self._scan_exception_count,
+            "batches": self._scan_batch_count,
+            "configured_timeout_seconds": self._tuning.analysis.timeout_seconds,
+            "configured_concurrency": min(
+                self._tuning.analysis.expensive_analysis_concurrency,
+                self._tuning.hardware.cpu_worker_budget,
+            ),
+            "semaphore_wait": self._scan_latency_summary(self._scan_semaphore_wait_samples_ms),
+            "symbol_execution": self._scan_latency_summary(self._scan_symbol_latency_samples_ms),
+            "batch_execution": self._scan_latency_summary(self._scan_batch_latency_samples_ms),
+        }
+
     async def health_check(self) -> HealthStatus:
         now = datetime.now(timezone.utc)
         live_states = {
@@ -671,6 +717,7 @@ class OpportunityScanner(AITOSModule):
             details={
                 "last_candidate_count": self._last_candidate_count,
                 "last_candidate_symbols": list(self._last_candidate_symbols),
+                "scan_runtime": self._scan_runtime_snapshot(),
                 "symbols_tracked": len(self._symbols),
                 "footprint_tick_sizes_loaded": len(self._footprint_tick_sizes),
                 "amt_symbols": len(self._amt_engines),
@@ -2931,13 +2978,29 @@ class OpportunityScanner(AITOSModule):
 
             async def scan_one(symbol: str) -> ScanCandidate | None:
                 async def run_scan() -> ScanCandidate | None:
+                    semaphore_started = time.perf_counter()
                     async with self._scan_semaphore:
+                        self._scan_semaphore_wait_samples_ms.append(
+                            (time.perf_counter() - semaphore_started) * 1000.0
+                        )
+                        scan_started = time.perf_counter()
                         try:
-                            return await asyncio.wait_for(
+                            result = await asyncio.wait_for(
                                 self.scan_symbol(symbol, reference_klines),
                                 timeout=cfg.timeout_seconds,
                             )
+                            self._scan_completed_count += 1
+                            self._scan_symbol_latency_samples_ms.append(
+                                (time.perf_counter() - scan_started) * 1000.0
+                            )
+                            return result
                         except Exception as exc:
+                            elapsed_ms = (time.perf_counter() - scan_started) * 1000.0
+                            self._scan_symbol_latency_samples_ms.append(elapsed_ms)
+                            if isinstance(exc, asyncio.TimeoutError):
+                                self._scan_timeout_count += 1
+                            else:
+                                self._scan_exception_count += 1
                             for rejected_side in ("LONG", "SHORT"):
                                 await self._record_funnel(
                                     symbol=symbol,
@@ -2968,7 +3031,12 @@ class OpportunityScanner(AITOSModule):
                 async with gate.slot():
                     return await run_scan()
 
+            batch_started = time.perf_counter()
             results = await asyncio.gather(*(scan_one(symbol) for symbol in batch))
+            self._scan_batch_latency_samples_ms.append(
+                (time.perf_counter() - batch_started) * 1000.0
+            )
+            self._scan_batch_count += 1
             scanned += len(batch)
             candidates = [item for item in results if item is not None]
             # Re-sample after each expensive batch so the next batch's admission
