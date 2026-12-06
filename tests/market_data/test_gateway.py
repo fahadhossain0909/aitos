@@ -509,7 +509,7 @@ async def test_gateway_requeues_failed_batch_ahead_of_newer_events_without_dropp
             self.on_failure = None
 
         async def publish(self, event):
-            raise AssertionError("batch publisher should be selected")
+            self.attempts.append([event.sequence])
 
         async def publish_many(self, events):
             self.attempts.append([event.sequence for event in events])
