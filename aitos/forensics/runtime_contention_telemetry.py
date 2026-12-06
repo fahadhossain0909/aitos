@@ -225,6 +225,37 @@ async def _read_redis_server_info(
     return result
 
 
+def _add_interval_commandstats(event_bus: Any, server: dict[str, Any]) -> None:
+    """Calculate Redis server execution averages over the latest health interval."""
+    commandstats = server.get("commandstats")
+    if not isinstance(commandstats, dict) or not commandstats:
+        return
+    previous = getattr(event_bus, "_contention_commandstats_previous", {})
+    current: dict[str, dict[str, int]] = {}
+    for command, stats in commandstats.items():
+        if not isinstance(stats, dict):
+            continue
+        try:
+            calls = int(stats.get("calls", 0))
+            usec = int(stats.get("usec", 0))
+        except (TypeError, ValueError):
+            continue
+        prior = previous.get(command)
+        if prior and calls >= prior.get("calls", 0) and usec >= prior.get("usec", 0):
+            delta_calls = calls - prior.get("calls", 0)
+            delta_usec = usec - prior.get("usec", 0)
+            if delta_calls > 0:
+                stats["interval_calls"] = delta_calls
+                stats["interval_server_execution_total_ms"] = round(
+                    delta_usec / 1000.0, 3
+                )
+                stats["interval_average_server_execution_ms"] = round(
+                    delta_usec / delta_calls / 1000.0, 3
+                )
+        current[command] = {"calls": calls, "usec": usec}
+    event_bus._contention_commandstats_previous = current
+
+
 def _install_eventbus(cls: type[Any]) -> None:
     if getattr(cls, "_contention_telemetry_installed", False):
         return
@@ -240,6 +271,7 @@ def _install_eventbus(cls: type[Any]) -> None:
         self._contention_loop = _bucket()
         self._contention_last = None
         self._contention_server = {}
+        self._contention_commandstats_previous = {}
         self._contention_server_recent = deque(maxlen=20)
         self._contention_watchdog_task = None
 
@@ -264,9 +296,11 @@ def _install_eventbus(cls: type[Any]) -> None:
             except Exception as exc:
                 server["error"] = f"{type(exc).__name__}: {exc}"
         elif redis is not None:
-            # Do not add three more Redis round-trips when the primary ping
-            # already says the transport is unhealthy.
+            # Preserve the last successful server-side sample without adding
+            # more Redis round-trips when the primary ping is unhealthy.
+            server = dict(getattr(self, "_contention_server", {}) or {})
             server["probe_skipped"] = "event_bus_health_unhealthy"
+        _add_interval_commandstats(self, server)
         self._contention_server = server
         self._contention_server_recent.append(
             {"at_ms": round(time.time() * 1000, 3), **server}
