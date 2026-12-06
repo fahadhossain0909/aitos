@@ -37,6 +37,7 @@ PENDING_RECLAIM_BATCH_SIZE = 100
 # Bound each recovery sweep while following XAUTOCLAIM's cursor so large PELs
 # are drained fairly without monopolizing the event loop.
 PENDING_RECLAIM_MAX_PAGES = 10
+REDIS_HEALTH_PING_TIMEOUT_SECONDS = 0.75
 LIVE_CONSUMER_CLEANUP_IDLE_MS = 60_000
 MAX_EVENTBUS_IN_FLIGHT = 32
 
@@ -183,7 +184,9 @@ class EventBus(AITOSModule):
     async def health_check(self) -> HealthStatus:
         start = time.monotonic()
         try:
-            await self._redis.ping()
+            await asyncio.wait_for(
+                self._redis.ping(), timeout=REDIS_HEALTH_PING_TIMEOUT_SECONDS
+            )
             latency_ms = (time.monotonic() - start) * 1000
             status = ModuleStatus.HEALTHY
         except Exception as exc:
@@ -208,6 +211,7 @@ class EventBus(AITOSModule):
                 "last_consumed_at": self._last_consumed_at,
                 "last_acked_at": self._last_acked_at,
                 "last_error": self._last_error,
+                "health_ping_timeout_seconds": REDIS_HEALTH_PING_TIMEOUT_SECONDS,
                 "consumer": {
                     "read_latency": self._sample_summary(
                         self._consumer_read_samples_ms
