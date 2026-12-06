@@ -314,7 +314,6 @@ async def test_market_data_bus_local_dispatch_queue_overflow_uses_redis_fallback
     await market_bus.shutdown_local_dispatcher()
 
 
-
 @pytest.mark.asyncio
 async def test_local_dispatch_worker_yields_to_other_event_loop_tasks():
     first_dispatch = asyncio.Event()
@@ -337,10 +336,7 @@ async def test_local_dispatch_worker_yields_to_other_event_loop_tasks():
 
     market_bus.set_local_dispatcher(local_dispatch)
     observer_task = asyncio.create_task(observer())
-    events = [
-        _market_event("BTCUSDT", f"event-{index}")
-        for index in range(100)
-    ]
+    events = [_market_event("BTCUSDT", f"event-{index}") for index in range(100)]
     await market_bus.publish_many(events)
     await asyncio.wait_for(market_bus._local_dispatch_queue.join(), timeout=1.0)
     await asyncio.wait_for(observer_task, timeout=1.0)

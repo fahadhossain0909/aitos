@@ -121,9 +121,7 @@ class ManagedStreamSet:
                         3,
                     ),
                     "queue_wait_p95_ms": round(
-                        ordered_waits[
-                            int((len(ordered_waits) - 1) * 0.95 + 0.5)
-                        ],
+                        ordered_waits[int((len(ordered_waits) - 1) * 0.95 + 0.5)],
                         3,
                     ),
                 }
