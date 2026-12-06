@@ -227,10 +227,29 @@ jobs:
               echo "::error::Staging rollback script is missing."
               exit 1
             }
+            # A digest alone is not a safe rollback target: prove that it is
+            # the image currently serving a healthy staging runtime before
+            # replacing it. Otherwise abort before changing any containers.
+            previous_id="$(docker image inspect "$previous_image" --format '{{.Id}}')"
+            for container in aitos-paper aitos-learning aitos-storage-maintenance aitos-redis-stream-archive; do
+              state="$(docker inspect --format '{{.State.Status}}' "$container" 2>/dev/null || echo missing)"
+              actual_id="$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null || true)"
+              [[ "$state" == running && "$actual_id" == "$previous_id" ]] || {
+                echo "::error::Rollback candidate container $container is not running the configured immutable image (state=$state actual=$actual_id expected=$previous_id)."
+                exit 1
+              }
+            done
+            for container in aitos-paper aitos-learning aitos-redis aitos-clickhouse aitos-neo4j; do
+              health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container" 2>/dev/null || echo missing)"
+              [[ "$health" == healthy ]] || {
+                echo "::error::Current rollback candidate is not healthy: $container=$health. Refusing deployment."
+                exit 1
+              }
+            done
             # Remove stale state so a connection failure before the new deploy
             # script starts can never roll back to an older-than-current image.
             rm -f "$HOME/.aitos-staging-previous-image"
-            echo "Verified rollback target: $previous_tag ($previous_image)"
+            echo "Verified healthy rollback target: $previous_tag ($previous_image, image $previous_id)"
 
       - name: Deploy immutable branch image to staging
         id: deploy_image
