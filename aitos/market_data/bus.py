@@ -234,6 +234,7 @@ class MarketDataBus:
                 pass
 
     async def _run_local_dispatch_worker(self) -> None:
+        processed_since_yield = 0
         while True:
             event, queued_at = await self._local_dispatch_queue.get()
             started = time.perf_counter()
@@ -260,6 +261,10 @@ class MarketDataBus:
                         },
                     )
                 self._local_dispatch_queue.task_done()
+            processed_since_yield += 1
+            if processed_since_yield >= 32:
+                processed_since_yield = 0
+                await asyncio.sleep(0)
 
     def _queue_local_dispatch(self, event: MarketEvent) -> None:
         if self._local_dispatcher is None:

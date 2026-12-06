@@ -376,6 +376,8 @@ async def connect_raw_dynamic(
                 transport["last_close_code"] = getattr(ws, "close_code", None)
                 transport["last_close_reason"] = getattr(ws, "close_reason", None)
                 transport["last_disconnect_class"] = termination_class
+                transport["last_disconnect_error_type"] = disconnect_error_type
+                transport["last_disconnect_error"] = disconnect_error
                 transport["last_close_stream"] = label
                 stream_stats = transport.setdefault(
                     "managed_connections", {}

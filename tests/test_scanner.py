@@ -642,16 +642,15 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
 @pytest.mark.asyncio
 async def test_iter_candidate_batches_records_timeout_and_queue_latency(event_bus):
     settings = TuningSettings()
-    tuning = replace(
-        settings,
-        analysis=replace(
-            settings.analysis,
-            candidate_pool_limit=1,
-            max_candidate_analyses_per_cycle=1,
-            candidate_batch_size=1,
-            timeout_seconds=0.01,
-        ),
+    analysis = settings.analysis.model_copy(
+        update={
+            "candidate_pool_limit": 1,
+            "max_candidate_analyses_per_cycle": 1,
+            "candidate_batch_size": 1,
+            "timeout_seconds": 0.01,
+        }
     )
+    tuning = settings.model_copy(update={"analysis": analysis})
     scanner = OpportunityScanner(
         event_bus=event_bus,
         exchange=FakeScannerExchange(),

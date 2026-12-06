@@ -333,6 +333,7 @@ async def test_market_data_bus_fast_path_and_redis_consumer_duplicate_are_idempo
     )
 
     await market_bus.publish_many(list(events))
+    await asyncio.wait_for(market_bus._local_dispatch_queue.join(), timeout=1.0)
 
     # Simulate delivery of the same committed Redis stream entries to the
     # existing consumer group after the local fast path has updated state.
@@ -350,6 +351,7 @@ async def test_market_data_bus_fast_path_and_redis_consumer_duplicate_are_idempo
     assert state.duplicate_book_rejections == 1
     assert len(transport.published) == 2
     assert market_bus.local_dispatch_errors == 0
+    await market_bus.shutdown_local_dispatcher()
 
 
 @pytest.mark.asyncio
