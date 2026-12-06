@@ -60,29 +60,37 @@ echo "Rolling back AITOS runtime to $IMAGE (tag $TAG)"
 docker compose pull aitos-paper aitos-learning aitos-storage-maintenance redis-stream-archive
 docker compose up -d --force-recreate aitos-paper aitos-learning aitos-storage-maintenance redis-stream-archive
 
+# Verify that the exact immutable rollback image is active before waiting on
+# health. A failed readiness probe must not hide whether image restoration
+# itself succeeded.
+expected_id="$(docker image inspect "$IMAGE" --format '{{.Id}}')"
+for container in aitos-paper aitos-learning aitos-storage-maintenance aitos-redis-stream-archive; do
+  actual_id="$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null || true)"
+  if [[ "$actual_id" != "$expected_id" ]]; then
+    echo "Rollback image identity mismatch for $container: expected=$expected_id actual=$actual_id" >&2
+    docker compose ps --all
+    exit 1
+  fi
+done
+echo "Rollback image identity restored: $TAG ($expected_id)"
+
 deadline=$((SECONDS + 300))
 while (( SECONDS < deadline )); do
   redis_health="$(docker inspect --format '{{.State.Health.Status}}' aitos-redis 2>/dev/null || true)"
   clickhouse_health="$(docker inspect --format '{{.State.Health.Status}}' aitos-clickhouse 2>/dev/null || true)"
   neo4j_health="$(docker inspect --format '{{.State.Health.Status}}' aitos-neo4j 2>/dev/null || true)"
   paper_health="$(docker inspect --format '{{.State.Health.Status}}' aitos-paper 2>/dev/null || true)"
-  learning_state="$(docker inspect --format '{{.State.Status}}' aitos-learning 2>/dev/null || true)"
-  if [[ "$redis_health" == healthy && "$clickhouse_health" == healthy && "$neo4j_health" == healthy && "$paper_health" == healthy && "$learning_state" == running ]]; then
-    expected_id="$(docker image inspect "$IMAGE" --format '{{.Id}}')"
-    for container in aitos-paper aitos-learning aitos-storage-maintenance aitos-redis-stream-archive; do
-      actual_id="$(docker inspect --format '{{.Image}}' "$container")"
-      if [[ "$actual_id" != "$expected_id" ]]; then
-        echo "Rollback image identity mismatch for $container: expected=$expected_id actual=$actual_id" >&2
-        exit 1
-      fi
-    done
-    echo "Rollback image identity and health gates passed."
+  learning_health="$(docker inspect --format '{{.State.Health.Status}}' aitos-learning 2>/dev/null || true)"
+  maintenance_state="$(docker inspect --format '{{.State.Status}}' aitos-storage-maintenance 2>/dev/null || true)"
+  archive_state="$(docker inspect --format '{{.State.Status}}' aitos-redis-stream-archive 2>/dev/null || true)"
+  if [[ "$redis_health" == healthy && "$clickhouse_health" == healthy && "$neo4j_health" == healthy && "$paper_health" == healthy && "$learning_health" == healthy && "$maintenance_state" == running && "$archive_state" == running ]]; then
+    echo "Rollback immutable image identity and all runtime health gates passed."
     exit 0
   fi
   sleep 10
 done
 
-echo "Rollback health gate failed." >&2
+echo "Rollback image identity was restored, but runtime health gate failed." >&2
 docker compose ps --all
-docker compose logs --tail 100 aitos-paper aitos-learning
+docker compose logs --tail 150 aitos-paper aitos-learning aitos-storage-maintenance redis-stream-archive
 exit 1
