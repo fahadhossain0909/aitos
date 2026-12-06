@@ -37,3 +37,10 @@ def test_rollback_verifies_immutable_image_before_health_wait():
         in script
     )
     assert "aitos-storage-maintenance redis-stream-archive" in script
+
+
+
+def test_paper_compose_readiness_probe_uses_compact_market_data_payload():
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+
+    assert "c.request('GET','/ready?compact=market-data')" in compose
