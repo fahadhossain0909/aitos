@@ -113,6 +113,21 @@ class BoundedMarketQueue(Generic[T]):
             return True
         return self.put_latest_nowait(item, can_replace=replaceable)
 
+    def put_front_nowait(self, item: T) -> bool:
+        """Requeue a failed publish ahead of newer market events without waiting."""
+        try:
+            self._queue.put_nowait(item)
+        except asyncio.QueueFull:
+            self.stats.dropped += 1
+            self.stats.depth = self._queue.qsize()
+            return False
+        # put_nowait accounts for unfinished tasks and wakes any waiter; move
+        # only the just-appended item to the head while still on the event loop.
+        self._queue._queue.appendleft(self._queue._queue.pop())
+        self.stats.accepted += 1
+        self.stats.depth = self._queue.qsize()
+        return True
+
     def get_nowait(self) -> T:
         item = self._queue.get_nowait()
         self.stats.depth = self._queue.qsize()
