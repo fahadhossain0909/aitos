@@ -182,8 +182,22 @@ class ManagedStreamSet:
                     data = dict(data)
                     data["_aitos_ws_frame_timing"] = frame_timing
 
-                # Skip None sentinel from reconnects
+                # Reconnects invalidate the incremental depth chain. Preserve an
+                # ordered marker for the order-book consumer after dropping any
+                # buffered pre-reconnect diffs.
                 if data is None:
+                    if self._kind == "orderbook":
+                        while not self._queue.empty():
+                            try:
+                                self._queue.get_nowait()
+                                self._queue.task_done()
+                                self._queue_stats["dropped_events"] += 1
+                            except asyncio.QueueEmpty:
+                                break
+                        self._queue.put_nowait(
+                            (None, "__reconnect__", time.monotonic())
+                        )
+                        self._publish_queue_stats()
                     continue
                 queued_at = time.monotonic()
                 try:
@@ -206,6 +220,13 @@ class ManagedStreamSet:
                             self._queue_stats["dropped_events"] += 1
                         except asyncio.QueueEmpty:
                             break
+                    # Depth overflow breaks sequence continuity. Signal the
+                    # consumer to discard its old book before processing the
+                    # newest diff and REST-bootstrapping a fresh snapshot.
+                    if self._kind == "orderbook" and self._queue.maxsize >= 2:
+                        self._queue.put_nowait(
+                            (None, "__reconnect__", time.monotonic())
+                        )
                     # Retry once after the explicit freshness-first drain.
                     try:
                         self._queue.put_nowait((data, stream_name, queued_at))
@@ -403,6 +424,12 @@ class ManagedOrderBookStream:
                     reconnect_started = time.monotonic()
                     for symbol in self._symbols:
                         self._reconnect_started_at_by_symbol[symbol] = reconnect_started
+                    async with self._lock:
+                        # Never expose a pre-disconnect book after reconnect.
+                        # The next diff for each symbol forces a fresh REST seed.
+                        self._books.clear()
+                        self._bootstrap_retry_at.clear()
+                        self._bootstrap_backoff.clear()
                 continue
             timing = data.get("_aitos_ws_frame_timing", {})
             self._last_frame_timing = dict(timing) if isinstance(timing, dict) else {}
