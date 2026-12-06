@@ -7,9 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_staging_deployment_reserves_cpu_headroom_for_scanner_runtime():
-    script = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(
-        encoding="utf-8"
-    )
+    script = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
 
     assert "AITOS_TUNING_ANALYSIS_EXPENSIVE_ANALYSIS_CONCURRENCY=1" in script
     assert "AITOS_TUNING_HARDWARE_CPU_WORKER_BUDGET=1" in script
@@ -34,5 +32,8 @@ def test_rollback_verifies_immutable_image_before_health_wait():
     identity_check = script.index("Rollback image identity restored")
     health_wait = script.index("deadline=$((SECONDS + 300))")
     assert identity_check < health_wait
-    assert "Rollback image identity was restored, but runtime health gate failed." in script
+    assert (
+        "Rollback image identity was restored, but runtime health gate failed."
+        in script
+    )
     assert "aitos-storage-maintenance redis-stream-archive" in script
