@@ -86,8 +86,8 @@ async def test_pending_reclaim_is_bounded_when_cursor_never_finishes() -> None:
 
     reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
 
-    assert len(reclaimed) == 10
-    assert redis.xautoclaim.await_count == 10
+    assert len(reclaimed) == 2
+    assert redis.xautoclaim.await_count == 2
     assert (
         bus._pending_reclaim_cursors[("stream:market.trade.BTCUSDT", "g", "c")]
         == "0-100"
