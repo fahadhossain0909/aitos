@@ -91,6 +91,16 @@ async def _measure_event_loop_lag(
         deadline = now + interval
 
 
+_ACTIVE_SCAN_STAGE_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
+    "aitos_scan_stage_context", default=None
+)
+
+def _set_active_scan_stage(stage: str) -> None:
+    context = _ACTIVE_SCAN_STAGE_CONTEXT.get()
+    if context is not None:
+        context["stage"] = stage
+        context["stage_started_at"] = time.perf_counter()
+
 _ACTIVE_SCAN_TRACE_ID: ContextVar[str] = ContextVar("aitos_scan_trace_id", default="")
 _ACTIVE_SCAN_EVENT_ID: ContextVar[str] = ContextVar("aitos_scan_event_id", default="")
 
@@ -140,23 +150,29 @@ async def _timed_scanner_await(
 ) -> Any:
     """Time one exchange I/O call while preserving original exceptions."""
     started = time.perf_counter()
+    _set_active_scan_stage(stage)
     try:
         result = await awaitable
+    except asyncio.CancelledError:
+        _record_scanner_stage(
+            stage, symbol, (time.perf_counter() - started) * 1000.0,
+            failed=True, extra={**(extra or {}), "cancelled": True},
+        )
+        raise
     except Exception:
         _record_scanner_stage(
-            stage,
-            symbol,
-            (time.perf_counter() - started) * 1000.0,
-            failed=True,
-            extra=extra,
+            stage, symbol, (time.perf_counter() - started) * 1000.0,
+            failed=True, extra=extra,
         )
         raise
     _record_scanner_stage(
-        stage,
-        symbol,
-        (time.perf_counter() - started) * 1000.0,
-        extra=extra,
+        stage, symbol, (time.perf_counter() - started) * 1000.0, extra=extra
     )
+    context = _ACTIVE_SCAN_STAGE_CONTEXT.get()
+    if context is not None:
+        context["last_completed_stage"] = stage
+        context["stage"] = "scanner_between_stages"
+        context["stage_started_at"] = time.perf_counter()
     return result
 
 
@@ -168,22 +184,29 @@ async def _timed_scanner_context(
 ) -> Any:
     """Measure cache wait/fetch and retain cache-hit provenance in trace data."""
     started = time.perf_counter()
+    _set_active_scan_stage(stage)
     try:
         value, cache_status = await cache.get_or_fetch_with_status(symbol, fetch)
+    except asyncio.CancelledError:
+        _record_scanner_stage(
+            stage, symbol, (time.perf_counter() - started) * 1000.0,
+            failed=True, extra={"cancelled": True},
+        )
+        raise
     except Exception:
         _record_scanner_stage(
-            stage,
-            symbol,
-            (time.perf_counter() - started) * 1000.0,
-            failed=True,
+            stage, symbol, (time.perf_counter() - started) * 1000.0, failed=True
         )
         raise
     _record_scanner_stage(
-        stage,
-        symbol,
-        (time.perf_counter() - started) * 1000.0,
+        stage, symbol, (time.perf_counter() - started) * 1000.0,
         extra={"cache_status": cache_status},
     )
+    context = _ACTIVE_SCAN_STAGE_CONTEXT.get()
+    if context is not None:
+        context["last_completed_stage"] = stage
+        context["stage"] = "scanner_between_stages"
+        context["stage_started_at"] = time.perf_counter()
     return value
 
 
@@ -530,6 +553,7 @@ class OpportunityScanner(AITOSModule):
         self._scan_semaphore_wait_samples_ms: deque[float] = deque(maxlen=1024)
         self._scan_batch_latency_samples_ms: deque[float] = deque(maxlen=512)
         self._scan_timeout_count = 0
+        self._scan_timeout_stage_counts: dict[str, int] = {}
         self._scan_exception_count = 0
         self._scan_completed_count = 0
         self._scan_batch_count = 0
@@ -688,6 +712,7 @@ class OpportunityScanner(AITOSModule):
         return {
             "completed_symbols": self._scan_completed_count,
             "timeouts": self._scan_timeout_count,
+            "timeout_by_stage": dict(self._scan_timeout_stage_counts),
             "exceptions": self._scan_exception_count,
             "batches": self._scan_batch_count,
             "configured_timeout_seconds": self._tuning.analysis.timeout_seconds,
@@ -1266,6 +1291,7 @@ class OpportunityScanner(AITOSModule):
         oi_previous = self._last_oi.get(symbol)
         tick_size = self._footprint_tick_size(symbol)
         feature_started = time.perf_counter()
+        _set_active_scan_stage("scanner_cpu_feature_bundle")
         (
             atr,
             vol_percentile,
@@ -1306,6 +1332,7 @@ class OpportunityScanner(AITOSModule):
                 }
             },
         )
+        _set_active_scan_stage("scanner_directional_and_liquidity_scoring")
         structure_direction, structure_strength = (
             market_structure.bos_direction,
             market_structure.bos_strength,
@@ -1436,6 +1463,7 @@ class OpportunityScanner(AITOSModule):
             "reason": "htf_filter_disabled",
         }
         if direction is not None and self._tuning.scanner.htf_filter_enabled:
+            _set_active_scan_stage("scanner_multi_timeframe_analysis")
             try:
                 from aitos.intelligence.multi_timeframe import MultiTimeframeAnalyzer
 
@@ -1548,6 +1576,7 @@ class OpportunityScanner(AITOSModule):
                 return None
 
         live_state = self._live_cache.snapshot(symbol)
+        _set_active_scan_stage("scanner_depth_and_liquidity_analysis")
         depth_events = (
             list(live_state.depth_event_history)
             if live_state is not None and market_source == "websocket_live_state"
