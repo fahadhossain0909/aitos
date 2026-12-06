@@ -500,7 +500,6 @@ async def test_gateway_queue_wait_metadata_stays_bounded_under_ticker_coalescing
     assert snapshot["queue_wait_metadata_pending"] <= 4
 
 
-
 @pytest.mark.asyncio
 async def test_gateway_requeues_failed_batch_ahead_of_newer_events_without_dropping():
     class FailOnceBatchPublisher:
@@ -530,9 +529,7 @@ async def test_gateway_requeues_failed_batch_ahead_of_newer_events_without_dropp
     )
     gateway.begin_connect()
     gateway.mark_connected()
-    events = [
-        _event(MarketSource.WEBSOCKET, sequence=sequence) for sequence in (1, 2)
-    ]
+    events = [_event(MarketSource.WEBSOCKET, sequence=sequence) for sequence in (1, 2)]
     for event in events:
         assert gateway.accept(event)
 
