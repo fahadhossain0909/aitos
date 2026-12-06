@@ -204,6 +204,37 @@ async def test_start_and_stop_binds_and_releases_a_real_port():
 
 
 @pytest.mark.asyncio
+async def test_independent_probe_listener_serves_while_main_loop_is_blocked():
+    import concurrent.futures
+    import json
+    import time
+    import urllib.request
+
+    server = HealthServer(
+        [FakeModule("mod-a", ModuleStatus.HEALTHY)],
+        host="127.0.0.1",
+        port=18120,
+        health_probe_port=18122,
+    )
+    await server.start()
+
+    def request_probe():
+        with urllib.request.urlopen(
+            "http://127.0.0.1:18122/health", timeout=2
+        ) as response:
+            return response.status, json.loads(response.read())
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        request = pool.submit(request_probe)
+        time.sleep(0.15)
+        status, payload = request.result(timeout=2)
+
+    assert status == 200
+    assert payload["status"] == "healthy"
+    await server.stop()
+
+
+@pytest.mark.asyncio
 async def test_health_and_metrics_probes_reuse_background_snapshot():
     module = FakeModule("mod-a", ModuleStatus.HEALTHY, details={"trades_open": 3})
     server = HealthServer([module])

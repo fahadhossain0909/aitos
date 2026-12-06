@@ -15,9 +15,12 @@ reverse proxy in any real deployment.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import threading
 import time
 from collections.abc import Iterable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from aiohttp import web
@@ -38,6 +41,7 @@ class HealthServer:
         host: str = "127.0.0.1",
         port: int = 8090,
         *,
+        health_probe_port: int | None = None,
         console_token: str | None = None,
         console_state_store=None,
         console_runtime_mode: str = "unknown",
@@ -49,6 +53,12 @@ class HealthServer:
         self._modules: list[AITOSModule] = list(modules)
         self._host = host
         self._port = port
+        self._health_probe_port = (
+            int(health_probe_port) if health_probe_port is not None else int(port) + 2
+        )
+        self._probe_server: ThreadingHTTPServer | None = None
+        self._probe_thread: threading.Thread | None = None
+        self._snapshot_lock = threading.RLock()
         self._rate_limiter = None
         self._console_token = console_token
         self._console_state_store = console_state_store
@@ -94,9 +104,21 @@ class HealthServer:
         await self._runner.setup()
         site = web.TCPSite(self._runner, self._host, self._port)
         await site.start()
+        try:
+            self._start_probe_listener()
+        except Exception:
+            await self._runner.cleanup()
+            self._runner = None
+            raise
         logger.info(
             "health server listening",
-            extra={"aitos_extra": {"host": self._host, "port": self._port}},
+            extra={
+                "aitos_extra": {
+                    "host": self._host,
+                    "port": self._port,
+                    "independent_probe_port": self._health_probe_port,
+                }
+            },
         )
 
     def _build_app(self) -> web.Application:
@@ -128,7 +150,63 @@ class HealthServer:
             )
         return app
 
+    def _start_probe_listener(self) -> None:
+        owner = self
+
+        class ProbeHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                path = self.path.split("?", 1)[0]
+                if path in {"/health", "/ready"}:
+                    status, payload = owner._health_probe_payload(
+                        strict_readiness=path == "/ready"
+                    )
+                    body = json.dumps(payload, default=str).encode("utf-8")
+                    content_type = "application/json"
+                elif path == "/metrics":
+                    status = 200
+                    body = owner._metrics_text(include_data_flow=False).encode("utf-8")
+                    content_type = "text/plain; version=0.0.4; charset=utf-8"
+                else:
+                    status = 404
+                    body = b'{"error":"not found"}'
+                    content_type = "application/json"
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+
+            def log_message(self, _format: str, *_args: Any) -> None:
+                return
+
+        server = ThreadingHTTPServer(
+            (self._host, self._health_probe_port), ProbeHandler
+        )
+        server.daemon_threads = True
+        self._probe_server = server
+        self._probe_thread = threading.Thread(
+            target=server.serve_forever,
+            kwargs={"poll_interval": 0.25},
+            name="aitos-independent-health-probe",
+            daemon=True,
+        )
+        self._probe_thread.start()
+
+    async def _stop_probe_listener(self) -> None:
+        server, self._probe_server = self._probe_server, None
+        thread, self._probe_thread = self._probe_thread, None
+        if server is not None:
+            await asyncio.to_thread(server.shutdown)
+            server.server_close()
+        if thread is not None:
+            await asyncio.to_thread(thread.join, 2.0)
+
     async def stop(self) -> None:
+        await self._stop_probe_listener()
         if self._runner is not None:
             logger.info("stopping health server")
             await self._runner.cleanup()
@@ -476,18 +554,30 @@ class HealthServer:
         results = await asyncio.gather(
             *(self._sample_module_health(module) for module in self._modules)
         )
-        self._rate_limiter_snapshot = await self._get_rate_limiter_status()
-        self._health_snapshot = list(results)
-        self._health_snapshot_at = time.monotonic()
+        rate_limiter_snapshot = await self._get_rate_limiter_status()
+        with self._snapshot_lock:
+            self._rate_limiter_snapshot = rate_limiter_snapshot
+            self._health_snapshot = list(results)
+            self._health_snapshot_at = time.monotonic()
 
     def _health_snapshot_age(self) -> float:
-        if self._health_snapshot is None or self._health_snapshot_at <= 0:
-            return float("inf")
-        return max(0.0, time.monotonic() - self._health_snapshot_at)
+        with self._snapshot_lock:
+            if self._health_snapshot is None or self._health_snapshot_at <= 0:
+                return float("inf")
+            return max(0.0, time.monotonic() - self._health_snapshot_at)
 
-    async def _handle_health(self, request: web.Request) -> web.Response:
-        results = self._health_snapshot or []
-        age = self._health_snapshot_age()
+    def _health_probe_payload(
+        self, *, strict_readiness: bool
+    ) -> tuple[int, dict[str, Any]]:
+        with self._snapshot_lock:
+            results = list(self._health_snapshot or [])
+            snapshot_exists = self._health_snapshot is not None
+            snapshot_at = self._health_snapshot_at
+        age = (
+            max(0.0, time.monotonic() - snapshot_at)
+            if snapshot_exists and snapshot_at > 0
+            else float("inf")
+        )
         stale = age > HEALTH_SNAPSHOT_MAX_AGE_SECONDS
         has_unhealthy = any(
             item["status"] == ModuleStatus.UNHEALTHY.value for item in results
@@ -495,55 +585,57 @@ class HealthServer:
         has_degraded = any(
             item["status"] == ModuleStatus.DEGRADED.value for item in results
         )
-        strict_readiness = request.path == "/ready"
         if (
             stale
             or has_unhealthy
-            or (strict_readiness and (has_degraded or self._health_snapshot is None))
+            or (strict_readiness and (has_degraded or not snapshot_exists))
         ):
-            payload_status = "degraded"
-            status_code = 503
+            payload_status, status_code = "degraded", 503
         elif has_degraded:
-            payload_status = "degraded"
-            status_code = 200
+            payload_status, status_code = "degraded", 200
         else:
-            payload_status = "healthy"
-            status_code = 200
+            payload_status, status_code = "healthy", 200
+        return status_code, {
+            "status": payload_status,
+            "modules": results,
+            "snapshot_age_seconds": round(age, 3) if age != float("inf") else None,
+            "snapshot_stale": stale,
+        }
+
+    async def _handle_health(self, request: web.Request) -> web.Response:
+        status_code, payload = self._health_probe_payload(
+            strict_readiness=request.path == "/ready"
+        )
         logger.info(
             "cached health snapshot served",
             extra={
                 "aitos_extra": {
                     "path": str(request.path),
-                    "status": payload_status,
-                    "module_count": len(results),
-                    "snapshot_age_seconds": (
-                        round(age, 3) if age != float("inf") else None
-                    ),
-                    "snapshot_stale": stale,
+                    "status": payload["status"],
+                    "module_count": len(payload["modules"]),
+                    "snapshot_age_seconds": payload["snapshot_age_seconds"],
+                    "snapshot_stale": payload["snapshot_stale"],
                     "http_status": status_code,
                 }
             },
         )
-        return web.json_response(
-            {
-                "status": payload_status,
-                "modules": results,
-                "snapshot_age_seconds": round(age, 3) if age != float("inf") else None,
-                "snapshot_stale": stale,
-            },
-            status=status_code,
-        )
+        return web.json_response(payload, status=status_code)
 
-    async def _handle_metrics(self, request: web.Request) -> web.Response:
-        # Metrics scrape is intentionally cache-only: never fan out health
-        # checks or issue SELECT 1 against ClickHouse on the request path.
-        results = self._health_snapshot or []
-        age = self._health_snapshot_age()
+    def _metrics_text(self, *, include_data_flow: bool) -> str:
+        with self._snapshot_lock:
+            results = list(self._health_snapshot or [])
+            rl_status = dict(self._rate_limiter_snapshot)
+            snapshot_exists = self._health_snapshot is not None
+            snapshot_at = self._health_snapshot_at
+        age = (
+            max(0.0, time.monotonic() - snapshot_at)
+            if snapshot_exists and snapshot_at > 0
+            else float("inf")
+        )
         lines = [
             "# HELP aitos_module_healthy Whether a module reports healthy (1) or not (0)",
             "# TYPE aitos_module_healthy gauge",
         ]
-        rl_status = self._rate_limiter_snapshot
         if rl_status:
             lines.extend(
                 [
@@ -583,5 +675,12 @@ class HealthServer:
                 f"aitos_health_snapshot_stale {1 if age > HEALTH_SNAPSHOT_MAX_AGE_SECONDS else 0}",
             ]
         )
-        self._append_data_flow_metrics(lines)
-        return web.Response(text="\n".join(lines) + "\n", content_type="text/plain")
+        if include_data_flow:
+            self._append_data_flow_metrics(lines)
+        return "\n".join(lines) + "\n"
+
+    async def _handle_metrics(self, request: web.Request) -> web.Response:
+        return web.Response(
+            text=self._metrics_text(include_data_flow=True),
+            content_type="text/plain",
+        )
