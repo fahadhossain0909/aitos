@@ -78,15 +78,30 @@ def test_resource_counter_deltas_are_calculated_per_elapsed_second():
     samples = [
         {
             "elapsed_seconds": 1.0,
-            "server_system_events_cumulative": {"DiskReadBytes": 100},
+            "server_system_events_cumulative": {
+                "DiskReadBytes": 100,
+                "DiskWriteBytes": 200,
+                "UserTimeMicroseconds": 10000,
+                "SystemTimeMicroseconds": 5000,
+            },
         },
         {
             "elapsed_seconds": 3.0,
-            "server_system_events_cumulative": {"DiskReadBytes": 500},
+            "server_system_events_cumulative": {
+                "DiskReadBytes": 500,
+                "DiskWriteBytes": 600,
+                "UserTimeMicroseconds": 30000,
+                "SystemTimeMicroseconds": 15000,
+            },
         },
         {
             "elapsed_seconds": 5.0,
-            "server_system_events_cumulative": {"DiskReadBytes": 900},
+            "server_system_events_cumulative": {
+                "DiskReadBytes": 900,
+                "DiskWriteBytes": 1000,
+                "UserTimeMicroseconds": 50000,
+                "SystemTimeMicroseconds": 25000,
+            },
         },
     ]
 
@@ -100,4 +115,9 @@ def test_resource_counter_deltas_are_calculated_per_elapsed_second():
     assert samples[2]["server_system_events_delta"]["DiskReadBytes"] == {
         "delta": 400.0,
         "per_second": 200.0,
+    }
+    assert samples[1]["server_cpu_cores_used"] == 0.015
+    assert samples[1]["server_disk_io_rates"] == {
+        "read_bytes_per_second": 200.0,
+        "write_bytes_per_second": 200.0,
     }
