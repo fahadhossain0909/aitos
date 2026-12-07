@@ -143,9 +143,7 @@ class DeepOrderBookCollector:
                             break
                     try:
                         batch.append(
-                            await asyncio.wait_for(
-                                self._queue.get(), timeout=remaining
-                            )
+                            await asyncio.wait_for(self._queue.get(), timeout=remaining)
                         )
                     except asyncio.TimeoutError:
                         break
