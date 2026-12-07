@@ -63,7 +63,9 @@ async def test_deep_orderbook_store_batches_by_event_type():
     await store.persist_many(events)
 
     assert len(repository._client.inserts) == 2
-    delta = next(row for row in repository._client.inserts if row[0] == DEEP_DELTA_TABLE)
+    delta = next(
+        row for row in repository._client.inserts if row[0] == DEEP_DELTA_TABLE
+    )
     checkpoint = next(
         row for row in repository._client.inserts if row[0] == DEEP_CHECKPOINT_TABLE
     )
@@ -99,9 +101,7 @@ async def test_deep_orderbook_collector_batches_and_drains_on_stop():
 
         def snapshot(self):
             return {
-                "deltas_persisted": sum(
-                    len(batch) for batch in self.batches
-                ),
+                "deltas_persisted": sum(len(batch) for batch in self.batches),
                 "checkpoints_persisted": 0,
                 "rejected_symbols": 0,
             }
