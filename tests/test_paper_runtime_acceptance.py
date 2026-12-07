@@ -57,8 +57,8 @@ def _healthy_payload():
                         "batch_size": {"p95": 10},
                     },
                     "publisher": {
-                        "total_latency": {"p95_ms": 20},
-                        "redis_execute_latency": {"p95_ms": 20},
+                        "total_latency": {"p95": 20},
+                        "redis_execute_latency": {"p95": 20},
                     },
                     "runtime_contention": {"event_loop": {"p95_ms": 20, "p99_ms": 50}},
                     "market_data_e2e": {
