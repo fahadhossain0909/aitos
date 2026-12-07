@@ -1043,3 +1043,33 @@ def test_live_market_data_uses_exchange_source_age_not_receive_time():
     assert not trade_fresh
     assert not book_fresh
     assert flow is None
+
+
+@pytest.mark.asyncio
+async def test_scan_uses_one_immutable_snapshot_even_if_live_cache_advances():
+    scanner = OpportunityScanner(
+        event_bus=None,
+        exchange=None,
+        symbols=["BTCUSDT"],
+        live_state_stale_seconds=30.0,
+    )
+    now = datetime.now(timezone.utc)
+    first = TradeTick(
+        "BTCUSDT", 1, 100.0, 1.0, TradeSide.BUY, False, now
+    )
+    second = TradeTick(
+        "BTCUSDT", 2, 101.0, 1.0, TradeSide.SELL, True, now
+    )
+    await scanner._live_cache.accept_live_trade(first)
+    snapshot = scanner._live_cache.snapshot_immutable("BTCUSDT")
+    await scanner._live_cache.accept_live_trade(second)
+
+    trades, _, trade_fresh, _, _ = scanner._live_market_data(
+        "BTCUSDT", snapshot
+    )
+
+    assert trade_fresh
+    assert trades == [first]
+    assert snapshot is not None
+    assert snapshot.version == 1
+    assert scanner._live_cache.snapshot_immutable("BTCUSDT").version == 2
