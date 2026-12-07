@@ -74,7 +74,6 @@ def test_paper_health_server_starts_before_durable_recovery_initialization():
     assert "health_server.set_startup_ready(position_recovery_ready)" in source
 
 
-
 def test_rollback_preflight_uses_process_liveness_and_legacy_readiness_fallback():
     workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
         encoding="utf-8"
