@@ -1635,28 +1635,30 @@ class OpportunityScanner(AITOSModule):
             else:
                 # The two REST fallbacks are independent. Fetch them together
                 # rather than serializing their network latency on the scan path.
-                (trades, trade_status), (order_book, book_status) = await asyncio.gather(
-                    self._rest_recovery.fetch(
-                        symbol,
-                        "trades",
-                        lambda: _timed_scanner_await(
-                            "scanner_rest_trades",
+                (trades, trade_status), (order_book, book_status) = (
+                    await asyncio.gather(
+                        self._rest_recovery.fetch(
                             symbol,
-                            self._exchange.fetch_recent_trades(
-                                symbol, limit=self._trade_lookback
+                            "trades",
+                            lambda: _timed_scanner_await(
+                                "scanner_rest_trades",
+                                symbol,
+                                self._exchange.fetch_recent_trades(
+                                    symbol, limit=self._trade_lookback
+                                ),
                             ),
                         ),
-                    ),
-                    self._rest_recovery.fetch(
-                        symbol,
-                        "order_book",
-                        lambda: _timed_scanner_await(
-                            "scanner_rest_order_book",
+                        self._rest_recovery.fetch(
                             symbol,
-                            self._exchange.fetch_order_book(symbol, limit=20),
-                            extra={"market_source": "rest_fallback"},
+                            "order_book",
+                            lambda: _timed_scanner_await(
+                                "scanner_rest_order_book",
+                                symbol,
+                                self._exchange.fetch_order_book(symbol, limit=20),
+                                extra={"market_source": "rest_fallback"},
+                            ),
                         ),
-                    ),
+                    )
                 )
                 if trades is None or order_book is None:
                     _record_scanner_stage(
