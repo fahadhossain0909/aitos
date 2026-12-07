@@ -639,6 +639,16 @@ class OpportunityScanner(AITOSModule):
         self._ranking_hysteresis = RankingHysteresis(
             margin_points=self._tuning.analysis.ranking_hysteresis_points
         )
+        # Secondary learning/markout writes must not execute inline with the
+        # market-data callback. One ordered worker preserves per-scanner event
+        # order; a bounded queue makes overload visible through backpressure.
+        self._live_trade_analytics_queue: asyncio.Queue[tuple[Any, ...]] = (
+            asyncio.Queue(maxsize=4096)
+        )
+        self._live_trade_analytics_task: asyncio.Task | None = None
+        self._live_trade_analytics_enqueued = 0
+        self._live_trade_analytics_processed = 0
+        self._live_trade_analytics_errors = 0
 
     def apply_tuning_settings(self, settings: TuningSettings) -> None:
         """Apply runtime-safe scanner budgets; universe changes require restart."""
@@ -678,6 +688,10 @@ class OpportunityScanner(AITOSModule):
             return
         await self._exchange.connect()
         await self._live_cache.initialize(direct_market_data=True)
+        self._live_trade_analytics_task = asyncio.create_task(
+            self._run_live_trade_analytics(),
+            name="scanner-live-trade-analytics",
+        )
         missing = [s for s in self._symbols if s not in self._footprint_tick_sizes]
         if missing:
             try:
@@ -830,6 +844,25 @@ class OpportunityScanner(AITOSModule):
 
     async def shutdown(self, grace_period_seconds: float = 30.0) -> None:
         await self._live_cache.shutdown()
+        analytics_task = self._live_trade_analytics_task
+        if analytics_task is not None:
+            try:
+                await asyncio.wait_for(
+                    self._live_trade_analytics_queue.join(),
+                    timeout=max(0.0, grace_period_seconds),
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "scanner live-trade analytics queue exceeded shutdown grace; "
+                    "waiting for accepted work before closing its stores",
+                    extra={"aitos_extra": self.live_trade_analytics_snapshot()},
+                )
+                # Do not close SQLite handles while accepted work is still
+                # executing. The queue is bounded and the worker owns its drain.
+                await self._live_trade_analytics_queue.join()
+            analytics_task.cancel()
+            await asyncio.gather(analytics_task, return_exceptions=True)
+            self._live_trade_analytics_task = None
         while self._reconcile_financial_ml_labels():
             pass
         self._candidate_outcomes.close()
@@ -843,6 +876,51 @@ class OpportunityScanner(AITOSModule):
 
     async def handle_event(self, event: Event) -> EventResponse | None:
         return None
+
+    def _process_live_trade_analytics(self, work_item: tuple[Any, ...]) -> None:
+        """Run secondary learning and rejected-candidate markouts off-loop."""
+        symbol, event, price, timestamp = work_item
+        self._financial_ml.ingest_market_event(symbol, event)
+        self._financial_ml.observe_price(symbol, price, timestamp)
+        self._reconcile_financial_ml_labels()
+        self._candidate_outcomes.update_price(symbol, price, timestamp)
+        self._reconcile_candidate_markouts()
+
+    async def _run_live_trade_analytics(self) -> None:
+        """Consume accepted trades serially so per-symbol learning order is stable."""
+        while True:
+            work_item = await self._live_trade_analytics_queue.get()
+            try:
+                await asyncio.to_thread(
+                    self._process_live_trade_analytics, work_item
+                )
+                self._live_trade_analytics_processed += 1
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self._live_trade_analytics_errors += 1
+                logger.exception(
+                    "background live-trade analytics failed",
+                    extra={
+                        "aitos_extra": {
+                            "symbol": work_item[0],
+                            "queue_depth": self._live_trade_analytics_queue.qsize(),
+                            "error_count": self._live_trade_analytics_errors,
+                        }
+                    },
+                )
+            finally:
+                self._live_trade_analytics_queue.task_done()
+
+    def live_trade_analytics_snapshot(self) -> dict[str, int]:
+        """Expose bounded background-work pressure and completion counters."""
+        return {
+            "queue_depth": self._live_trade_analytics_queue.qsize(),
+            "queue_capacity": self._live_trade_analytics_queue.maxsize,
+            "enqueued": self._live_trade_analytics_enqueued,
+            "processed": self._live_trade_analytics_processed,
+            "errors": self._live_trade_analytics_errors,
+        }
 
     async def accept_live_trade(self, trade):
         state = self._live_cache.snapshot(trade.symbol)
@@ -885,23 +963,28 @@ class OpportunityScanner(AITOSModule):
                     signed_volume=signed_volume,
                     event_id=f"{trade.symbol.upper()}:{trade.trade_id}",
                 )
-                await asyncio.to_thread(
-                    self._financial_ml.ingest_market_event, trade.symbol, event
-                )
-                await asyncio.to_thread(
-                    self._financial_ml.observe_price,
+                work_item = (
                     trade.symbol,
+                    event,
                     float(trade.price),
                     timestamp,
                 )
-                await asyncio.to_thread(self._reconcile_financial_ml_labels)
+                if self._live_trade_analytics_task is None:
+                    # Preserve pre-initialization compatibility for callers
+                    # that use this module without starting its runtime.
+                    await asyncio.to_thread(
+                        self._process_live_trade_analytics, work_item
+                    )
+                else:
+                    # Backpressure only when the bounded queue is saturated;
+                    # normal market-data callbacks do not wait for SQLite.
+                    await self._live_trade_analytics_queue.put(work_item)
+                    self._live_trade_analytics_enqueued += 1
             except Exception:
                 logger.exception(
-                    "financial ML live event ingestion failed",
+                    "could not enqueue live-trade analytics work",
                     extra={"aitos_extra": {"symbol": trade.symbol}},
                 )
-            self._candidate_outcomes.update_price(trade.symbol, trade.price, timestamp)
-            await asyncio.to_thread(self._reconcile_candidate_markouts)
 
     async def accept_live_order_book(self, book):
         await self._live_cache.accept_live_order_book(book)
