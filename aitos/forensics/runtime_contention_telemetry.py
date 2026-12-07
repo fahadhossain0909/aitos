@@ -256,6 +256,71 @@ def _add_interval_commandstats(event_bus: Any, server: dict[str, Any]) -> None:
     event_bus._contention_commandstats_previous = current
 
 
+
+def _redis_pool_snapshot(redis: Any) -> dict[str, Any]:
+    """Expose bounded, non-secret Redis pool occupancy diagnostics."""
+    pool = getattr(redis, "connection_pool", None)
+    if pool is None:
+        return {}
+    available = getattr(pool, "_available_connections", ())
+    in_use = getattr(pool, "_in_use_connections", ())
+    return {
+        "pool_type": type(pool).__name__,
+        "blocking": "Blocking" in type(pool).__name__,
+        "max_connections": getattr(pool, "max_connections", None),
+        "created_connections": getattr(pool, "_created_connections", None),
+        "available_connections": len(available or ()),
+        "in_use_connections": len(in_use or ()),
+    }
+
+
+def _install_redis_pool_telemetry(event_bus: Any) -> None:
+    """Measure connection acquisition separately from Redis command execution."""
+    redis = getattr(event_bus, "_redis", None)
+    pool = getattr(redis, "connection_pool", None)
+    if pool is None or not callable(getattr(pool, "get_connection", None)):
+        return
+
+    existing = getattr(pool, "_aitos_contention_stats", None)
+    if existing is not None:
+        event_bus._contention_pool_acquire = existing
+        return
+
+    stats = _bucket()
+    stats["errors"] = 0
+    stats["pool_exhaustion_errors"] = 0
+    original_get_connection = pool.get_connection
+
+    @wraps(original_get_connection)
+    async def measured_get_connection(*args: Any, **kwargs: Any):
+        started = time.perf_counter()
+        try:
+            return await original_get_connection(*args, **kwargs)
+        except Exception as exc:
+            stats["errors"] += 1
+            message = str(exc).lower()
+            if "too many connections" in message or "max_connections" in message:
+                stats["pool_exhaustion_errors"] += 1
+            raise
+        finally:
+            _record(stats, (time.perf_counter() - started) * 1000.0)
+
+    try:
+        pool.get_connection = measured_get_connection
+        pool._aitos_contention_stats = stats
+        event_bus._contention_pool_acquire = stats
+    except Exception as exc:
+        _logger().warning(
+            "Redis pool acquisition telemetry could not be installed",
+            extra={
+                "aitos_extra": {
+                    "error_type": type(exc).__name__,
+                    "pool_type": type(pool).__name__,
+                }
+            },
+        )
+
+
 def _install_eventbus(cls: type[Any]) -> None:
     if getattr(cls, "_contention_telemetry_installed", False):
         return
@@ -273,11 +338,13 @@ def _install_eventbus(cls: type[Any]) -> None:
         self._contention_server = {}
         self._contention_commandstats_previous = {}
         self._contention_server_recent = deque(maxlen=20)
+        self._contention_pool_acquire = _bucket()
         self._contention_watchdog_task = None
 
     @wraps(original_initialize)
     async def initialize(self: Any, *args: Any, **kwargs: Any):
         result = await original_initialize(self, *args, **kwargs)
+        _install_redis_pool_telemetry(self)
         _start_watchdog(self)
         return result
 
@@ -310,6 +377,8 @@ def _install_eventbus(cls: type[Any]) -> None:
             "event_loop_last": self._contention_last,
             "redis_server": server,
             "redis_server_recent": list(self._contention_server_recent),
+            "redis_pool": _redis_pool_snapshot(redis),
+            "redis_pool_acquire": _format(self._contention_pool_acquire),
             "cgroup_cpu": _cgroup_cpu(),
             "cgroup_memory": _cgroup_memory(),
             "stall_trace_timeout_seconds": _stall_trace_timeout_seconds(),
