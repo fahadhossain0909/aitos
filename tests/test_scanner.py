@@ -914,6 +914,52 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
     )
     assert len(calls) == 4
 
+    # AMT's previous session profile is also a calculation input. Changing it
+    # must invalidate an otherwise identical live market snapshot.
+    from aitos.intelligence.amt.volume_profile import VolumeProfile
+
+    scanner._last_amt_profile["BTCUSDT"] = VolumeProfile(
+        bins=((100.0, 1.0),),
+        poc=100.0,
+        vah=100.0,
+        val=100.0,
+        high=100.0,
+        low=100.0,
+        total_volume=1.0,
+        value_area_volume=1.0,
+        value_area_pct=0.7,
+    )
+    await scanner._compute_feature_bundle(
+        "BTCUSDT",
+        [changed_candle],
+        [trade, changed_trade],
+        changed_book,
+        0.01,
+        flow,
+        "websocket_live_state",
+    )
+    scanner._last_amt_profile["BTCUSDT"] = VolumeProfile(
+        bins=((101.0, 2.0),),
+        poc=101.0,
+        vah=101.0,
+        val=101.0,
+        high=101.0,
+        low=101.0,
+        total_volume=2.0,
+        value_area_volume=2.0,
+        value_area_pct=0.7,
+    )
+    await scanner._compute_feature_bundle(
+        "BTCUSDT",
+        [changed_candle],
+        [trade, changed_trade],
+        changed_book,
+        0.01,
+        flow,
+        "websocket_live_state",
+    )
+    assert len(calls) == 6
+
     # REST recovery data is never promoted into the live snapshot cache.
     await scanner._compute_feature_bundle(
         "BTCUSDT", [candle], [trade], book, 0.01, flow, "rest_fallback"
@@ -921,11 +967,11 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
     await scanner._compute_feature_bundle(
         "BTCUSDT", [candle], [trade], book, 0.01, flow, "rest_fallback"
     )
-    assert len(calls) == 6
+    assert len(calls) == 8
     assert scanner._scan_runtime_snapshot()["feature_bundle_cache"] == {
         "entries": 1,
         "hits": 1,
-        "misses": 4,
+        "misses": 6,
     }
 
 
