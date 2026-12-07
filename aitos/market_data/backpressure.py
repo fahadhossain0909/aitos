@@ -136,8 +136,9 @@ class BoundedMarketQueue(Generic[T]):
         self._queue._queue = _IndexedDeque()
         self._coalesced_by_key: OrderedDict[object, tuple[T, int]] = OrderedDict()
         self._coalesced_key_by_token: dict[int, object] = {}
-        # Compatibility for legacy put_nowait/put_front items. The Paper
-        # gateway hot path never uses these unkeyed inserts for ticker frames.
+        self._replaceable_by_token: OrderedDict[int, T] = OrderedDict()
+        # Compatibility for legacy put_nowait items. The Paper gateway hot
+        # path never uses these unkeyed inserts for ticker frames.
         self._legacy_unindexed_tokens: set[int] = set()
         self.stats = QueueStats(capacity=capacity)
 
@@ -152,6 +153,7 @@ class BoundedMarketQueue(Generic[T]):
     def _unindex(self, item: T, token: int | None) -> None:
         if token is None:
             return
+        self._replaceable_by_token.pop(token, None)
         item_key = self._coalesced_key_by_token.pop(token, _MISSING)
         if item_key is _MISSING:
             return
@@ -177,10 +179,10 @@ class BoundedMarketQueue(Generic[T]):
             replaceable = can_replace or (lambda _queued: True)
             victim: T | None = None
             victim_token: int | None = None
-            # Coalesced latest-value items are the normal replaceable class for
-            # market-data ingress. Their FIFO index makes overflow eviction
-            # O(1) in the common case rather than scanning the whole queue.
-            for queued, token in self._coalesced_by_key.values():
+            # All eligible events have an insertion-ordered token index. This
+            # covers tickers and replaceable trades, while book snapshots/deltas
+            # are deliberately excluded by the gateway's predicate.
+            for token, queued in self._replaceable_by_token.items():
                 if replaceable(queued):
                     victim = queued
                     victim_token = token
@@ -208,8 +210,13 @@ class BoundedMarketQueue(Generic[T]):
             except asyncio.QueueFull:
                 self.stats.depth = self._queue.qsize()
                 return False
+        token = self._queue._queue.last_added_token
+        if token is None:
+            raise RuntimeError("queue did not expose the token for the appended item")
         if coalesce_key is not _MISSING:
             self._index(item, coalesce_key)
+        if replaceable(item):
+            self._replaceable_by_token[token] = item
         self.stats.accepted += 1
         self.stats.depth = self._queue.qsize()
         return True
