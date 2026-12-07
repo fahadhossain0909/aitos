@@ -14,6 +14,10 @@ async def connect_redis_with_retry(settings, *, logger) -> Redis:
         client = Redis.from_url(
             settings.redis.url,
             max_connections=settings.redis.max_connections,
+            socket_connect_timeout=getattr(
+                settings.redis, "socket_connect_timeout_seconds", 5.0
+            ),
+            socket_timeout=getattr(settings.redis, "socket_timeout_seconds", 10.0),
         )
         try:
             await client.ping()
