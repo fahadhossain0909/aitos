@@ -227,18 +227,14 @@ async def test_serial_consumer_retry_preserves_stream_order(isolated_redis):
 
     await bus.initialize({})
     try:
-        await bus.subscribe(
-            "audit.ordered", handler, group="ordered", max_in_flight=1
-        )
+        await bus.subscribe("audit.ordered", handler, group="ordered", max_in_flight=1)
         for sequence in (1, 2, 3):
             await bus.publish(
                 Event(topic="audit.ordered", payload={"sequence": sequence})
             )
 
         async def complete():
-            return received == [1, 2, 3] and await no_pending(
-                client, stream, "ordered"
-            )
+            return received == [1, 2, 3] and await no_pending(client, stream, "ordered")
 
         await wait_until(complete)
         assert received == [1, 2, 3]
