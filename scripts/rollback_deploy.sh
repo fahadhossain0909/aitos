@@ -88,13 +88,37 @@ while (( SECONDS < deadline )); do
   maintenance_state="$(docker inspect --format '{{.State.Status}}' aitos-storage-maintenance 2>/dev/null || true)"
   archive_state="$(docker inspect --format '{{.State.Status}}' aitos-redis-stream-archive 2>/dev/null || true)"
   if [[ "$redis_health" == healthy && "$clickhouse_health" == healthy && "$neo4j_health" == healthy && "$paper_health" == healthy && "$learning_health" == healthy && "$maintenance_state" == running && "$archive_state" == running ]]; then
-    echo "Rollback immutable image identity and all runtime health gates passed."
-    exit 0
+    echo "Rollback image identity and process liveness restored."
+    break
   fi
   sleep 10
 done
 
-echo "Rollback image identity was restored, but runtime health gate failed." >&2
+if (( SECONDS >= deadline )); then
+  echo "Rollback image identity was restored, but process liveness did not recover." >&2
+  docker compose ps --all
+  docker compose logs --tail 150 aitos-paper aitos-learning aitos-storage-maintenance redis-stream-archive
+  exit 1
+fi
+
+# Docker health is deliberately a process-liveness signal. Require strict
+# application readiness separately so a healthy container cannot mask a
+# degraded rollback runtime.
+readiness_deadline=$((SECONDS + 300))
+while (( SECONDS < readiness_deadline )); do
+  if readiness_payload="$(curl -fsS --connect-timeout 2 --max-time 5 \
+      "http://127.0.0.1:8092/ready?compact=market-data" 2>/dev/null)"; then
+    if python3 -c 'import json,sys; raise SystemExit(0 if json.load(sys.stdin).get("status") == "healthy" else 1)' <<<"$readiness_payload"; then
+      echo "Rollback immutable image identity, process liveness and strict readiness gates passed."
+      exit 0
+    fi
+  fi
+  sleep 10
+done
+
+echo "Rollback image identity and process liveness were restored, but strict application readiness did not recover." >&2
+curl -sS --connect-timeout 2 --max-time 5 \
+  "http://127.0.0.1:8092/ready?compact=market-data" >&2 || true
 docker compose ps --all
 docker compose logs --tail 150 aitos-paper aitos-learning aitos-storage-maintenance redis-stream-archive
 exit 1

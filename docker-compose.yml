@@ -130,7 +130,9 @@ services:
     ports: ["127.0.0.1:8090:8090", "127.0.0.1:8092:8092"]
     mem_limit: "${AITOS_TRADING_MEM_LIMIT:-2g}"
     depends_on: {redis: {condition: service_healthy}, clickhouse-init: {condition: service_completed_successfully}, neo4j: {condition: service_healthy}}
-    healthcheck: {test: ["CMD", "python3", "-c", "import http.client,json; c=http.client.HTTPConnection('localhost',8092,timeout=5); c.request('GET','/ready?compact=market-data'); r=c.getresponse(); p=json.loads(r.read()); raise SystemExit(0 if r.status == 200 and p.get('status') == 'healthy' else 1)"], interval: 30s, timeout: 10s, retries: 5, start_period: 30s}
+    # Container liveness must not depend on Binance/Redis/ClickHouse readiness.
+    # Strict market-data readiness remains a separate staging acceptance gate.
+    healthcheck: {test: ["CMD", "python3", "-c", "import http.client,json; c=http.client.HTTPConnection('localhost',8092,timeout=5); c.request('GET','/live'); r=c.getresponse(); p=json.loads(r.read()); raise SystemExit(0 if r.status == 200 and p.get('status') == 'alive' else 1)"], interval: 30s, timeout: 10s, retries: 5, start_period: 30s}
     restart: unless-stopped
 
   aitos-learning:

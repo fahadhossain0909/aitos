@@ -24,6 +24,7 @@ def test_staging_rollback_preflight_requires_a_healthy_current_image():
     assert 'docker image inspect "$previous_image"' in workflow
     assert '[[ "$health" == healthy ]]' in workflow
     assert "Refusing deployment." in workflow
+    assert 'http://127.0.0.1:8092/ready?compact=market-data' in workflow
 
 
 def test_rollback_skips_when_preflight_failed_before_runtime_mutation():
@@ -40,14 +41,15 @@ def test_rollback_verifies_immutable_image_before_health_wait():
     identity_check = script.index("Rollback image identity restored")
     health_wait = script.index("deadline=$((SECONDS + 300))")
     assert identity_check < health_wait
-    assert (
-        "Rollback image identity was restored, but runtime health gate failed."
-        in script
-    )
+    assert "Rollback image identity and process liveness restored." in script
+    assert "strict application readiness did not recover" in script
+    assert 'http://127.0.0.1:8092/ready?compact=market-data' in script
     assert "aitos-storage-maintenance redis-stream-archive" in script
 
 
-def test_paper_compose_readiness_probe_uses_compact_market_data_payload():
+def test_paper_compose_liveness_probe_is_independent_of_market_data_readiness():
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
 
-    assert "c.request('GET','/ready?compact=market-data')" in compose
+    assert "c.request('GET','/live')" in compose
+    assert "p.get('status') == 'alive'" in compose
+    assert "/ready?compact=market-data" not in compose

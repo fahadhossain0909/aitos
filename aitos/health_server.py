@@ -123,6 +123,7 @@ class HealthServer:
 
     def _build_app(self) -> web.Application:
         app = web.Application()
+        app.router.add_get("/live", self._handle_liveness)
         app.router.add_get("/health", self._handle_health)
         app.router.add_get("/ready", self._handle_health)
         app.router.add_get("/metrics", self._handle_metrics)
@@ -156,7 +157,12 @@ class HealthServer:
         class ProbeHandler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 path, _, query = self.path.partition("?")
-                if path in {"/health", "/ready"}:
+                if path == "/live":
+                    status = 200
+                    payload = {"status": "alive"}
+                    body = json.dumps(payload).encode("utf-8")
+                    content_type = "application/json"
+                elif path in {"/health", "/ready"}:
                     status, payload = owner._health_probe_payload(
                         strict_readiness=path == "/ready",
                         compact_market_data="compact=market-data" in query,
@@ -661,6 +667,10 @@ class HealthServer:
             "snapshot_age_seconds": round(age, 3) if age != float("inf") else None,
             "snapshot_stale": stale,
         }
+
+    async def _handle_liveness(self, _request: web.Request) -> web.Response:
+        """Report process responsiveness without coupling liveness to dependencies."""
+        return web.json_response({"status": "alive"})
 
     async def _handle_health(self, request: web.Request) -> web.Response:
         status_code, payload = self._health_probe_payload(

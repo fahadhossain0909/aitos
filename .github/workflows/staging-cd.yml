@@ -246,6 +246,14 @@ jobs:
                 exit 1
               }
             done
+            # Docker health is a liveness signal; independently require the
+            # existing runtime to be strictly ready before replacing it.
+            curl -fsS --connect-timeout 2 --max-time 5 \
+              "http://127.0.0.1:8092/ready?compact=market-data" \
+              | python3 -c 'import json,sys; payload=json.load(sys.stdin); raise SystemExit(0 if payload.get("status") == "healthy" else 1)' || {
+                echo "::error::Current rollback image is live but strict market-data readiness is not healthy. Refusing deployment."
+                exit 1
+              }
             # Remove stale state so a connection failure before the new deploy
             # script starts can never roll back to an older-than-current image.
             rm -f "$HOME/.aitos-staging-previous-image"

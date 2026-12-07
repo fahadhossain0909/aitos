@@ -360,3 +360,52 @@ async def test_independent_probe_listener_serves_compact_market_data_health():
         "data-ingestion-service"
     ]
     assert "directional_funnel" not in payload["modules"][0]["details"]
+
+
+
+@pytest.mark.asyncio
+async def test_liveness_endpoint_stays_alive_when_a_module_is_unhealthy():
+    server = HealthServer([FakeModule("redis", ModuleStatus.UNHEALTHY)])
+    client = TestClient(TestServer(server._build_app()))
+    await client.start_server()
+
+    response = await client.get("/live")
+    payload = await response.json()
+
+    assert response.status == 200
+    assert payload == {"status": "alive"}
+
+    await client.close()
+
+
+@pytest.mark.asyncio
+async def test_independent_probe_listener_liveness_ignores_degraded_readiness():
+    import asyncio
+    import json
+    import urllib.request
+
+    server = HealthServer([], health_probe_port=0)
+    server._health_snapshot = [
+        {
+            "module_id": "market-data",
+            "status": ModuleStatus.DEGRADED.value,
+            "details": {},
+        }
+    ]
+    server._health_snapshot_at = 0.0
+    server._start_probe_listener()
+    port = server._probe_server.server_address[1]
+
+    def fetch_liveness():
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/live", timeout=2
+        ) as response:
+            return response.status, json.loads(response.read())
+
+    try:
+        status, payload = await asyncio.to_thread(fetch_liveness)
+    finally:
+        await server._stop_probe_listener()
+
+    assert status == 200
+    assert payload == {"status": "alive"}
