@@ -721,7 +721,10 @@ async def test_live_trade_analytics_runs_off_market_callback(event_bus):
     assert callback_elapsed < 0.05
     await asyncio.wait_for(scanner._live_trade_analytics_queue.join(), timeout=1.0)
     assert analytics_started.is_set()
-    assert scanner.live_trade_analytics_snapshot()["processed"] == 1
+    analytics_snapshot = scanner.live_trade_analytics_snapshot()
+    assert analytics_snapshot["processed"] == 1
+    assert analytics_snapshot["queue_wait"]["count"] == 1
+    assert analytics_snapshot["processing"]["count"] == 1
     await scanner.shutdown()
 
 
