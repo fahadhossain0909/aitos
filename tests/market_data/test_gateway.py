@@ -603,7 +603,7 @@ async def test_gateway_drops_retry_batch_when_original_event_age_expires():
 @pytest.mark.asyncio
 async def test_ticker_ingress_coalesces_without_iterating_the_queue(monkeypatch):
     """Repeated ticker updates use the keyed index, not a linear deque scan."""
-    from collections import deque
+    from aitos.market_data.backpressure import _IndexedDeque
 
     gateway = MarketDataGateway(
         "binance",
@@ -614,11 +614,11 @@ async def test_ticker_ingress_coalesces_without_iterating_the_queue(monkeypatch)
     gateway.begin_connect()
     gateway.mark_connected()
 
-    class NoIterationDeque(deque):
+    class NoIterationIndexedDeque(_IndexedDeque):
         def __iter__(self):
             raise AssertionError("ticker coalescing must not iterate the queue")
 
-    gateway.queue._queue._queue = NoIterationDeque()
+    gateway.queue._queue._queue = NoIterationIndexedDeque()
     for sequence in range(5_000):
         assert gateway.accept(
             _event(
