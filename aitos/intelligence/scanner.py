@@ -649,6 +649,16 @@ class OpportunityScanner(AITOSModule):
         self._live_trade_analytics_enqueued = 0
         self._live_trade_analytics_processed = 0
         self._live_trade_analytics_errors = 0
+        # Decision diagnostics are durable secondary work, not synchronous
+        # scanner-stage dependencies. A separate ordered queue prevents a
+        # slow SQLite ledger from serializing feature calculation.
+        self._funnel_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(
+            maxsize=4096
+        )
+        self._funnel_worker_task: asyncio.Task | None = None
+        self._funnel_enqueued = 0
+        self._funnel_persisted = 0
+        self._funnel_errors = 0
 
     def apply_tuning_settings(self, settings: TuningSettings) -> None:
         """Apply runtime-safe scanner budgets; universe changes require restart."""
@@ -691,6 +701,10 @@ class OpportunityScanner(AITOSModule):
         self._live_trade_analytics_task = asyncio.create_task(
             self._run_live_trade_analytics(),
             name="scanner-live-trade-analytics",
+        )
+        self._funnel_worker_task = asyncio.create_task(
+            self._run_funnel_persistence(),
+            name="scanner-funnel-persistence",
         )
         missing = [s for s in self._symbols if s not in self._footprint_tick_sizes]
         if missing:
@@ -782,7 +796,7 @@ class OpportunityScanner(AITOSModule):
                 "last_candidate_count": self._last_candidate_count,
                 "last_candidate_symbols": list(self._last_candidate_symbols),
                 "scan_runtime": self._scan_runtime_snapshot(),
-                "live_trade_analytics": self.live_trade_analytics_snapshot(),
+                "background_work": self.background_work_snapshot(),
                 "symbols_tracked": len(self._symbols),
                 "footprint_tick_sizes_loaded": len(self._footprint_tick_sizes),
                 "amt_symbols": len(self._amt_engines),
@@ -846,24 +860,36 @@ class OpportunityScanner(AITOSModule):
     async def shutdown(self, grace_period_seconds: float = 30.0) -> None:
         await self._live_cache.shutdown()
         analytics_task = self._live_trade_analytics_task
-        if analytics_task is not None:
+        funnel_task = self._funnel_worker_task
+        if analytics_task is not None or funnel_task is not None:
             try:
                 await asyncio.wait_for(
-                    self._live_trade_analytics_queue.join(),
+                    asyncio.gather(
+                        self._live_trade_analytics_queue.join(),
+                        self._funnel_queue.join(),
+                    ),
                     timeout=max(0.0, grace_period_seconds),
                 )
             except asyncio.TimeoutError:
                 logger.warning(
-                    "scanner live-trade analytics queue exceeded shutdown grace; "
+                    "scanner background persistence exceeded shutdown grace; "
                     "waiting for accepted work before closing its stores",
-                    extra={"aitos_extra": self.live_trade_analytics_snapshot()},
+                    extra={"aitos_extra": self.background_work_snapshot()},
                 )
-                # Do not close SQLite handles while accepted work is still
-                # executing. The queue is bounded and the worker owns its drain.
-                await self._live_trade_analytics_queue.join()
-            analytics_task.cancel()
-            await asyncio.gather(analytics_task, return_exceptions=True)
+                # Never close SQLite handles while accepted work is still
+                # executing. The queues are bounded and workers own their drain.
+                await asyncio.gather(
+                    self._live_trade_analytics_queue.join(),
+                    self._funnel_queue.join(),
+                )
+            tasks = [
+                task for task in (analytics_task, funnel_task) if task is not None
+            ]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             self._live_trade_analytics_task = None
+            self._funnel_worker_task = None
         while self._reconcile_financial_ml_labels():
             pass
         self._candidate_outcomes.close()
@@ -1002,62 +1028,108 @@ class OpportunityScanner(AITOSModule):
                     },
                 )
 
+    def _persist_funnel_event(self, event: dict[str, Any]) -> None:
+        """Persist one funnel event and its decision attribution in one worker call."""
+        trace_id = str((event.get("details") or {}).get("trace_id") or "")
+        funnel_error = None
+        try:
+            self._directional_funnel.record(**event)
+        except Exception as exc:
+            funnel_error = exc
+        if event.get("symbol") and event.get("stage"):
+            details = dict(event.get("details") or {})
+            candidate_id = details.get("candidate_id")
+            attribution_id = str(
+                candidate_id
+                or trace_id
+                or f"scan:{event['symbol']}:{time.time_ns()}"
+            )
+            self._decision_outcome_ledger.record_decision(
+                (
+                    f"{attribution_id}:{event.get('symbol')}:"
+                    f"{event.get('side', 'UNKNOWN')}:{event['stage']}:{time.time_ns()}"
+                ),
+                entity_id=attribution_id,
+                symbol=str(event["symbol"]),
+                side=str(event.get("side") or "UNKNOWN"),
+                decision_type="GATE",
+                accepted=bool(event.get("accepted", False)),
+                reason=str(event.get("reason") or event["stage"]),
+                payload={
+                    "stage": str(event["stage"]),
+                    "details": details,
+                    "candidate_id": candidate_id,
+                },
+                candidate_id=str(candidate_id) if candidate_id else None,
+            )
+        if funnel_error is not None:
+            raise funnel_error
+
+    async def _run_funnel_persistence(self) -> None:
+        """Serialize SQLite diagnostics away from scanner decision execution."""
+        while True:
+            event = await self._funnel_queue.get()
+            try:
+                await asyncio.to_thread(self._persist_funnel_event, event)
+                self._funnel_persisted += 1
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self._funnel_errors += 1
+                logger.exception(
+                    "scanner funnel/decision attribution persistence failed",
+                    extra={
+                        "aitos_extra": {
+                            "symbol": event.get("symbol"),
+                            "stage": event.get("stage"),
+                            "queue_depth": self._funnel_queue.qsize(),
+                            "error_count": self._funnel_errors,
+                        }
+                    },
+                )
+            finally:
+                self._funnel_queue.task_done()
+
     async def _record_funnel(self, **event: Any) -> None:
-        """Persist diagnostics off-loop; telemetry must not change trade decisions."""
+        """Queue secondary diagnostics without awaiting SQLite in the scan path."""
         trace_id = _ACTIVE_SCAN_TRACE_ID.get()
         if trace_id:
             details = dict(event.get("details") or {})
             details.setdefault("trace_id", trace_id)
             event["details"] = details
-        try:
-            await asyncio.to_thread(self._directional_funnel.record, **event)
-        except Exception:
-            logger.exception(
-                "directional funnel persistence failed",
-                extra={
-                    "aitos_extra": {
-                        "symbol": event.get("symbol"),
-                        "stage": event.get("stage"),
-                    }
-                },
-            )
-        if event.get("symbol") and event.get("stage"):
-            details = dict(event.get("details") or {})
-            candidate_id = details.get("candidate_id")
-            attribution_id = str(
-                candidate_id or trace_id or f"scan:{event['symbol']}:{time.time_ns()}"
-            )
+        worker = getattr(self, "_funnel_worker_task", None)
+        queue = getattr(self, "_funnel_queue", None)
+        if worker is None or queue is None:
+            # Compatibility for isolated unit callers that do not initialize
+            # the scanner runtime.
             try:
-                await asyncio.to_thread(
-                    self._decision_outcome_ledger.record_decision,
-                    (
-                        f"{attribution_id}:{event.get('symbol')}:"
-                        f"{event.get('side', 'UNKNOWN')}:{event['stage']}:{time.time_ns()}"
-                    ),
-                    entity_id=attribution_id,
-                    symbol=str(event["symbol"]),
-                    side=str(event.get("side") or "UNKNOWN"),
-                    decision_type="GATE",
-                    accepted=bool(event.get("accepted", False)),
-                    reason=str(event.get("reason") or event["stage"]),
-                    payload={
-                        "stage": str(event["stage"]),
-                        "details": details,
-                        "candidate_id": candidate_id,
-                    },
-                    candidate_id=str(candidate_id) if candidate_id else None,
-                )
+                await asyncio.to_thread(self._persist_funnel_event, event)
             except Exception:
                 logger.exception(
-                    "scanner decision attribution persistence failed",
+                    "scanner funnel/decision attribution persistence failed",
                     extra={
                         "aitos_extra": {
                             "symbol": event.get("symbol"),
                             "stage": event.get("stage"),
-                            "trace_id": attribution_id,
                         }
                     },
                 )
+            return
+        await queue.put(dict(event))
+        self._funnel_enqueued += 1
+
+    def background_work_snapshot(self) -> dict[str, Any]:
+        """Expose queue pressure and completion/error counters for async work."""
+        return {
+            "live_trade_analytics": self.live_trade_analytics_snapshot(),
+            "funnel_persistence": {
+                "queue_depth": self._funnel_queue.qsize(),
+                "queue_capacity": self._funnel_queue.maxsize,
+                "enqueued": self._funnel_enqueued,
+                "persisted": self._funnel_persisted,
+                "errors": self._funnel_errors,
+            },
+        }
 
     def _footprint_tick_size(self, symbol: str) -> float | None:
         tick = self._footprint_tick_sizes.get(symbol)
