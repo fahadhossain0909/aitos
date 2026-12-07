@@ -614,12 +614,21 @@ async def test_ticker_ingress_coalesces_without_iterating_the_queue(monkeypatch)
     gateway.begin_connect()
     gateway.mark_connected()
 
-    class NoIterationIndexedDeque(_IndexedDeque):
-        def __iter__(self):
-            raise AssertionError("ticker coalescing must not iterate the queue")
+    for sequence in range(100):
+        assert gateway.accept(
+            _event(
+                MarketSource.WEBSOCKET,
+                sequence=sequence,
+                event_type=MarketEventType.TICKER,
+                symbol=f"COIN{sequence}USDT",
+            )
+        )
 
-    gateway.queue._queue._queue = NoIterationIndexedDeque()
-    for sequence in range(5_000):
+    def unexpected_iteration(_queue):
+        raise AssertionError("indexed ticker coalescing must not iterate the queue")
+
+    monkeypatch.setattr(_IndexedDeque, "__iter__", unexpected_iteration)
+    for sequence in range(100, 5_000):
         assert gateway.accept(
             _event(
                 MarketSource.WEBSOCKET,
