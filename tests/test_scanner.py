@@ -1054,19 +1054,13 @@ async def test_scan_uses_one_immutable_snapshot_even_if_live_cache_advances():
         live_state_stale_seconds=30.0,
     )
     now = datetime.now(timezone.utc)
-    first = TradeTick(
-        "BTCUSDT", 1, 100.0, 1.0, TradeSide.BUY, False, now
-    )
-    second = TradeTick(
-        "BTCUSDT", 2, 101.0, 1.0, TradeSide.SELL, True, now
-    )
+    first = TradeTick("BTCUSDT", 1, 100.0, 1.0, TradeSide.BUY, False, now)
+    second = TradeTick("BTCUSDT", 2, 101.0, 1.0, TradeSide.SELL, True, now)
     await scanner._live_cache.accept_live_trade(first)
     snapshot = scanner._live_cache.snapshot_immutable("BTCUSDT")
     await scanner._live_cache.accept_live_trade(second)
 
-    trades, _, trade_fresh, _, _ = scanner._live_market_data(
-        "BTCUSDT", snapshot
-    )
+    trades, _, trade_fresh, _, _ = scanner._live_market_data("BTCUSDT", snapshot)
 
     assert trade_fresh
     assert trades == [first]
