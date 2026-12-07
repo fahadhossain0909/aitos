@@ -723,3 +723,44 @@ async def test_live_trade_analytics_runs_off_market_callback(event_bus):
     assert analytics_started.is_set()
     assert scanner.live_trade_analytics_snapshot()["processed"] == 1
     await scanner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_scanner_fetches_independent_rest_fallbacks_concurrently(event_bus):
+    class ConcurrentFallbackExchange(FakeScannerExchange):
+        def __init__(self):
+            super().__init__()
+            self.active_fallbacks = 0
+            self.max_active_fallbacks = 0
+
+        async def _fallback_wait(self):
+            self.active_fallbacks += 1
+            self.max_active_fallbacks = max(
+                self.max_active_fallbacks, self.active_fallbacks
+            )
+            try:
+                await asyncio.sleep(0.05)
+            finally:
+                self.active_fallbacks -= 1
+
+        async def fetch_recent_trades(self, symbol, limit=500):
+            await self._fallback_wait()
+            return []
+
+        async def fetch_order_book(self, symbol, limit=50):
+            await self._fallback_wait()
+            return await super().fetch_order_book(symbol, limit)
+
+    exchange = ConcurrentFallbackExchange()
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=exchange,
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+        footprint_tick_sizes={"BTCUSDT": 0.01},
+    )
+    await scanner.initialize({})
+    await scanner.scan_symbol("BTCUSDT")
+
+    assert exchange.max_active_fallbacks == 2
+    await scanner.shutdown()
