@@ -28,12 +28,17 @@ class _FakeRedis:
     def __init__(self, batches):
         self.batches = {key: list(value) for key, value in batches.items()}
 
-    async def xreadgroup(self, *, streams, **_kwargs):
+    async def xreadgroup(self, *, streams, block=None, **_kwargs):
         stream_key = next(iter(streams))
         batch = self.batches[stream_key]
         if batch:
             return [(stream_key, batch.pop(0))]
-        await asyncio.sleep(0)
+        # Model Redis BLOCK semantics: an empty response arrives only after
+        # the requested blocking interval, not as a busy-looping fake read.
+        if block:
+            await asyncio.sleep(block / 1000)
+        else:
+            await asyncio.sleep(0)
         return []
 
 
