@@ -225,7 +225,8 @@ class BoundedMarketQueue(Generic[T]):
 
         A caller can protect sequence-critical state (for example order-book
         snapshots/deltas) from being evicted by a latest-wins ticker/trade burst.
-        If every queued item is protected, reject the incoming item explicitly.
+        With indexed_only=True, only indexed replaceable items are considered and
+        a full protected queue is rejected without a linear scan.
         This operation never waits for a slow downstream consumer.
         """
         return self._put_latest_item(
@@ -244,8 +245,8 @@ class BoundedMarketQueue(Generic[T]):
         """Move a same-key latest value to the FIFO tail in O(1).
 
         The indexed backing store removes the previous node by its token in O(1).
-        A deque scan is needed only when a new key arrives to a full queue and
-        an overflow victim must be selected.
+        New keys are appended without scanning; on overflow the oldest indexed
+        replaceable item is evicted, or the incoming item is rejected.
         """
         item_key = key(item)
         hash(item_key)  # Fail clearly for unsupported, unhashable coalescing keys.
