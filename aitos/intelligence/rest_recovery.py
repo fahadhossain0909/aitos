@@ -73,6 +73,11 @@ class RestRecoveryCoordinator:
         if self._inflight.get(key) is task:
             self._inflight.pop(key, None)
 
+    def has_inflight(self, symbol: str) -> bool:
+        """Whether any recovery resource for this symbol is already in flight."""
+        normalized = str(symbol).upper()
+        return any(key[0] == normalized for key in self._inflight)
+
     def snapshot(self) -> dict[str, int | float]:
         return {
             "in_flight": len(self._inflight),
