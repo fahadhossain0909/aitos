@@ -156,7 +156,9 @@ def test_resource_report_summarizes_metrics_and_caps_timeline_points():
                     "PendingAsyncInsert": index % 2,
                     "PartsActive": 10 + index,
                 },
-                "server_active_merges": [{"table": "benchmark"}] if index % 10 == 0 else [],
+                "server_active_merges": (
+                    [{"table": "benchmark"}] if index % 10 == 0 else []
+                ),
                 "server_disks": [{"free_bytes": 100000 - index * 100}],
                 "client_host": {
                     "client_loadavg": [str(index), "0", "0"],
