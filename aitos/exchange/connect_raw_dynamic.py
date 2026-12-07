@@ -332,10 +332,6 @@ async def connect_raw_dynamic(
                         "last_close_reason": getattr(ws, "close_reason", None),
                         "last_disconnect_class": termination_class,
                         "last_close_stream": label,
-                        "lifecycle_rotation_count": (
-                            adapter._ws_transport.get("lifecycle_rotation_count", 0)
-                            + 1
-                        ),
                     }
                 )
                 logger.info(
