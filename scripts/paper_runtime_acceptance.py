@@ -543,15 +543,15 @@ def main() -> int:
     if not isinstance(health, dict):
         print("BLOCKER: health response is not a JSON object")
         return 2
-    if health.get("status") != "healthy":
-        print(
-            "BLOCKER: health endpoint reports "
-            f"{health.get('status', 'missing')!r}; strict readiness requires 'healthy'"
-        )
+    health_status = health.get("status")
     diagnostics = _records(args.diagnostics, "paper signal diagnostics")
     runtime_events = _records(args.runtime_log)
     redis_groups, redis_error = _redis_group_metrics()
     blockers, notes = evaluate(health, diagnostics, runtime_events, redis_groups)
+    if health_status != "healthy":
+        blockers.append(
+            f"health endpoint reports {health_status!r}; strict readiness requires 'healthy'"
+        )
     if str(args.http_status) != "200":
         blockers.append(
             f"health endpoint HTTP status {args.http_status}; expected 200"
