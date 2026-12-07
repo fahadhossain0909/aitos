@@ -455,19 +455,6 @@ class EventBus(AITOSModule):
                         )
             except (AttributeError, NotImplementedError):
                 return None
-            except (TypeError, ValueError, OverflowError, KeyError, IndexError) as exc:
-                self._last_error = str(exc)[:500]
-                logger.debug(
-                    "queue pressure sample unavailable",
-                    extra={
-                        "aitos_extra": {
-                            "stream": stream_key,
-                            "group": group,
-                            "error": str(exc),
-                        }
-                    },
-                )
-                return None
             except Exception as exc:
                 self._last_error = str(exc)[:500]
                 logger.debug(
@@ -682,11 +669,7 @@ class EventBus(AITOSModule):
     ) -> Subscription:
         """Subscribe to a Redis Stream.
 
-        ``start_id='0'`` preserves replay/durable semantics. ``start_id='$'``
-        starts a newly created group at the live tail. By default it is live-only
-        and clears abandoned PEL ownership; ``recover_pending=True`` preserves an
-        existing group's cursor and reclaims pending entries after restart.
-        """
+        ``start_id='0'`` preserves replay/durable semantics. ``start_id='
         if concurrency_class not in {"default", "critical"}:
             raise ValueError("concurrency_class must be 'default' or 'critical'")
         self._require_initialized()
@@ -700,8 +683,6 @@ class EventBus(AITOSModule):
                 f"max_in_flight must be between 1 and {MAX_EVENTBUS_IN_FLIGHT}"
             )
         consumer_name = f"{group}-{id(handler)}"
-        # New groups can start at the live tail while existing groups still
-        # reclaim their pending entries after restart.
         live_only = start_id == "$" and not recover_pending
         if "*" in topic:
             resolved_topics = [
@@ -1161,6 +1142,10 @@ async def _await_cancelled(task: asyncio.Task) -> None:
         await task
     except asyncio.CancelledError:
         pass
+``
+        starts a new group at the live tail. Existing groups reclaim pending
+        entries after restart when ``recover_pending=True``.
+        """
         self._require_initialized()
         if (
             isinstance(max_in_flight, bool)
@@ -1172,9 +1157,7 @@ async def _await_cancelled(task: asyncio.Task) -> None:
                 f"max_in_flight must be between 1 and {MAX_EVENTBUS_IN_FLIGHT}"
             )
         consumer_name = f"{group}-{id(handler)}"
-        # New groups can start at the live tail while existing groups still
-        # reclaim their pending entries after restart.
-        live_only = start_id == "$" and not recover_pending
+        live_only = start_id == "$"
         if "*" in topic:
             resolved_topics = [
                 t for t in self._known_topics if fnmatch.fnmatch(t, topic)
