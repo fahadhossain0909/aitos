@@ -1143,6 +1143,11 @@ class OpportunityScanner(AITOSModule):
                 if self._rest_recovery is not None
                 else {}
             ),
+            "context_caches": {
+                "funding": self._funding_cache.snapshot(),
+                "open_interest": self._open_interest_cache.snapshot(),
+                "klines": self._klines_cache.snapshot(),
+            },
             "funnel_persistence": {
                 "queue_depth": self._funnel_queue.qsize(),
                 "queue_capacity": self._funnel_queue.maxsize,
