@@ -272,9 +272,7 @@ class LocalOrderBook:
         stage_started = time.perf_counter()
         stage_cpu_started = time.thread_time()
         self._apply_side_levels("bid", update.bids)
-        self._forensics["last_bid_update_seconds"] = (
-            time.perf_counter() - stage_started
-        )
+        self._forensics["last_bid_update_seconds"] = time.perf_counter() - stage_started
         self._forensics["last_bid_update_thread_cpu_seconds"] = (
             time.thread_time() - stage_cpu_started
         )
@@ -282,9 +280,7 @@ class LocalOrderBook:
         stage_started = time.perf_counter()
         stage_cpu_started = time.thread_time()
         self._apply_side_levels("ask", update.asks)
-        self._forensics["last_ask_update_seconds"] = (
-            time.perf_counter() - stage_started
-        )
+        self._forensics["last_ask_update_seconds"] = time.perf_counter() - stage_started
         self._forensics["last_ask_update_thread_cpu_seconds"] = (
             time.thread_time() - stage_cpu_started
         )
