@@ -17,7 +17,10 @@ def test_queue_coalesces_latest_value_by_key_without_dropping_other_items() -> N
     assert queue.put_nowait(("ETHUSDT", 1))
     assert queue.put_coalesced_nowait(("BTCUSDT", 2), key=lambda item: item[0])
 
-    assert list(queue._queue._queue) == [("ETHUSDT", 1), ("BTCUSDT", 2)]
+    assert [queue.get_nowait(), queue.get_nowait()] == [
+        ("ETHUSDT", 1),
+        ("BTCUSDT", 2),
+    ]
     assert queue.stats.coalesced == 1
     assert queue.snapshot()["coalesced"] == 1
     assert queue.stats.depth == 2
