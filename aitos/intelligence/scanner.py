@@ -61,6 +61,7 @@ from aitos.intelligence.orderflow_liquidity_interaction import (
     FlowLiquidityInteractionEngine,
 )
 from aitos.intelligence.rest_fallback import RestFallbackCooldown
+from aitos.intelligence.rest_recovery import get_shared_rest_recovery_coordinator
 from aitos.intelligence.rl_policy import NeutralRLScorer, RLPolicyScorer
 from aitos.intelligence.scanner_cpu import (
     compute_scanner_feature_bundle,
@@ -598,6 +599,7 @@ class OpportunityScanner(AITOSModule):
         # was just attempted, suppress the repeat scan instead of re-fetching or
         # making a stale REST result look current.
         self._rest_fallback_cooldown = RestFallbackCooldown(cooldown_seconds=1.0)
+        self._rest_recovery = None
         self._htf_cache = HigherTimeframeCandleCache(
             max_requests=self._tuning.scanner.htf_request_budget_per_minute,
             window_seconds=60.0,
@@ -709,6 +711,7 @@ class OpportunityScanner(AITOSModule):
     async def initialize(self, config: dict[str, Any]) -> None:
         if self._initialized:
             return
+        self._rest_recovery = get_shared_rest_recovery_coordinator()
         await self._exchange.connect()
         await self._live_cache.initialize(direct_market_data=True)
         if self._financial_ml_bus is not None:
@@ -1563,42 +1566,109 @@ class OpportunityScanner(AITOSModule):
                 order_book = live_book
                 market_source = "websocket_live_state"
             else:
-                order_book = await _timed_scanner_await(
-                    "scanner_rest_order_book",
+                order_book, recovery_status = await self._rest_recovery.fetch(
                     symbol,
-                    self._exchange.fetch_order_book(symbol, limit=20),
-                    extra={"market_source": "websocket_trades_rest_book"},
+                    "order_book",
+                    lambda: _timed_scanner_await(
+                        "scanner_rest_order_book",
+                        symbol,
+                        self._exchange.fetch_order_book(symbol, limit=20),
+                        extra={"market_source": "websocket_trades_rest_book"},
+                    ),
                 )
+                if order_book is None:
+                    _record_scanner_stage(
+                        "scanner_rest_recovery_suppressed",
+                        symbol,
+                        0.0,
+                        extra={"resource": "order_book"},
+                    )
+                    return None
+                if recovery_status == "coalesced":
+                    _record_scanner_stage(
+                        "scanner_rest_recovery_coalesced",
+                        symbol,
+                        0.0,
+                        extra={"resource": "order_book"},
+                    )
                 market_source = "websocket_trades_rest_book"
         else:
             if live_book_fresh and live_book is not None:
-                trades = await _timed_scanner_await(
-                    "scanner_rest_trades",
+                trades, recovery_status = await self._rest_recovery.fetch(
                     symbol,
-                    self._exchange.fetch_recent_trades(
-                        symbol, limit=self._trade_lookback
-                    ),
-                )
-                order_book = live_book
-                market_source = "rest_trades_websocket_book"
-            else:
-                # The two REST fallbacks are independent. Fetch them together
-                # rather than serializing their network latency on the scan path.
-                trades, order_book = await asyncio.gather(
-                    _timed_scanner_await(
+                    "trades",
+                    lambda: _timed_scanner_await(
                         "scanner_rest_trades",
                         symbol,
                         self._exchange.fetch_recent_trades(
                             symbol, limit=self._trade_lookback
                         ),
                     ),
-                    _timed_scanner_await(
-                        "scanner_rest_order_book",
+                )
+                if trades is None:
+                    _record_scanner_stage(
+                        "scanner_rest_recovery_suppressed",
                         symbol,
-                        self._exchange.fetch_order_book(symbol, limit=20),
-                        extra={"market_source": "rest_fallback"},
+                        0.0,
+                        extra={"resource": "trades"},
+                    )
+                    return None
+                if recovery_status == "coalesced":
+                    _record_scanner_stage(
+                        "scanner_rest_recovery_coalesced",
+                        symbol,
+                        0.0,
+                        extra={"resource": "trades"},
+                    )
+                order_book = live_book
+                market_source = "rest_trades_websocket_book"
+            else:
+                # The two REST fallbacks are independent. Fetch them together
+                # rather than serializing their network latency on the scan path.
+                (trades, trade_status), (order_book, book_status) = await asyncio.gather(
+                    self._rest_recovery.fetch(
+                        symbol,
+                        "trades",
+                        lambda: _timed_scanner_await(
+                            "scanner_rest_trades",
+                            symbol,
+                            self._exchange.fetch_recent_trades(
+                                symbol, limit=self._trade_lookback
+                            ),
+                        ),
+                    ),
+                    self._rest_recovery.fetch(
+                        symbol,
+                        "order_book",
+                        lambda: _timed_scanner_await(
+                            "scanner_rest_order_book",
+                            symbol,
+                            self._exchange.fetch_order_book(symbol, limit=20),
+                            extra={"market_source": "rest_fallback"},
+                        ),
                     ),
                 )
+                if trades is None or order_book is None:
+                    _record_scanner_stage(
+                        "scanner_rest_recovery_suppressed",
+                        symbol,
+                        0.0,
+                        extra={
+                            "trades_status": trade_status,
+                            "book_status": book_status,
+                        },
+                    )
+                    return None
+                if "coalesced" in {trade_status, book_status}:
+                    _record_scanner_stage(
+                        "scanner_rest_recovery_coalesced",
+                        symbol,
+                        0.0,
+                        extra={
+                            "trades_status": trade_status,
+                            "book_status": book_status,
+                        },
+                    )
                 market_source = "rest_fallback"
         # Per-symbol TTL caches coalesce concurrent scans and remove repeated REST I/O.
         funding, oi_current = await asyncio.gather(
