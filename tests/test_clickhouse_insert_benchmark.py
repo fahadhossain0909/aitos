@@ -176,4 +176,9 @@ def test_resource_report_summarizes_metrics_and_caps_timeline_points():
     assert summary["server_cpu_cores_used"]["max"] == 5.9
     assert summary["server_disk_free_bytes"]["min"] == 94100.0
     assert summary["server_active_merge_count"]["max"] == 1.0
-    assert concurrent_benchmark._compact_resource_sample(samples[-1])["server_parts_active"] == 69
+    assert (
+        concurrent_benchmark._compact_resource_sample(samples[-1])[
+            "server_parts_active"
+        ]
+        == 69
+    )
