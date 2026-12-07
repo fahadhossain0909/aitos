@@ -42,3 +42,18 @@ def test_latest_overflow_preserves_fifo_for_legacy_unindexed_items() -> None:
         ("third", 3),
         ("newest", 4),
     ]
+
+
+def test_coalesced_overflow_preserves_legacy_fifo_replacement() -> None:
+    queue = BoundedMarketQueue[tuple[str, int]](2)
+    assert queue.put_nowait(("BTCUSDT", 1))
+    assert queue.put_nowait(("ETHUSDT", 1))
+    assert queue.put_coalesced_nowait(
+        ("LTCUSDT", 1),
+        key=lambda item: item[0],
+        can_replace=lambda _item: True,
+    )
+    assert [queue.get_nowait(), queue.get_nowait()] == [
+        ("ETHUSDT", 1),
+        ("LTCUSDT", 1),
+    ]
