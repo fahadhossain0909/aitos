@@ -764,3 +764,96 @@ async def test_scanner_fetches_independent_rest_fallbacks_concurrently(event_bus
 
     assert exchange.max_active_fallbacks == 2
     await scanner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(monkeypatch):
+    from types import SimpleNamespace
+
+    from aitos.intelligence import scanner as scanner_module
+
+    scanner = OpportunityScanner(
+        event_bus=None,
+        exchange=None,
+        symbols=[],
+    )
+    calls = []
+
+    async def fake_run_scanner_cpu(function, *args):
+        calls.append((function, args))
+        return (f"bundle-{len(calls)}",)
+
+    monkeypatch.setattr(scanner_module, "run_scanner_cpu", fake_run_scanner_cpu)
+    candle = SimpleNamespace(
+        open_time=1,
+        close_time=2,
+        open=100.0,
+        high=102.0,
+        low=99.0,
+        close=101.0,
+        volume=10.0,
+    )
+    trade = SimpleNamespace(
+        trade_id=1,
+        timestamp=NOW,
+        price=101.0,
+        quantity=0.5,
+        side=TradeSide.BUY,
+        is_buyer_maker=False,
+    )
+    book = SimpleNamespace(
+        last_update_id=10,
+        timestamp=NOW,
+        bids=((100.0, 2.0),),
+        asks=((101.0, 1.0),),
+    )
+    flow = SimpleNamespace(
+        delta=0.5,
+        cvd=0.5,
+        buy_ratio=1.0,
+        aggression=1.0,
+        vwap=101.0,
+        bias_score=10.0,
+    )
+
+    first = await scanner._compute_feature_bundle(
+        "BTCUSDT", [candle], [trade], book, 0.01, flow, "websocket_live_state"
+    )
+    second = await scanner._compute_feature_bundle(
+        "BTCUSDT", [candle], [trade], book, 0.01, flow, "websocket_live_state"
+    )
+    assert first == second
+    assert len(calls) == 1
+
+    changed_trade = SimpleNamespace(
+        trade_id=2,
+        timestamp=NOW,
+        price=101.1,
+        quantity=0.25,
+        side=TradeSide.BUY,
+        is_buyer_maker=False,
+    )
+    await scanner._compute_feature_bundle(
+        "BTCUSDT",
+        [candle],
+        [trade, changed_trade],
+        book,
+        0.01,
+        flow,
+        "websocket_live_state",
+    )
+    assert len(calls) == 2
+
+    # REST recovery data is never promoted into the live snapshot cache.
+    await scanner._compute_feature_bundle(
+        "BTCUSDT", [candle], [trade], book, 0.01, flow, "rest_fallback"
+    )
+    await scanner._compute_feature_bundle(
+        "BTCUSDT", [candle], [trade], book, 0.01, flow, "rest_fallback"
+    )
+    assert len(calls) == 4
+    assert scanner._scan_runtime_snapshot()["feature_bundle_cache"] == {
+        "entries": 1,
+        "hits": 1,
+        "misses": 2,
+    }
