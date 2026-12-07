@@ -256,7 +256,6 @@ def _add_interval_commandstats(event_bus: Any, server: dict[str, Any]) -> None:
     event_bus._contention_commandstats_previous = current
 
 
-
 def _redis_pool_snapshot(redis: Any) -> dict[str, Any]:
     """Expose bounded, non-secret Redis pool occupancy diagnostics."""
     pool = getattr(redis, "connection_pool", None)
