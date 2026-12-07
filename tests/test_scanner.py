@@ -688,7 +688,6 @@ async def test_financial_ml_consumer_waits_for_durable_work_before_return():
     import time
     from types import SimpleNamespace
 
-    from aitos.intelligence import scanner as scanner_module
     from aitos.market_data.contracts import MarketSource
 
     scanner = object.__new__(OpportunityScanner)
