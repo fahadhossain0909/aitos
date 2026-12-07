@@ -438,6 +438,7 @@ jobs:
               echo "Paper container did not become healthy within $PAPER_STARTUP_TIMEOUT_SECONDS seconds." | tee -a "$REPORT"
               docker inspect aitos-paper >> "$REPORT" 2>&1 || true
               docker logs --tail 300 --timestamps aitos-paper 2>&1 | tee -a "$REPORT" || true
+              rm -f "$READY_BODY"
               exit 1
             fi
             echo "=== EXACT IMAGE IDENTITY ===" | tee -a "$REPORT"
