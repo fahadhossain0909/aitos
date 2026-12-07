@@ -1,0 +1,247 @@
+"""Concurrent ClickHouse insert benchmark with time-aligned resource samples.
+
+Runs client-bulk and durable async inserts at the same time against isolated
+temporary MergeTree tables. Samples ClickHouse server metrics during the shared
+load window so insert latency can be compared with merges, background pools,
+memory and asynchronous insert pressure. The optional /proc snapshot describes
+the benchmark client host, not necessarily the ClickHouse server.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from typing import Any
+
+from scripts.benchmark_clickhouse_insert_modes import (
+    _client_config,
+    _make_batch,
+    _new_client,
+    _run_mode,
+)
+
+
+def _read_client_host_resources() -> dict[str, Any]:
+    """Best-effort Linux client-host snapshot; never mislabel it as server data."""
+    result: dict[str, Any] = {}
+    try:
+        with open("/proc/loadavg", encoding="utf-8") as handle:
+            result["client_loadavg"] = handle.read().strip().split()[:3]
+    except OSError:
+        pass
+    try:
+        memory: dict[str, int] = {}
+        with open("/proc/meminfo", encoding="utf-8") as handle:
+            for line in handle:
+                key, _, raw = line.partition(":")
+                if key in {"MemTotal", "MemAvailable", "SwapTotal", "SwapFree"}:
+                    memory[key] = int(raw.strip().split()[0]) * 1024
+        result["client_memory_bytes"] = memory
+    except (OSError, ValueError, IndexError):
+        pass
+    return result
+
+
+def _sample_server_resources(config: dict[str, Any], stop: threading.Event,
+                             samples: list[dict[str, Any]], interval: float) -> None:
+    """Collect server-side metrics on an independent connection during inserts."""
+    client = None
+    try:
+        client = _new_client(config)
+        while not stop.is_set():
+            started = time.monotonic()
+            sample: dict[str, Any] = {
+                "sampled_at": datetime.now(timezone.utc).isoformat(),
+                "elapsed_seconds": round(started, 3),
+                "client_host": _read_client_host_resources(),
+            }
+            try:
+                rows = client.query(
+                    "SELECT metric, value FROM system.metrics "
+                    "WHERE metric ILIKE '%Merge%' OR metric ILIKE '%Insert%' "
+                    "OR metric ILIKE '%Background%' OR metric ILIKE '%Memory%' "
+                    "OR metric ILIKE '%Part%' ORDER BY metric"
+                ).result_rows
+                sample["server_system_metrics"] = {
+                    str(name): value for name, value in rows
+                }
+            except Exception as exc:
+                sample["server_metrics_error"] = str(exc)[:240]
+            try:
+                rows = client.query(
+                    "SELECT event, value FROM system.events "
+                    "WHERE event ILIKE '%Merge%' OR event ILIKE '%Insert%' "
+                    "OR event ILIKE '%Disk%' OR event ILIKE '%Memory%' "
+                    "ORDER BY event"
+                ).result_rows
+                sample["server_system_events_cumulative"] = {
+                    str(name): value for name, value in rows
+                }
+            except Exception as exc:
+                sample["server_events_error"] = str(exc)[:240]
+            samples.append(sample)
+            remaining = max(0.0, interval - (time.monotonic() - started))
+            stop.wait(remaining)
+    except Exception as exc:
+        samples.append({
+            "sampled_at": datetime.now(timezone.utc).isoformat(),
+            "sampler_error": str(exc)[:300],
+        })
+    finally:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+
+def _run_concurrent(config: dict[str, Any], bulk_table: str, async_table: str,
+                    *, rounds: int, batch_size: int, workers: int,
+                    timeout: float) -> dict[str, Any]:
+    """Run both insert modes concurrently, not as isolated sequential trials."""
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="ch-mode") as executor:
+        bulk_future = executor.submit(
+            _run_mode, config, bulk_table, rounds=rounds,
+            batch_size=batch_size, workers=workers,
+            async_insert=False, timeout=timeout,
+        )
+        async_future = executor.submit(
+            _run_mode, config, async_table, rounds=rounds,
+            batch_size=batch_size, workers=workers,
+            async_insert=True, timeout=timeout,
+        )
+        return {
+            "client_bulk_insert": bulk_future.result(),
+            "durable_async_insert": async_future.result(),
+        }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--allow-ddl", action="store_true")
+    parser.add_argument("--secure", action="store_true")
+    parser.add_argument("--rows", type=int, default=50000)
+    parser.add_argument("--batch-size", type=int, default=500)
+    parser.add_argument("--workers-per-mode", type=int, default=2)
+    parser.add_argument("--rounds", type=int, default=10)
+    parser.add_argument("--timeout", type=float, default=30.0)
+    parser.add_argument("--sample-interval", type=float, default=1.0)
+    args = parser.parse_args()
+
+    if not args.allow_ddl:
+        parser.error("refusing to create benchmark tables without --allow-ddl")
+    if min(args.rows, args.batch_size, args.workers_per_mode, args.rounds) < 1:
+        parser.error("rows, batch-size, workers-per-mode and rounds must be positive")
+    if args.sample_interval <= 0:
+        parser.error("--sample-interval must be positive")
+    if args.batch_size * args.rounds < args.rows:
+        parser.error("--batch-size * --rounds must cover at least --rows")
+
+    config = _client_config(args)
+    client = _new_client(config)
+    suffix = uuid.uuid4().hex[:12]
+    bulk_table = f"aitos_latency_concurrent_bulk_{suffix}"
+    async_table = f"aitos_latency_concurrent_async_{suffix}"
+    create_sql = """
+        CREATE TABLE {table}
+        (
+            sequence_id UInt64,
+            symbol LowCardinality(String),
+            event_time DateTime64(3, 'UTC'),
+            price Float64,
+            quantity Float64,
+            payload String
+        )
+        ENGINE = MergeTree
+        ORDER BY (symbol, event_time, sequence_id)
+    """
+    tables = [bulk_table, async_table]
+    stop = threading.Event()
+    samples: list[dict[str, Any]] = []
+    sampler = threading.Thread(
+        target=_sample_server_resources,
+        args=(config, stop, samples, args.sample_interval),
+        name="clickhouse-resource-sampler",
+        daemon=True,
+    )
+    try:
+        for table in tables:
+            client.command(create_sql.format(table=table))
+        rounds = max(args.rounds, (args.rows + args.batch_size - 1) // args.batch_size)
+        sampler.start()
+        started = time.monotonic()
+        results = _run_concurrent(
+            config, bulk_table, async_table, rounds=rounds,
+            batch_size=args.batch_size, workers=args.workers_per_mode,
+            timeout=args.timeout,
+        )
+        elapsed = time.monotonic() - started
+        stop.set()
+        sampler.join(timeout=max(5.0, args.sample_interval * 2))
+        expected = rounds * args.batch_size
+        verified = {
+            "client_bulk_insert": int(
+                client.query(f"SELECT count() FROM {bulk_table}").result_rows[0][0]
+            ),
+            "durable_async_insert": int(
+                client.query(f"SELECT count() FROM {async_table}").result_rows[0][0]
+            ),
+        }
+        report = {
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "server_version": client.server_version,
+            "database": config["database"],
+            "workload": {
+                "mode": "concurrent_bulk_and_durable_async",
+                "workers_per_mode": args.workers_per_mode,
+                "total_insert_workers": args.workers_per_mode * 2,
+                "batch_size": args.batch_size,
+                "rounds_per_mode": rounds,
+                "expected_rows_per_mode": expected,
+                "elapsed_seconds": round(elapsed, 4),
+            },
+            "verified_rows": verified,
+            "results": results,
+            "resource_sampling": {
+                "interval_seconds": args.sample_interval,
+                "sample_count": len(samples),
+                "samples": samples,
+                "correlation_note": (
+                    "Samples share the concurrent workload time window. "
+                    "system.metrics are ClickHouse-server gauges; system.events "
+                    "are cumulative counters; /proc data is benchmark-client-host "
+                    "context and must not be interpreted as server CPU or memory."
+                ),
+            },
+            "durability": {
+                "async_insert": 1,
+                "wait_for_async_insert": 1,
+                "busy_timeout_ms": 100,
+            },
+        }
+        print(json.dumps(report, indent=2, sort_keys=True, default=str))
+        if any(count != expected for count in verified.values()):
+            raise RuntimeError(
+                "row-count verification failed; concurrent benchmark is invalid"
+            )
+    finally:
+        stop.set()
+        if sampler.is_alive():
+            sampler.join(timeout=5)
+        for table in tables:
+            try:
+                client.command(f"DROP TABLE IF EXISTS {table}")
+            except Exception:
+                pass
+        client.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
