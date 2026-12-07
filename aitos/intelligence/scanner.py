@@ -1009,40 +1009,38 @@ class OpportunityScanner(AITOSModule):
                     },
                 )
 
+    def _persist_decision_attribution(self, event: dict[str, Any]) -> None:
+        """Write the authoritative decision ledger record before the scan returns."""
+        if not event.get("symbol") or not event.get("stage"):
+            return
+        details = dict(event.get("details") or {})
+        trace_id = str(details.get("trace_id") or "")
+        candidate_id = details.get("candidate_id")
+        attribution_id = str(
+            candidate_id or trace_id or f"scan:{event['symbol']}:{time.time_ns()}"
+        )
+        self._decision_outcome_ledger.record_decision(
+            (
+                f"{attribution_id}:{event.get('symbol')}:"
+                f"{event.get('side', 'UNKNOWN')}:{event['stage']}:{time.time_ns()}"
+            ),
+            entity_id=attribution_id,
+            symbol=str(event["symbol"]),
+            side=str(event.get("side") or "UNKNOWN"),
+            decision_type="GATE",
+            accepted=bool(event.get("accepted", False)),
+            reason=str(event.get("reason") or event["stage"]),
+            payload={
+                "stage": str(event["stage"]),
+                "details": details,
+                "candidate_id": candidate_id,
+            },
+            candidate_id=str(candidate_id) if candidate_id else None,
+        )
+
     def _persist_funnel_event(self, event: dict[str, Any]) -> None:
-        """Persist one funnel event and its decision attribution in one worker call."""
-        trace_id = str((event.get("details") or {}).get("trace_id") or "")
-        funnel_error = None
-        try:
-            self._directional_funnel.record(**event)
-        except Exception as exc:
-            funnel_error = exc
-        if event.get("symbol") and event.get("stage"):
-            details = dict(event.get("details") or {})
-            candidate_id = details.get("candidate_id")
-            attribution_id = str(
-                candidate_id or trace_id or f"scan:{event['symbol']}:{time.time_ns()}"
-            )
-            self._decision_outcome_ledger.record_decision(
-                (
-                    f"{attribution_id}:{event.get('symbol')}:"
-                    f"{event.get('side', 'UNKNOWN')}:{event['stage']}:{time.time_ns()}"
-                ),
-                entity_id=attribution_id,
-                symbol=str(event["symbol"]),
-                side=str(event.get("side") or "UNKNOWN"),
-                decision_type="GATE",
-                accepted=bool(event.get("accepted", False)),
-                reason=str(event.get("reason") or event["stage"]),
-                payload={
-                    "stage": str(event["stage"]),
-                    "details": details,
-                    "candidate_id": candidate_id,
-                },
-                candidate_id=str(candidate_id) if candidate_id else None,
-            )
-        if funnel_error is not None:
-            raise funnel_error
+        """Persist optional directional diagnostics outside the decision path."""
+        self._directional_funnel.record(**event)
 
     async def _run_funnel_persistence(self) -> None:
         """Serialize SQLite diagnostics away from scanner decision execution."""
@@ -1084,16 +1082,29 @@ class OpportunityScanner(AITOSModule):
             details = dict(event.get("details") or {})
             details.setdefault("trace_id", trace_id)
             event["details"] = details
+        # The decision-outcome ledger is authoritative and remains durable
+        # before this method returns. Only the optional funnel projection is
+        # moved to the asynchronous diagnostics worker.
+        try:
+            await asyncio.to_thread(self._persist_decision_attribution, event)
+        except Exception:
+            logger.exception(
+                "scanner decision attribution persistence failed",
+                extra={
+                    "aitos_extra": {
+                        "symbol": event.get("symbol"),
+                        "stage": event.get("stage"),
+                    }
+                },
+            )
         worker = getattr(self, "_funnel_worker_task", None)
         queue = getattr(self, "_funnel_queue", None)
         if worker is None or queue is None:
-            # Compatibility for isolated unit callers that do not initialize
-            # the scanner runtime.
             try:
                 await asyncio.to_thread(self._persist_funnel_event, event)
             except Exception:
                 logger.exception(
-                    "scanner funnel/decision attribution persistence failed",
+                    "directional funnel persistence failed",
                     extra={
                         "aitos_extra": {
                             "symbol": event.get("symbol"),
