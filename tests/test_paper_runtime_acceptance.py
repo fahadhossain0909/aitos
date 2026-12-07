@@ -11,6 +11,7 @@ from paper_runtime_acceptance import evaluate  # noqa: E402
 
 def _healthy_payload():
     return {
+        "status": "healthy",
         "modules": [
             {
                 "module_id": "data-ingestion-service",
@@ -219,3 +220,18 @@ def test_acceptance_gate_requires_core_symbol_sample_coverage(monkeypatch):
     ]
     blockers, _ = evaluate(_healthy_payload(), diagnostics, [], _redis_groups())
     assert any("ETHUSDT has insufficient scanner evidence" in item for item in blockers)
+
+
+def test_acceptance_gate_rejects_degraded_http_health_status(monkeypatch):
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
+    health = _healthy_payload()
+    health["status"] = "degraded"
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        http_status="503",
+    )
+    assert any("health endpoint reports 'degraded'" in item for item in blockers)
+    assert any("health endpoint HTTP status 503" in item for item in blockers)
