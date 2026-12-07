@@ -156,10 +156,7 @@ async def test_collector_retries_failed_table_batch_without_replaying_committed_
         async def persist_many(self, batch):
             event_type = batch[0].event_type
             self.calls.append(event_type)
-            if (
-                event_type is MarketEventType.BOOK_SNAPSHOT
-                and self.checkpoint_failures
-            ):
+            if event_type is MarketEventType.BOOK_SNAPSHOT and self.checkpoint_failures:
                 self.checkpoint_failures -= 1
                 raise RuntimeError("temporary checkpoint insert failure")
 
