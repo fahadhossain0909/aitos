@@ -35,7 +35,9 @@ def test_benchmark_batches_have_unique_ids_and_valid_market_payloads():
 def test_benchmark_batch_is_deterministic_except_for_timestamp():
     first = _make_batch(7, 2)
     second = _make_batch(7, 2)
-    assert [row[:2] + row[3:] for row in first] == [row[:2] + row[3:] for row in second]
+    assert [row[:2] + row[3:] for row in first] == [
+        row[:2] + row[3:] for row in second
+    ]
 
 
 def test_concurrent_benchmark_runs_both_insert_modes_at_the_same_time(monkeypatch):
@@ -45,12 +47,23 @@ def test_concurrent_benchmark_runs_both_insert_modes_at_the_same_time(monkeypatc
     def fake_run_mode(config, table, **kwargs):
         rendezvous.wait()
         calls.append((table, kwargs["async_insert"]))
-        return {"mode": "durable_async_insert" if kwargs["async_insert"] else "client_bulk_insert"}
+        return {
+            "mode": (
+                "durable_async_insert"
+                if kwargs["async_insert"]
+                else "client_bulk_insert"
+            )
+        }
 
     monkeypatch.setattr(concurrent_benchmark, "_run_mode", fake_run_mode)
     result = concurrent_benchmark._run_concurrent(
-        {}, "bulk_table", "async_table",
-        rounds=2, batch_size=10, workers=1, timeout=1.0,
+        {},
+        "bulk_table",
+        "async_table",
+        rounds=2,
+        batch_size=10,
+        workers=1,
+        timeout=1.0,
     )
 
     assert set(calls) == {("bulk_table", False), ("async_table", True)}
