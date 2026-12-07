@@ -185,12 +185,14 @@ class LiveScannerCache:
                         trade_handler,
                         group=LIVE_SCANNER_GROUP,
                         live_only=True,
+                    concurrency_class="critical",
                     ),
                     await self._event_bus.subscribe(
                         "market.book.snapshot",
                         book_handler,
                         group=LIVE_SCANNER_GROUP,
                         live_only=True,
+                    concurrency_class="critical",
                     ),
                 ]
             except TypeError:
@@ -216,12 +218,14 @@ class LiveScannerCache:
                     self._on_trade_event,
                     group=LIVE_SCANNER_GROUP,
                     live_only=True,
+                    concurrency_class="critical",
                 ),
                 await self._bus.subscribe(
                     MarketEventType.BOOK_SNAPSHOT,
                     self._on_book_event,
                     group=LIVE_SCANNER_GROUP,
                     live_only=True,
+                    concurrency_class="critical",
                 ),
             ]
         self._initialized = True
