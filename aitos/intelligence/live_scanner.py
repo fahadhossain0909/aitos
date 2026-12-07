@@ -673,6 +673,7 @@ class LiveScannerCache:
         if state is None:
             return {
                 "cache_has_state": False,
+                "snapshot_version": None,
                 "trade_source_age_ms": None,
                 "book_source_age_ms": None,
                 "trade_receive_lag_ms": None,
@@ -722,6 +723,7 @@ class LiveScannerCache:
         ages = [v for v in (trade_age, book_age) if v is not None]
         return {
             "cache_has_state": True,
+            "snapshot_version": state.version,
             "trade_source_age_ms": trade_age,
             "book_source_age_ms": book_age,
             "trade_receive_lag_ms": trade_lag,
