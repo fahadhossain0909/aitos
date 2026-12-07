@@ -73,9 +73,16 @@ class DeepOrderBookCollector:
                     asyncio.shield(writer), timeout=self._shutdown_timeout
                 )
             except asyncio.TimeoutError:
-                self._shutdown_dropped += self._queue.qsize()
                 writer.cancel()
                 await asyncio.gather(writer, return_exceptions=True)
+                while not self._queue.empty():
+                    try:
+                        self._queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                    else:
+                        self._queue.task_done()
+                        self._shutdown_dropped += 1
             self._writer = None
 
     async def _produce(self) -> None:
