@@ -304,13 +304,13 @@ class BoundedMarketQueue(Generic[T]):
                 item,
                 can_replace=replaceable,
                 coalesce_key=item_key,
-                indexed_only=True,
+                indexed_only=not bool(self._legacy_unindexed_tokens),
             )
         return self._put_latest_item(
             item,
             can_replace=replaceable,
             coalesce_key=item_key,
-            indexed_only=True,
+            indexed_only=not bool(self._legacy_unindexed_tokens),
         )
 
     def put_front_nowait(self, item: T) -> bool:
