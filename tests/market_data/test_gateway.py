@@ -541,12 +541,13 @@ async def test_gateway_requeues_failed_batch_ahead_of_newer_events_without_dropp
     with pytest.raises(asyncio.TimeoutError):
         await gateway.drain_once()
 
-    assert gateway.queue.qsize() == 3
-    assert list(gateway.queue._queue._queue)[:2] == events
-    assert gateway.queue._queue._queue[2].sequence == 3
+    assert gateway.queue.qsize() == 1
+    assert list(gateway._publish_retry_batch) == events
+    assert gateway.queue._queue._queue[0].sequence == 3
+    assert gateway.snapshot()["publish_retry"] == {"depth": 2, "capacity": 2}
     assert gateway.health.dropped_events == 0
     assert gateway.snapshot()["freshness_policy"]["failed_publish"] == (
-        "bounded_fifo_requeue_same_event_id"
+        "bounded_retry_batch_before_new_events"
     )
 
     assert await gateway.drain_once() is True
@@ -558,3 +559,43 @@ async def test_gateway_requeues_failed_batch_ahead_of_newer_events_without_dropp
     assert publisher.attempts == [[1, 2], [1, 2], [3]]
     assert gateway.queue.qsize() == 0
     assert gateway.health.published_events == 3
+
+
+
+@pytest.mark.asyncio
+async def test_gateway_drops_retry_batch_when_original_event_age_expires():
+    attempts = 0
+    published = []
+
+    async def publish(item):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise asyncio.TimeoutError()
+        published.append(item.sequence)
+
+    gateway = MarketDataGateway(
+        "binance",
+        "usd_m_futures",
+        publish,
+        GatewayConfig(
+            queue_capacity=2,
+            publish_batch_size=1,
+            publish_batch_window_seconds=0,
+            max_queue_age_seconds=0.01,
+        ),
+    )
+    gateway.begin_connect()
+    gateway.mark_connected()
+    assert gateway.accept(_event(MarketSource.WEBSOCKET, sequence=7))
+
+    with pytest.raises(asyncio.TimeoutError):
+        await gateway.drain_once()
+
+    assert gateway.snapshot()["publish_retry"]["depth"] == 1
+    await asyncio.sleep(0.03)
+    assert await gateway.drain_once() is False
+
+    assert published == []
+    assert gateway.snapshot()["publish_retry"]["depth"] == 0
+    await asyncio.wait_for(gateway.queue._queue.join(), timeout=0.2)

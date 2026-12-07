@@ -220,7 +220,7 @@ async def test_independent_probe_listener_serves_while_main_loop_is_blocked():
 
     def request_probe():
         with urllib.request.urlopen(
-            "http://127.0.0.1:18122/health", timeout=2
+            "http://127.0.0.1:18122/live", timeout=2
         ) as response:
             return response.status, json.loads(response.read())
 
@@ -230,7 +230,7 @@ async def test_independent_probe_listener_serves_while_main_loop_is_blocked():
         status, payload = request.result(timeout=2)
 
     assert status == 200
-    assert payload["status"] == "healthy"
+    assert payload == {"status": "alive"}
     await server.stop()
 
 
@@ -240,6 +240,10 @@ async def test_health_and_metrics_probes_reuse_background_snapshot():
     server = HealthServer([module])
     client = TestClient(TestServer(server._build_app()))
     await client.start_server()
+    for _ in range(10):
+        if module.health_checks:
+            break
+        await asyncio.sleep(0.01)
 
     assert module.health_checks == 1
     for _ in range(3):

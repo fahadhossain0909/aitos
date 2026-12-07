@@ -350,7 +350,7 @@ class MarketDataGateway:
                 pass
 
     def _record_event_queue_wait(self, event: MarketEvent) -> None:
-        enqueued_at = self._queue_enqueued_monotonic.pop(id(event), None)
+        enqueued_at = self._queue_enqueued_monotonic.get(id(event))
         if enqueued_at is None:
             return
         latency_ms = max(0.0, time.monotonic() - enqueued_at) * 1000.0
@@ -383,7 +383,7 @@ class MarketDataGateway:
         self._publish_retry_batch = deque(events)
         enqueued_at = time.monotonic()
         for event in events:
-            self._queue_enqueued_monotonic[id(event)] = enqueued_at
+            self._queue_enqueued_monotonic.setdefault(id(event), enqueued_at)
             self._queue_enqueued_monotonic.move_to_end(id(event))
         max_metadata = max(self.config.queue_capacity * 2, limit, 128)
         while len(self._queue_enqueued_monotonic) > max_metadata:
@@ -402,8 +402,6 @@ class MarketDataGateway:
             list(self._publish_retry_batch) if from_retry else []
         )
         if from_retry:
-            for event in events:
-                self._record_event_queue_wait(event)
             self._record_drain_stage("queue_get", queue_started)
         else:
             try:
@@ -588,6 +586,7 @@ class MarketDataGateway:
             for event in events:
                 if id(event) not in pending_retry_ids:
                     self.queue.task_done()
+                    self._queue_enqueued_monotonic.pop(id(event), None)
             self._record_drain_stage("queue_task_done", task_started)
 
     @staticmethod
