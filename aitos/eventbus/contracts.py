@@ -31,9 +31,10 @@ class EventBusProtocol(Protocol):
     Ordering, acknowledgement, retry, and durability guarantees are transport-
     specific: Redis Streams provides durable consumer-group delivery, while
     InProcessBus is volatile broadcast delivery without durable ACK/retry.
-    start_id="0" means replay from the beginning/oldest retained event;
-    start_id="$" means live-only. max_in_flight=1 preserves serial handler
-    delivery; larger values opt into bounded concurrent handler execution.
+    start_id="0" replays from the oldest retained event. start_id="$" starts
+    a new group at the live tail; recover_pending=True preserves an existing
+    group's cursor and reclaims pending entries on restart. max_in_flight=1
+    preserves serial handler delivery; larger values opt into bounded concurrency.
     """
 
     @property
