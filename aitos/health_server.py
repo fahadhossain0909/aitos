@@ -49,6 +49,7 @@ class HealthServer:
         console_account_observer=None,
         console_protection_observer=None,
         console_history_pages=None,
+        initially_ready: bool = True,
     ) -> None:
         self._modules: list[AITOSModule] = list(modules)
         self._host = host
@@ -69,12 +70,36 @@ class HealthServer:
         self._console_history_pages = console_history_pages
         self._health_snapshot: list[dict[str, Any]] | None = None
         self._health_snapshot_at = 0.0
+        self._startup_ready = bool(initially_ready)
         self._rate_limiter_snapshot: dict[str, Any] = {}
         self._health_refresh_task: asyncio.Task | None = None
 
     def set_rate_limiter(self, rate_limiter) -> None:
         """Attach the exchange rate limiter for health/metrics reporting."""
         self._rate_limiter = rate_limiter
+
+    def register_modules(self, modules: Iterable[AITOSModule]) -> None:
+        """Add modules to the cached health snapshot without restarting the server."""
+        known = {
+            getattr(module, "module_id", module.__class__.__name__)
+            for module in self._modules
+        }
+        added = False
+        for module in modules:
+            module_id = getattr(module, "module_id", module.__class__.__name__)
+            if module_id in known:
+                continue
+            self._modules.append(module)
+            known.add(module_id)
+            added = True
+        if added:
+            with self._snapshot_lock:
+                self._health_snapshot = None
+                self._health_snapshot_at = 0.0
+
+    def set_startup_ready(self, ready: bool) -> None:
+        """Allow strict readiness only after startup recovery has completed."""
+        self._startup_ready = bool(ready)
 
     async def _get_rate_limiter_status(self) -> dict[str, Any]:
         if self._rate_limiter is None:
@@ -99,16 +124,20 @@ class HealthServer:
                 }
             },
         )
-        app = self._build_app()
-        self._runner = web.AppRunner(app)
-        await self._runner.setup()
-        site = web.TCPSite(self._runner, self._host, self._port)
-        await site.start()
         try:
+            # Start the independent thread-backed probe first. It stays
+            # responsive even if the application's event loop is blocked.
             self._start_probe_listener()
+            app = self._build_app()
+            self._runner = web.AppRunner(app)
+            await self._runner.setup()
+            site = web.TCPSite(self._runner, self._host, self._port)
+            await site.start()
         except Exception:
-            await self._runner.cleanup()
-            self._runner = None
+            await self._stop_probe_listener()
+            if self._runner is not None:
+                await self._runner.cleanup()
+                self._runner = None
             raise
         logger.info(
             "health server listening",
@@ -477,12 +506,13 @@ class HealthServer:
             logger.exception("data-flow metrics export failed")
 
     async def _on_app_startup(self, app: web.Application) -> None:
-        # Collect one initial snapshot before exposing readiness. Subsequent
-        # HTTP probes read this cache and never issue database/Redis work.
-        await self._refresh_health_snapshot()
+        # Never hold up the HTTP listener while dependency checks run. The
+        # independent /live listener is already available; /ready remains
+        # fail-closed until a fresh snapshot and startup gate are healthy.
         self._health_refresh_task = asyncio.create_task(
             self._health_refresh_loop(), name="aitos-health-refresh"
         )
+        await asyncio.sleep(0)
 
     async def _on_app_cleanup(self, app: web.Application) -> None:
         task = self._health_refresh_task
@@ -493,13 +523,13 @@ class HealthServer:
 
     async def _health_refresh_loop(self) -> None:
         while True:
-            await asyncio.sleep(HEALTH_REFRESH_INTERVAL_SECONDS)
             try:
                 await self._refresh_health_snapshot()
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("background health snapshot refresh failed")
+            await asyncio.sleep(HEALTH_REFRESH_INTERVAL_SECONDS)
 
     async def _sample_module_health(self, module: AITOSModule) -> dict[str, Any]:
         module_id = getattr(module, "module_id", module.__class__.__name__)
@@ -632,6 +662,7 @@ class HealthServer:
             all_results = list(self._health_snapshot or [])
             snapshot_exists = self._health_snapshot is not None
             snapshot_at = self._health_snapshot_at
+            startup_ready = self._startup_ready
         results = (
             self._compact_market_data_modules(all_results)
             if compact_market_data
@@ -654,7 +685,10 @@ class HealthServer:
         if (
             stale
             or has_unhealthy
-            or (strict_readiness and (has_degraded or not snapshot_exists))
+            or (
+                strict_readiness
+                and (has_degraded or not snapshot_exists or not startup_ready)
+            )
         ):
             payload_status, status_code = "degraded", 503
         elif has_degraded:
@@ -666,6 +700,7 @@ class HealthServer:
             "modules": results,
             "snapshot_age_seconds": round(age, 3) if age != float("inf") else None,
             "snapshot_stale": stale,
+            "startup_ready": startup_ready,
         }
 
     async def _handle_liveness(self, _request: web.Request) -> web.Response:

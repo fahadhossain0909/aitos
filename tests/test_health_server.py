@@ -408,3 +408,72 @@ async def test_independent_probe_listener_liveness_ignores_degraded_readiness():
 
     assert status == 200
     assert payload == {"status": "alive"}
+
+
+
+@pytest.mark.asyncio
+async def test_health_server_starts_probe_without_waiting_for_slow_module_health():
+    import asyncio
+    import json
+    import urllib.request
+
+    class SlowModule(FakeModule):
+        async def health_check(self):
+            await asyncio.sleep(2)
+            return await super().health_check()
+
+    server = HealthServer(
+        [SlowModule("slow-dependency", ModuleStatus.HEALTHY)],
+        host="127.0.0.1",
+        port=0,
+        health_probe_port=0,
+        initially_ready=False,
+    )
+    await asyncio.wait_for(server.start(), timeout=0.5)
+    port = server._probe_server.server_address[1]
+
+    def fetch_liveness():
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/live", timeout=2
+        ) as response:
+            return response.status, json.loads(response.read())
+
+    try:
+        status, payload = await asyncio.to_thread(fetch_liveness)
+    finally:
+        await server.stop()
+
+    assert status == 200
+    assert payload == {"status": "alive"}
+
+
+@pytest.mark.asyncio
+async def test_health_server_registers_late_modules_and_keeps_readiness_fail_closed():
+    server = HealthServer(
+        [FakeModule("core", ModuleStatus.HEALTHY)], initially_ready=False
+    )
+    client = TestClient(TestServer(server._build_app()))
+    await client.start_server()
+    await server._refresh_health_snapshot()
+
+    readiness = await client.get("/ready")
+    assert readiness.status == 503
+
+    server.register_modules(
+        [FakeModule("market-os-persistence", ModuleStatus.HEALTHY)]
+    )
+    await server._refresh_health_snapshot()
+    server.set_startup_ready(True)
+
+    health = await client.get("/health")
+    payload = await health.json()
+    readiness = await client.get("/ready")
+
+    assert health.status == 200
+    assert readiness.status == 200
+    assert {item["module_id"] for item in payload["modules"]} == {
+        "core",
+        "market-os-persistence",
+    }
+
+    await client.close()
