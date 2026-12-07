@@ -72,6 +72,9 @@ class RestRecoveryCoordinator:
     def _finish(self, key: tuple[str, str], task: asyncio.Task[Any]) -> None:
         if self._inflight.get(key) is task:
             self._inflight.pop(key, None)
+        if not task.cancelled():
+            # Mark failures observed even if every shielded waiter was cancelled.
+            task.exception()
 
     def has_inflight(self, symbol: str) -> bool:
         """Whether any recovery resource for this symbol is already in flight."""
