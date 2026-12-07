@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import heapq
 import time
 from collections.abc import Iterable
@@ -42,6 +43,11 @@ class LocalOrderBook:
         self._retention_limit = self.max_levels + max(8, self.max_levels // 4)
         self._bids: dict[float, float] = {}
         self._asks: dict[float, float] = {}
+        # Sorted price indexes are updated only when a price level is added or
+        # removed. Snapshots then read the top-N levels without sorting the
+        # entire book on every 100ms depth frame.
+        self._bid_price_index: list[float] = []
+        self._ask_price_index: list[float] = []
         self._pruned_bid_levels = 0
         self._pruned_ask_levels = 0
         self._bids_depth_truncated = False
@@ -124,6 +130,8 @@ class LocalOrderBook:
         self._asks_depth_truncated = False
         self._bids = {p: q for p, q in diff.bids if q > 0}
         self._asks = {p: q for p, q in diff.asks if q > 0}
+        self._bid_price_index = sorted(-price for price in self._bids)
+        self._ask_price_index = sorted(self._asks)
         self._trim_book_side("bid")
         self._trim_book_side("ask")
         self.last_update_id = diff.final_update_id
@@ -141,6 +149,8 @@ class LocalOrderBook:
         self._asks_depth_truncated = False
         self._bids = {p: q for p, q in snapshot.bids if q > 0}
         self._asks = {p: q for p, q in snapshot.asks if q > 0}
+        self._bid_price_index = sorted(-price for price in self._bids)
+        self._ask_price_index = sorted(self._asks)
         self._trim_book_side("bid")
         self._trim_book_side("ask")
         self.last_update_id = snapshot.last_update_id
@@ -469,22 +479,22 @@ class LocalOrderBook:
         amortizes pruning while preserving the exact best-N view.
         """
         book = self._bids if side == "bid" else self._asks
+        price_index = self._bid_price_index if side == "bid" else self._ask_price_index
         if len(book) <= self._retention_limit:
             return
+        retained_keys = price_index[: self.max_levels]
         if side == "bid":
-            retained = heapq.nlargest(
-                self.max_levels, book.items(), key=lambda item: item[0]
-            )
+            retained = [(-key, book[-key]) for key in retained_keys]
             removed = len(book) - len(retained)
             self._bids = dict(retained)
+            self._bid_price_index = retained_keys
             self._pruned_bid_levels += removed
             self._bids_depth_truncated = True
         else:
-            retained = heapq.nsmallest(
-                self.max_levels, book.items(), key=lambda item: item[0]
-            )
+            retained = [(key, book[key]) for key in retained_keys]
             removed = len(book) - len(retained)
             self._asks = dict(retained)
+            self._ask_price_index = retained_keys
             self._pruned_ask_levels += removed
             self._asks_depth_truncated = True
 
@@ -492,14 +502,25 @@ class LocalOrderBook:
         self, side: str, levels: Iterable[tuple[float, float]]
     ) -> None:
         book = self._bids if side == "bid" else self._asks
+        price_index = self._bid_price_index if side == "bid" else self._ask_price_index
         best = self._best_bid if side == "bid" else self._best_ask
         best_removed = False
         for price, quantity in levels:
+            index_key = -price if side == "bid" else price
             if quantity <= 0:
-                book.pop(price, None)
+                if price in book:
+                    book.pop(price, None)
+                    index_position = bisect.bisect_left(price_index, index_key)
+                    if (
+                        index_position < len(price_index)
+                        and price_index[index_position] == index_key
+                    ):
+                        price_index.pop(index_position)
                 if price == best:
                     best_removed = True
             else:
+                if price not in book:
+                    bisect.insort(price_index, index_key)
                 book[price] = quantity
                 if (
                     best is None
@@ -534,18 +555,20 @@ class LocalOrderBook:
         thread_cpu_started = time.thread_time()
         sort_started = time.perf_counter()
         bid_sort_cpu_started = time.thread_time()
-        # Keep the complete book for correctness, but only select the requested
-        # top-N levels. Sorting the entire dictionary on every 100ms update was
-        # an avoidable O(N log N) event-loop hotspot when the book grew large.
+        # The maintained price index is ordered best-to-worst, so snapshot
+        # materialization is O(top_n) rather than repeatedly sorting/heapifying
+        # the full dictionary on the event-loop thread.
         bids = tuple(
-            heapq.nlargest(self.max_levels, self._bids.items(), key=lambda x: x[0])
+            (-price, self._bids[-price])
+            for price in self._bid_price_index[: self.max_levels]
         )
         bid_sort = time.perf_counter() - sort_started
         bid_sort_thread_cpu = time.thread_time() - bid_sort_cpu_started
         sort_started = time.perf_counter()
         ask_sort_cpu_started = time.thread_time()
         asks = tuple(
-            heapq.nsmallest(self.max_levels, self._asks.items(), key=lambda x: x[0])
+            (price, self._asks[price])
+            for price in self._ask_price_index[: self.max_levels]
         )
         ask_sort = time.perf_counter() - sort_started
         ask_sort_thread_cpu = time.thread_time() - ask_sort_cpu_started
@@ -601,6 +624,8 @@ class LocalOrderBook:
     def reset(self) -> None:
         self._bids.clear()
         self._asks.clear()
+        self._bid_price_index.clear()
+        self._ask_price_index.clear()
         self.last_update_id = None
         self.initialized = False
         self._awaiting_first_update = False
