@@ -50,7 +50,7 @@ from aitos.intelligence.liquidity import (
 )
 from aitos.intelligence.liquidity_tracker import LiquidityTracker
 from aitos.intelligence.live_auction import live_auction_score
-from aitos.intelligence.live_scanner import LiveScannerCache
+from aitos.intelligence.live_scanner import LiveMarketSnapshot, LiveScannerCache
 from aitos.intelligence.open_interest import oi_trend_score
 from aitos.intelligence.opportunity_outcomes import (
     CandidateOutcomeStore,
@@ -1159,7 +1159,7 @@ class OpportunityScanner(AITOSModule):
         return tick if tick is not None and tick > 0 else None
 
     def _live_market_data(
-        self, symbol: str, state=None
+        self, symbol: str, state: LiveMarketSnapshot | None = None
     ) -> tuple[list, Any, bool, bool, Any | None]:
         """Return fresh inputs from one immutable per-symbol snapshot."""
         state = state or self._live_cache.snapshot_immutable(symbol)
