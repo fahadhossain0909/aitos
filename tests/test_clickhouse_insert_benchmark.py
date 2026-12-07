@@ -1,12 +1,12 @@
 from datetime import datetime
 from threading import Barrier
 
+from scripts import benchmark_clickhouse_concurrent_load as concurrent_benchmark
 from scripts.benchmark_clickhouse_insert_modes import (
     _make_batch,
     _percentile,
     _summary,
 )
-from scripts import benchmark_clickhouse_concurrent_load as concurrent_benchmark
 
 
 def test_percentile_interpolates_between_observations():
