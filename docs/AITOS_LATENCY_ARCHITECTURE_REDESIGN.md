@@ -80,6 +80,14 @@ Redis remains the cross-process transport and durable replay boundary. It is not
 
 `scanner_cpu.py` uses a spawned process pool and loop-scoped semaphore. It already records slot wait, worker compute, and round-trip overhead. Future tuning must use these separate distributions; increasing worker count without CPU headroom and serialization benchmarks is not an acceptable optimization.
 
+
+### Implemented in the current redesign branch
+
+- The Redis consumer no longer adds a second application sleep after an empty `XREADGROUP BLOCK` response; the finite Redis block remains the idle wait, and Redis error backoff remains unchanged.
+- `OpportunityScanner.accept_live_trade` now updates canonical live state first and queues secondary FinancialML/price/markout work on a bounded 4,096-item queue. One worker preserves callback arrival order and runs the grouped SQLite/model operations in one thread-pool round trip. Queue saturation applies bounded backpressure rather than dropping accepted work. Shutdown drains accepted work before closing the SQLite stores.
+- Scanner funnel and decision-attribution writes now use a separate bounded 4,096-item queue and one ordered worker. Each event's two SQLite writes are grouped into one thread-pool round trip. Shutdown drains both queues before closing stores; queue depth, capacity, enqueued, persisted, and error counters are exposed in scanner health.
+- Regression tests cover the blocking-read delay, live-trade callback decoupling, and funnel persistence decoupling. These changes do not alter feature values, market-state update ordering, freshness gates, risk checks, or durable Redis ACK behavior.
+
 ## Required workstreams
 
 ### P0 — Dependency and critical-path inventory
