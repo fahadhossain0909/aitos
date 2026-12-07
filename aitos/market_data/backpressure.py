@@ -27,7 +27,10 @@ class _IndexedDeque(Generic[T]):
 
     def __init__(self) -> None:
         self._items: OrderedDict[int, T] = OrderedDict()
-        self._tokens_by_identity: dict[int, OrderedDict[int, None]] = {}
+        # Most queued objects occur exactly once. Store a single integer token
+        # for that common case and allocate a small ordered token map only when
+        # the same object instance is enqueued more than once.
+        self._tokens_by_identity: dict[int, int | OrderedDict[int, None]] = {}
         self._next_token = 0
         self.last_added_token: int | None = None
         self.last_removed_token: int | None = None
@@ -38,15 +41,29 @@ class _IndexedDeque(Generic[T]):
         self._items[token] = item
         if first:
             self._items.move_to_end(token, last=False)
-        self._tokens_by_identity.setdefault(id(item), OrderedDict())[token] = None
+        identity = id(item)
+        previous = self._tokens_by_identity.get(identity)
+        if previous is None:
+            self._tokens_by_identity[identity] = token
+        elif isinstance(previous, int):
+            self._tokens_by_identity[identity] = OrderedDict(
+                ((previous, None), (token, None))
+            )
+        else:
+            previous[token] = None
         self.last_added_token = token
 
     def _forget(self, token: int, item: T) -> None:
-        tokens = self._tokens_by_identity.get(id(item))
-        if tokens is not None:
+        identity = id(item)
+        tokens = self._tokens_by_identity.get(identity)
+        if tokens == token:
+            self._tokens_by_identity.pop(identity, None)
+        elif isinstance(tokens, OrderedDict):
             tokens.pop(token, None)
-            if not tokens:
-                self._tokens_by_identity.pop(id(item), None)
+            if len(tokens) == 1:
+                self._tokens_by_identity[identity] = next(iter(tokens))
+            elif not tokens:
+                self._tokens_by_identity.pop(identity, None)
         self.last_removed_token = token
 
     def append(self, item: T) -> None:
@@ -67,11 +84,18 @@ class _IndexedDeque(Generic[T]):
 
     def remove(self, item: T) -> int:
         """Remove the newest queued occurrence of this object and return its token."""
-        tokens = self._tokens_by_identity[id(item)]
-        token = next(reversed(tokens))
-        del tokens[token]
-        if not tokens:
-            self._tokens_by_identity.pop(id(item), None)
+        identity = id(item)
+        tokens = self._tokens_by_identity[identity]
+        if isinstance(tokens, int):
+            token = tokens
+            self._tokens_by_identity.pop(identity, None)
+        else:
+            token = next(reversed(tokens))
+            tokens.pop(token)
+            if len(tokens) == 1:
+                self._tokens_by_identity[identity] = next(iter(tokens))
+            elif not tokens:
+                self._tokens_by_identity.pop(identity, None)
         del self._items[token]
         self.last_removed_token = token
         return token
