@@ -149,9 +149,7 @@ def test_orderbook_snapshot_price_index_stays_consistent_after_updates_and_pruni
 
     bid_updates = tuple((1100.0 + index, 2.0) for index in range(10))
     ask_updates = tuple((900.0 + index, 2.0) for index in range(10))
-    snapshot = book.apply(
-        DepthUpdate(801, 801, 800, bid_updates, ask_updates, 1000)
-    )
+    snapshot = book.apply(DepthUpdate(801, 801, 800, bid_updates, ask_updates, 1000))
 
     assert snapshot is not None
     assert snapshot.bids == tuple(
