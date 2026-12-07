@@ -46,9 +46,13 @@ def _read_client_host_resources() -> dict[str, Any]:
     return result
 
 
-def _sample_server_resources(config: dict[str, Any], stop: threading.Event,
-                             samples: list[dict[str, Any]], interval: float,
-                             workload_started: float) -> None:
+def _sample_server_resources(
+    config: dict[str, Any],
+    stop: threading.Event,
+    samples: list[dict[str, Any]],
+    interval: float,
+    workload_started: float,
+) -> None:
     """Collect server-side metrics on an independent connection during inserts."""
     client = None
     try:
@@ -87,16 +91,20 @@ def _sample_server_resources(config: dict[str, Any], stop: threading.Event,
             except Exception as exc:
                 sample["server_events_error"] = str(exc)[:240]
             samples.append(sample)
-            remaining = max(0.0, interval - (time.monotonic() - sampled_monotonic))
+            remaining = max(
+                0.0, interval - (time.monotonic() - sampled_monotonic)
+            )
             stop.wait(remaining)
     except Exception as exc:
-        samples.append({
-            "sampled_at": datetime.now(timezone.utc).isoformat(),
-            "elapsed_seconds": round(
-                max(0.0, time.monotonic() - workload_started), 3
-            ),
-            "sampler_error": str(exc)[:300],
-        })
+        samples.append(
+            {
+                "sampled_at": datetime.now(timezone.utc).isoformat(),
+                "elapsed_seconds": round(
+                    max(0.0, time.monotonic() - workload_started), 3
+                ),
+                "sampler_error": str(exc)[:300],
+            }
+        )
     finally:
         if client is not None:
             try:
@@ -105,20 +113,37 @@ def _sample_server_resources(config: dict[str, Any], stop: threading.Event,
                 pass
 
 
-def _run_concurrent(config: dict[str, Any], bulk_table: str, async_table: str,
-                    *, rounds: int, batch_size: int, workers: int,
-                    timeout: float) -> dict[str, Any]:
+def _run_concurrent(
+    config: dict[str, Any],
+    bulk_table: str,
+    async_table: str,
+    *,
+    rounds: int,
+    batch_size: int,
+    workers: int,
+    timeout: float,
+) -> dict[str, Any]:
     """Run both insert modes concurrently, not as isolated sequential trials."""
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="ch-mode") as executor:
         bulk_future = executor.submit(
-            _run_mode, config, bulk_table, rounds=rounds,
-            batch_size=batch_size, workers=workers,
-            async_insert=False, timeout=timeout,
+            _run_mode,
+            config,
+            bulk_table,
+            rounds=rounds,
+            batch_size=batch_size,
+            workers=workers,
+            async_insert=False,
+            timeout=timeout,
         )
         async_future = executor.submit(
-            _run_mode, config, async_table, rounds=rounds,
-            batch_size=batch_size, workers=workers,
-            async_insert=True, timeout=timeout,
+            _run_mode,
+            config,
+            async_table,
+            rounds=rounds,
+            batch_size=batch_size,
+            workers=workers,
+            async_insert=True,
+            timeout=timeout,
         )
         return {
             "client_bulk_insert": bulk_future.result(),
@@ -141,7 +166,9 @@ def main() -> int:
     if not args.allow_ddl:
         parser.error("refusing to create benchmark tables without --allow-ddl")
     if min(args.rows, args.batch_size, args.workers_per_mode, args.rounds) < 1:
-        parser.error("rows, batch-size, workers-per-mode and rounds must be positive")
+        parser.error(
+            "rows, batch-size, workers-per-mode and rounds must be positive"
+        )
     if args.sample_interval <= 0:
         parser.error("--sample-interval must be positive")
     if args.batch_size * args.rounds < args.rows:
@@ -178,12 +205,18 @@ def main() -> int:
     try:
         for table in tables:
             client.command(create_sql.format(table=table))
-        rounds = max(args.rounds, (args.rows + args.batch_size - 1) // args.batch_size)
+        rounds = max(
+            args.rounds, (args.rows + args.batch_size - 1) // args.batch_size
+        )
         workload_started = time.monotonic()
         sampler.start()
         results = _run_concurrent(
-            config, bulk_table, async_table, rounds=rounds,
-            batch_size=args.batch_size, workers=args.workers_per_mode,
+            config,
+            bulk_table,
+            async_table,
+            rounds=rounds,
+            batch_size=args.batch_size,
+            workers=args.workers_per_mode,
             timeout=args.timeout,
         )
         elapsed = time.monotonic() - workload_started
