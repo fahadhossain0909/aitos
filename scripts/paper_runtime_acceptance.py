@@ -456,6 +456,48 @@ def evaluate(
         max_redis_execute_p95,
     )
 
+    consumer = event_bus.get("consumer", {})
+    if not isinstance(consumer, dict):
+        consumer = {}
+    _check_latency(
+        blockers,
+        notes,
+        "EventBus consumer read",
+        consumer.get("read_latency"),
+        float(os.getenv("AITOS_ACCEPTANCE_MAX_CONSUMER_READ_P95_MS", "500")),
+    )
+    _check_latency(
+        blockers,
+        notes,
+        "EventBus handler",
+        consumer.get("handler_latency"),
+        float(os.getenv("AITOS_ACCEPTANCE_MAX_CONSUMER_HANDLER_P95_MS", "1000")),
+    )
+    _check_latency(
+        blockers,
+        notes,
+        "EventBus durable ACK",
+        consumer.get("ack_latency"),
+        float(os.getenv("AITOS_ACCEPTANCE_MAX_CONSUMER_ACK_P95_MS", "500")),
+    )
+    consumed_events = event_bus.get("consumed_events")
+    acked_events = event_bus.get("acked_events")
+    if isinstance(consumed_events, (int, float)) and isinstance(
+        acked_events, (int, float)
+    ):
+        unacked_events = max(0, int(consumed_events) - int(acked_events))
+        notes.append(f"eventbus_unacked_events={unacked_events}")
+        max_unacked_events = int(
+            os.getenv("AITOS_ACCEPTANCE_MAX_EVENTBUS_UNACKED", "100")
+        )
+        if unacked_events > max_unacked_events:
+            blockers.append(
+                f"EventBus consumed-but-unacked events {unacked_events} exceed "
+                f"{max_unacked_events}"
+            )
+    else:
+        blockers.append("missing EventBus consumed/ACK counter evidence")
+
     ingestion = _module(health, "data-ingestion-service")
     persistence = ingestion.get("canonical_persistence", {})
     if not isinstance(persistence, dict):
