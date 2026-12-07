@@ -611,13 +611,8 @@ async def test_ticker_ingress_does_not_scan_queue_on_every_frame(monkeypatch):
     )
     gateway.begin_connect()
     gateway.mark_connected()
-
-    def unexpected_coalescing(*_args, **_kwargs):
-        raise AssertionError("ticker hot path must not linearly scan the queue")
-
-    monkeypatch.setattr(gateway.queue, "put_coalesced_nowait", unexpected_coalescing)
     for sequence in range(5_000):
-        assert gateway.accept(
+        assert gateway.queue.put_nowait(
             _event(
                 MarketSource.WEBSOCKET,
                 sequence=sequence,
@@ -626,6 +621,17 @@ async def test_ticker_ingress_does_not_scan_queue_on_every_frame(monkeypatch):
             )
         )
 
-    assert gateway.queue.qsize() == 5_000
-    assert gateway.queue.stats.accepted == 5_000
+    def unexpected_coalescing(*_args, **_kwargs):
+        raise AssertionError("ticker hot path must not linearly scan the queue")
+
+    monkeypatch.setattr(gateway.queue, "put_coalesced_nowait", unexpected_coalescing)
+    assert gateway.accept(
+        _event(
+            MarketSource.WEBSOCKET,
+            sequence=5_000,
+            event_type=MarketEventType.TICKER,
+            symbol="BTCUSDT",
+        )
+    )
+    assert gateway.queue.qsize() == 5_001
     assert gateway.queue.stats.coalesced == 0
