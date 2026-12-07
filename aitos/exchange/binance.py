@@ -751,6 +751,9 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                             "last_close_code": getattr(ws, "close_code", None),
                             "last_close_reason": getattr(ws, "close_reason", None),
                             "last_disconnect_class": "lifecycle_rotation",
+                            "lifecycle_rotation_count": (
+                                self._ws_transport["lifecycle_rotation_count"] + 1
+                            ),
                         }
                     )
                     logger.info(
@@ -769,6 +772,9 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                         {
                             "state": "reconnecting",
                             "close_count": self._ws_transport["close_count"] + 1,
+                            "abnormal_close_count": (
+                                self._ws_transport["abnormal_close_count"] + 1
+                            ),
                             "recv_timeout_count": (
                                 self._ws_transport["recv_timeout_count"] + 1
                             ),
