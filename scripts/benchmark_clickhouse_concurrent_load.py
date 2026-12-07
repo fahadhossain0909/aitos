@@ -71,7 +71,8 @@ def _sample_server_resources(
                     "SELECT metric, value FROM system.metrics "
                     "WHERE metric ILIKE '%Merge%' OR metric ILIKE '%Insert%' "
                     "OR metric ILIKE '%Background%' OR metric ILIKE '%Memory%' "
-                    "OR metric ILIKE '%Part%' ORDER BY metric"
+                    "OR metric ILIKE '%Part%' OR metric ILIKE '%CPU%' "
+                    "OR metric ILIKE '%IO%' ORDER BY metric"
                 ).result_rows
                 sample["server_system_metrics"] = {
                     str(name): value for name, value in rows
@@ -83,6 +84,7 @@ def _sample_server_resources(
                     "SELECT event, value FROM system.events "
                     "WHERE event ILIKE '%Merge%' OR event ILIKE '%Insert%' "
                     "OR event ILIKE '%Disk%' OR event ILIKE '%Memory%' "
+                    "OR event ILIKE '%CPU%' OR event ILIKE '%TimeMicroseconds%' "
                     "ORDER BY event"
                 ).result_rows
                 sample["server_system_events_cumulative"] = {
@@ -90,6 +92,47 @@ def _sample_server_resources(
                 }
             except Exception as exc:
                 sample["server_events_error"] = str(exc)[:240]
+            try:
+                rows = client.query(
+                    "SELECT database, table, elapsed, progress, num_parts, "
+                    "rows_read, rows_written, bytes_read_uncompressed, "
+                    "bytes_written_uncompressed, memory_usage "
+                    "FROM system.merges WHERE database = currentDatabase()"
+                ).result_rows
+                sample["server_active_merges"] = [
+                    {
+                        "database": row[0],
+                        "table": row[1],
+                        "elapsed_seconds": row[2],
+                        "progress": row[3],
+                        "parts": row[4],
+                        "rows_read": row[5],
+                        "rows_written": row[6],
+                        "bytes_read_uncompressed": row[7],
+                        "bytes_written_uncompressed": row[8],
+                        "memory_bytes": row[9],
+                    }
+                    for row in rows
+                ]
+            except Exception as exc:
+                sample["server_merges_error"] = str(exc)[:240]
+            try:
+                rows = client.query(
+                    "SELECT name, path, total_space, free_space, unreserved_space "
+                    "FROM system.disks ORDER BY name"
+                ).result_rows
+                sample["server_disks"] = [
+                    {
+                        "name": row[0],
+                        "path": row[1],
+                        "total_bytes": row[2],
+                        "free_bytes": row[3],
+                        "unreserved_bytes": row[4],
+                    }
+                    for row in rows
+                ]
+            except Exception as exc:
+                sample["server_disks_error"] = str(exc)[:240]
             samples.append(sample)
             remaining = max(0.0, interval - (time.monotonic() - sampled_monotonic))
             stop.wait(remaining)
@@ -109,6 +152,35 @@ def _sample_server_resources(
                 client.close()
             except Exception:
                 pass
+
+
+def _add_counter_deltas(samples: list[dict[str, Any]]) -> None:
+    """Attach per-sample rates to cumulative ClickHouse system.events counters."""
+    previous: dict[str, tuple[float, float]] = {}
+    for sample in samples:
+        elapsed = float(sample.get("elapsed_seconds", 0.0))
+        counters = sample.get("server_system_events_cumulative", {})
+        if not isinstance(counters, dict):
+            continue
+        deltas: dict[str, dict[str, float]] = {}
+        for name, raw_value in counters.items():
+            try:
+                value = float(raw_value)
+            except (TypeError, ValueError):
+                continue
+            prior = previous.get(name)
+            if prior is not None:
+                prior_elapsed, prior_value = prior
+                elapsed_delta = elapsed - prior_elapsed
+                if elapsed_delta > 0 and value >= prior_value:
+                    delta = value - prior_value
+                    deltas[name] = {
+                        "delta": round(delta, 3),
+                        "per_second": round(delta / elapsed_delta, 3),
+                    }
+            previous[name] = (elapsed, value)
+        if deltas:
+            sample["server_system_events_delta"] = deltas
 
 
 def _run_concurrent(
@@ -216,6 +288,7 @@ def main() -> int:
         elapsed = time.monotonic() - workload_started
         stop.set()
         sampler.join(timeout=max(5.0, args.sample_interval * 2))
+        _add_counter_deltas(samples)
         expected = rounds * args.batch_size
         verified = {
             "client_bulk_insert": int(
@@ -247,7 +320,8 @@ def main() -> int:
                 "correlation_note": (
                     "Samples share the concurrent workload time window. "
                     "system.metrics are ClickHouse-server gauges; system.events "
-                    "are cumulative counters; /proc data is benchmark-client-host "
+                    "include cumulative counters with per-sample rates; system.merges "
+                    "and system.disks are server snapshots; /proc data is benchmark-client-host "
                     "context and must not be interpreted as server CPU or memory."
                 ),
             },
