@@ -151,9 +151,7 @@ async def test_run_once_publishes_summary_event(event_bus, risk_engine, monkeypa
     await asyncio.wait_for(scheduler.run_once(), timeout=5.0)
 
     summary_events = [
-        event
-        for event in published_events
-        if event.topic == "trade.reconciliation_run"
+        event for event in published_events if event.topic == "trade.reconciliation_run"
     ]
     assert len(summary_events) == 1
     assert summary_events[0].payload["trades_checked"] == 1
