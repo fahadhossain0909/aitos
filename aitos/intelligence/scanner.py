@@ -560,6 +560,7 @@ class OpportunityScanner(AITOSModule):
                 symbol for symbol in configured_symbols if symbol.upper() in allowed
             ]
         self._symbols = configured_symbols[: scanner_tuning.universe_limit]
+        self._symbol_set = {symbol.upper() for symbol in self._symbols}
         self._timeframe = timeframe
         self._reference_symbol = reference_symbol
         self._rl_scorer = rl_scorer or NeutralRLScorer()
@@ -934,7 +935,7 @@ class OpportunityScanner(AITOSModule):
         if (
             event.market_type.lower() == "spot"
             or event.source != MarketSource.WEBSOCKET
-            or event.symbol.upper() not in self._symbols
+            or event.symbol.upper() not in self._symbol_set
         ):
             return
         payload = dict(event.payload)
