@@ -1688,9 +1688,7 @@ class OpportunityScanner(AITOSModule):
                     )
                 market_source = "rest_fallback"
         market_snapshot_version = (
-            live_snapshot_version
-            if market_source == "websocket_live_state"
-            else None
+            live_snapshot_version if market_source == "websocket_live_state" else None
         )
         # Per-symbol TTL caches coalesce concurrent scans and remove repeated REST I/O.
         funding, oi_current = await asyncio.gather(
