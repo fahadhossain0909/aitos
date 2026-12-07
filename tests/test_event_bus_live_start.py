@@ -100,3 +100,65 @@ async def test_live_start_resets_existing_group_cursor_without_reclaiming_pendin
     # entry remains out of the live path; durable consumers use start_id="0"
     # and pending recovery instead.
     assert received == ["live"]
+
+
+@pytest.mark.asyncio
+async def test_tail_start_with_recovery_skips_history_but_reclaims_pending(
+    event_bus, monkeypatch
+):
+    from aitos.eventbus import redis_bus as redis_bus_module
+
+    monkeypatch.setattr(redis_bus_module, "PENDING_RECLAIM_IDLE_MS", 0)
+    received = []
+    topic = "market.trade.DURABLESTARTUSDT"
+    group = "durable-live-start-v1"
+    stream = f"stream:{topic}"
+
+    async def handler(event: Event):
+        received.append(event.payload["kind"])
+
+    await event_bus.publish(
+        Event(
+            topic=topic,
+            payload={"kind": "historical"},
+            source_module="test",
+        )
+    )
+    await event_bus._redis.xgroup_create(stream, group, id="$", mkstream=True)
+    await event_bus.publish(
+        Event(
+            topic=topic,
+            payload={"kind": "pending"},
+            source_module="test",
+        )
+    )
+    abandoned = await event_bus._redis.xreadgroup(
+        groupname=group,
+        consumername="abandoned-consumer",
+        streams={stream: ">"},
+        count=1,
+        block=1,
+    )
+    assert abandoned
+
+    await event_bus.subscribe(
+        topic,
+        handler,
+        group=group,
+        start_id="$",
+        recover_pending=True,
+    )
+    await event_bus.publish(
+        Event(
+            topic=topic,
+            payload={"kind": "live"},
+            source_module="test",
+        )
+    )
+
+    for _ in range(30):
+        if len(received) >= 2:
+            break
+        await asyncio.sleep(0.1)
+
+    assert received == ["pending", "live"]
