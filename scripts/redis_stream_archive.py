@@ -210,6 +210,7 @@ async def archive_stream(
         last_trim_at[key] = now
     # Return True only when an archive batch was written. A successful XTRIM
     # must not keep the 20-batch drain loop spinning on an empty stream.
+    return False
 
 
 async def archive_forever(
