@@ -849,6 +849,41 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
     )
     assert len(calls) == 2
 
+    changed_book = SimpleNamespace(
+        last_update_id=11,
+        timestamp=NOW,
+        bids=((100.0, 3.0),),
+        asks=((101.0, 1.0),),
+    )
+    await scanner._compute_feature_bundle(
+        "BTCUSDT",
+        [candle],
+        [trade, changed_trade],
+        changed_book,
+        0.01,
+        flow,
+        "websocket_live_state",
+    )
+    changed_candle = SimpleNamespace(
+        open_time=1,
+        close_time=2,
+        open=100.0,
+        high=102.0,
+        low=99.0,
+        close=101.2,
+        volume=10.0,
+    )
+    await scanner._compute_feature_bundle(
+        "BTCUSDT",
+        [changed_candle],
+        [trade, changed_trade],
+        changed_book,
+        0.01,
+        flow,
+        "websocket_live_state",
+    )
+    assert len(calls) == 4
+
     # REST recovery data is never promoted into the live snapshot cache.
     await scanner._compute_feature_bundle(
         "BTCUSDT", [candle], [trade], book, 0.01, flow, "rest_fallback"
@@ -856,9 +891,9 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
     await scanner._compute_feature_bundle(
         "BTCUSDT", [candle], [trade], book, 0.01, flow, "rest_fallback"
     )
-    assert len(calls) == 4
+    assert len(calls) == 6
     assert scanner._scan_runtime_snapshot()["feature_bundle_cache"] == {
         "entries": 1,
         "hits": 1,
-        "misses": 2,
+        "misses": 4,
     }
