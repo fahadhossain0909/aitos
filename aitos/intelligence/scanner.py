@@ -1132,6 +1132,11 @@ class OpportunityScanner(AITOSModule):
                 "errors": self._financial_ml_event_errors,
                 "delivery": "redis_stream_at_least_once_ack_after_sqlite_commit",
             },
+            "rest_recovery": (
+                self._rest_recovery.snapshot()
+                if self._rest_recovery is not None
+                else {}
+            ),
             "funnel_persistence": {
                 "queue_depth": self._funnel_queue.qsize(),
                 "queue_capacity": self._funnel_queue.maxsize,
