@@ -200,9 +200,7 @@ class DataFlowRegistry:
             ]
             heapq.heapify(compacted)
             self._queue_age_heaps[stage_key] = compacted
-            aggregate.oldest_event_age_ms = (
-                -compacted[0][0] if compacted else None
-            )
+            aggregate.oldest_event_age_ms = -compacted[0][0] if compacted else None
 
     def set_queue(
         self,
