@@ -1085,26 +1085,30 @@ class EventBus(AITOSModule):
                             )
                             continue
 
-                        try:
-                            ack_latency_ms = await self._ack_with_telemetry(
-                                stream_key, group, entry_id
-                            )
-                        except Exception as exc:
-                            self._last_error = str(exc)[:500]
-                            logger.exception(
-                                "event acknowledgement failed; source remains pending",
-                                extra={
-                                    "aitos_extra": {
-                                        "stream": stream_key,
-                                        "group": group,
-                                        "entry_id": entry_id,
-                                    }
-                                },
-                            )
-                            await self._handle_failed_event(
-                                stream_key, group, entry_id, fields, exc
-                            )
-                            continue
+                        ack_failures = 0
+                        while True:
+                            try:
+                                ack_latency_ms = await self._ack_with_telemetry(
+                                    stream_key, group, entry_id
+                                )
+                                break
+                            except Exception as exc:
+                                ack_failures += 1
+                                self._last_error = str(exc)[:500]
+                                if ack_failures == 1:
+                                    logger.warning(
+                                        "event acknowledgement failed; retrying the same pending entry",
+                                        extra={
+                                            "aitos_extra": {
+                                                "stream": stream_key,
+                                                "group": group,
+                                                "entry_id": entry_id,
+                                            }
+                                        },
+                                    )
+                                # The handler already succeeded. Keep this entry
+                                # pending and block later entries until its ACK lands.
+                                await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
                         self._consumer_ack_samples_ms.append(ack_latency_ms)
                         self._acked_events += 1
