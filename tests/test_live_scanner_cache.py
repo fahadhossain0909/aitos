@@ -18,7 +18,13 @@ class FakeBus:
         self.subscriptions = []
 
     async def subscribe(
-        self, topic, handler, group="default", start_id="$", live_only=False
+        self,
+        topic,
+        handler,
+        group="default",
+        start_id="$",
+        live_only=False,
+        concurrency_class="default",
     ):
         self.subscriptions.append((topic, group, handler, start_id, live_only))
         return FakeSubscription()
@@ -413,3 +419,29 @@ def test_scanner_stage_trace_retains_the_source_market_event_identity():
     assert traces
     assert traces[-1]["trace_id"] == "md:BTCUSDT:trade-101"
     assert traces[-1]["event_id"] == "trade-101"
+
+
+@pytest.mark.asyncio
+async def test_live_cache_publishes_immutable_versioned_snapshot():
+    from dataclasses import FrozenInstanceError
+
+    cache = LiveScannerCache(None, ["BTCUSDT"], max_trades=10)
+    ts = datetime.now(timezone.utc)
+    trade = TradeTick("BTCUSDT", 1, 100.0, 2.0, TradeSide.BUY, False, ts)
+    book = OrderBookSnapshot("BTCUSDT", ((99.0, 5.0),), ((101.0, 4.0),), 7, ts)
+
+    await cache.accept_live_trade(trade)
+    first = cache.snapshot_immutable("BTCUSDT")
+    assert first is not None
+    assert first.version == 1
+    assert first.trades == (trade,)
+
+    await cache.accept_live_order_book(book)
+    second = cache.snapshot_immutable("BTCUSDT")
+    assert second is not None
+    assert second.version == 2
+    assert second.trades == (trade,)
+    assert second.order_book == book
+
+    with pytest.raises(FrozenInstanceError):
+        second.version = 3
