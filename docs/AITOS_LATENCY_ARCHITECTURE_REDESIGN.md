@@ -66,11 +66,11 @@ Redis remains the cross-process transport and durable replay boundary. It is not
 
 ### F-03: Scanner decision path awaits diagnostic persistence
 
-`_record_funnel` performs sequential `asyncio.to_thread` calls to the directional-funnel SQLite store and decision-outcome ledger. Multiple call sites await it before returning/continuing the scan. This protects the event loop from synchronous SQLite calls but still couples decision latency to thread-pool scheduling and database contention. Move these writes to a bounded, lifecycle-managed telemetry queue; define durability, overflow, retry, shutdown-drain, and observability semantics before changing call sites.
+`_record_funnel` performs sequential `asyncio.to_thread` calls to the directional-funnel SQLite store and decision-outcome ledger. Multiple call sites await it before returning/continuing the scan. This protects the event loop from synchronous SQLite calls but still couples decision latency to thread-pool scheduling and database contention. Move optional directional-funnel projection to a bounded lifecycle-managed queue, but keep the authoritative decision-outcome ledger awaited before the scan returns unless a durable Redis outbox is introduced.
 
 ### F-04: Live trade acceptance awaits multiple analytics writes
 
-`OpportunityScanner.accept_live_trade` awaits separate thread-pool operations for FinancialML ingestion, price observation, label reconciliation, and candidate markout reconciliation. This is a market-data callback path and can add per-trade queueing to the callback. Move secondary learning/markout work behind a bounded queue while keeping canonical live-state and order-flow updates synchronous and ordered. Preserve idempotency and ensure shutdown/restart recovery policy is explicit.
+`OpportunityScanner.accept_live_trade` awaits separate thread-pool operations for FinancialML ingestion, price observation, label reconciliation, and candidate markout reconciliation. This is a market-data callback path and can add per-trade queueing to the callback. Move secondary learning/markout work to a dedicated Redis Stream consumer group with tail-start on first creation and pending-entry recovery on restart. ACK only after the SQLite/model work completes; preserve idempotency and per-stream order.
 
 ### F-05: ClickHouse analytics writes include singleton insert paths
 
@@ -161,8 +161,8 @@ Redis remains the cross-process transport and durable replay boundary. It is not
 - [x] Create a clean redesign branch from the main merge commit.
 - [x] Remove the redundant post-blocking-read consumer sleep.
 - [ ] Complete call-graph and I/O dependency inventory.
-- [ ] Move scanner diagnostic persistence behind a bounded queue.
-- [ ] Move per-trade learning/markout work behind a bounded queue.
+- [ ] Move optional directional-funnel diagnostics behind a bounded queue while retaining synchronous durable decision-ledger writes.
+- [ ] Move per-trade learning/markout work to a durable Redis consumer group with ACK-after-commit.
 - [ ] Centralize REST recovery and immutable market snapshots.
 - [ ] Audit and batch eligible ClickHouse analytics writes.
 - [ ] Complete gateway/state queue and ordering audit.
