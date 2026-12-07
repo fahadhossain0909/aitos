@@ -770,7 +770,9 @@ async def test_scanner_fetches_independent_rest_fallbacks_concurrently(event_bus
 
 
 @pytest.mark.asyncio
-async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(monkeypatch):
+async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
+    monkeypatch,
+):
     from types import SimpleNamespace
 
     from aitos.intelligence import scanner as scanner_module
