@@ -22,19 +22,19 @@ def test_paper_runtime_audit_uses_valid_shell_continuations():
 
 
 def test_staging_soak_checks_live_universe_group_on_ticker_stream():
-    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+    script = (ROOT / "scripts" / "staging_soak_observation.sh").read_text(
         encoding="utf-8"
     )
-    assert 'live_stream = "stream:market.ticker"' in workflow
-    assert "XINFO" in workflow
-    assert "hmie-universe-context-v1" in workflow
+    assert 'live_stream = "stream:market.ticker"' in script
+    assert "XINFO" in script
+    assert "hmie-universe-context-v1" in script
 
 
 def test_staging_soak_embedded_python_is_syntactically_valid():
     import ast
     import textwrap
 
-    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+    script = (ROOT / "scripts" / "staging_soak_observation.sh").read_text(
         encoding="utf-8"
     )
     command = (
@@ -42,18 +42,18 @@ def test_staging_soak_embedded_python_is_syntactically_valid():
         'AITOS_HEALTH_BODY="$SOAK_HEALTH_BODY" '
         'REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c \''
     )
-    source = workflow.split(command, 1)[1].split("\n                '; then", 1)[0]
+    source = script.split(command, 1)[1].split("\n    \'; then", 1)[0]
     ast.parse(textwrap.dedent(source))
 
 
 def test_staging_soak_preserves_http_503_health_evidence():
-    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+    script = (ROOT / "scripts" / "staging_soak_observation.sh").read_text(
         encoding="utf-8"
     )
-    assert "SOAK_HEALTH_HTTP=" in workflow
-    assert 'health_http_status != "200"' in workflow
-    assert 'data.get("status") != "healthy"' in workflow
-    assert "SOAK_HEALTH_BODY" in workflow
+    assert "SOAK_HEALTH_HTTP=" in script
+    assert 'health_http_status != "200"' in script
+    assert 'data.get("status") != "healthy"' in script
+    assert "SOAK_HEALTH_BODY" in script
 
 
 def test_audit_shell_helpers_pass_bash_syntax_check():
@@ -67,6 +67,8 @@ def test_audit_shell_helpers_pass_bash_syntax_check():
         "scripts/paper_runtime_audit.sh",
         "scripts/redis_rtt_server_forensics.sh",
         "scripts/clickhouse_runtime_forensics.sh",
+        "scripts/staging_soak_readiness.sh",
+        "scripts/staging_soak_observation.sh",
     ):
         subprocess.run([bash, "-n", str(ROOT / relative)], check=True)
 
@@ -96,10 +98,10 @@ def test_redis_forensics_measures_from_paper_container_and_reads_server_executio
 
 
 def test_startup_readiness_logs_http_status_and_unhealthy_modules_without_json_traceback():
-    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+    script = (ROOT / "scripts" / "staging_soak_readiness.sh").read_text(
         encoding="utf-8"
     )
-    startup = workflow.split("=== WAITING FOR PAPER STARTUP", 1)[1].split(
+    startup = script.split("=== WAITING FOR PAPER STARTUP", 1)[1].split(
         "=== EXACT IMAGE IDENTITY ===", 1
     )[0]
     assert "READY_HTTP=" in startup
