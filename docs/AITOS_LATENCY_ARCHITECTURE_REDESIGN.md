@@ -119,6 +119,10 @@ The canonical market persistence sink and Market OS telemetry already batch elig
 
 `LiveScannerCache.snapshot` exposes the mutable per-symbol cache object. The scanner previously copied the trade deque but retained the live book reference and used receive time for its local freshness decision, while the cache's own freshness API used exchange source time. The scanner now consumes a frozen, versioned snapshot and uses source timestamps consistently. The mutable cache remains internal to the state owner.
 
+### F-11 — Slow-context TTL freshness was not visible beside live-state freshness
+
+Funding, open-interest and candle context already use independent TTL caches, but their retained age/expiry pressure was not exposed alongside live trade/book source-age metrics. `AsyncTTLCache.snapshot` now reports entry count, in-flight requests, expired entries, p95 age and oldest age; scanner health exposes the three context caches separately. This is telemetry-only and does not change feature values or TTL behavior.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
@@ -130,7 +134,7 @@ The canonical market persistence sink and Market OS telemetry already batch elig
 ### P1 — Scanner and feature-state redesign
 - [x] Publish immutable, versioned per-symbol market snapshots for scanner feature input capture; risk/execution consumers still need migration and audit.
 - [x] Carry the WebSocket snapshot version into scanner candidates and rejection/audit metadata; REST fallback candidates do not claim a live snapshot version.
-- [ ] Separate market-state freshness from funding/OI/kline context freshness.
+- [x] Keep live trade/book source-age separate from funding/OI/kline TTL-cache age and expose context-cache p95/oldest age, expired-entry and in-flight metrics.
 - [x] Centralize REST recovery per symbol/resource, coalesce concurrent requests and keep REST values out of canonical live state.
 - [x] Add content-addressed feature-bundle caching for identical WebSocket snapshots and include previous AMT profile in the cache identity.
 - [ ] Add golden replay equivalence for AMT, CVD, OFI, footprint, liquidity, ATR, market structure, MTF, direction and risk.
