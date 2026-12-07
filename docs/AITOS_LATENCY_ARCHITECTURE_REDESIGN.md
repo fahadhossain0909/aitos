@@ -85,7 +85,7 @@ The consumer previously waited for Redis `XREADGROUP BLOCK` and then slept again
 
 ### F-02 — Scanner REST recovery fan-out
 
-When both WebSocket trade and book feeds are stale in paper mode, independent REST trade and order-book calls now run concurrently. Single-feed fallback remains a single request and live mode remains fail-closed. This is only a partial fix: recovery is still scanner-triggered rather than owned by a shared per-symbol coordinator.
+When both WebSocket trade and book feeds are stale in paper mode, independent REST trade and order-book calls now run concurrently. Single-feed fallback remains a single request and live mode remains fail-closed. A process-local, per-symbol/resource single-flight coordinator now coalesces concurrent requests across scanner instances and applies a shared cooldown. It never stores fallback values or promotes them into WebSocket state.
 
 ### F-03 — Scanner diagnostic persistence on the decision path
 
@@ -126,7 +126,7 @@ The canonical market persistence sink and Market OS telemetry already batch elig
 ### P1 — Scanner and feature-state redesign
 - [ ] Publish immutable, versioned per-symbol market snapshots consumed atomically by scanner/risk/execution.
 - [ ] Separate market-state freshness from funding/OI/kline context freshness.
-- [ ] Centralize REST recovery per symbol and coalesce concurrent requests.
+- [x] Centralize REST recovery per symbol/resource, coalesce concurrent requests and keep REST values out of canonical live state.
 - [x] Add content-addressed feature-bundle caching for identical WebSocket snapshots and include previous AMT profile in the cache identity.
 - [ ] Add golden replay equivalence for AMT, CVD, OFI, footprint, liquidity, ATR, market structure, MTF, direction and risk.
 - [ ] Preserve full recomputation/reconciliation for rolling-window eviction, corrections, sequence gaps and drift.
