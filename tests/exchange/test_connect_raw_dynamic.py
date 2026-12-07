@@ -383,9 +383,7 @@ async def test_no_reconnect_marker_when_disabled():
 @pytest.mark.asyncio
 async def test_lifecycle_rotation_only_on_planned_lifetime_expiry(monkeypatch):
     """Only expiry of the long-lived connection deadline is lifecycle rotation."""
-    monkeypatch.setattr(
-        dynamic_transport, "BINANCE_USDM_WS_MAX_LIFETIME_SECONDS", 0.01
-    )
+    monkeypatch.setattr(dynamic_transport, "BINANCE_USDM_WS_MAX_LIFETIME_SECONDS", 0.01)
     streams = ["btcusdt@ticker"]
     get_streams = MagicMock(return_value=streams)
     changed = asyncio.Event()
