@@ -92,6 +92,8 @@ async def connect_raw_dynamic(
                     "normal_close_count": 0,
                     "abnormal_close_count": 0,
                     "lifecycle_rotation_count": 0,
+                    "recv_timeout_count": 0,
+                    "ping_timeout_count": 0,
                     "last_close_code": None,
                     "last_close_reason": None,
                     "last_disconnect_class": None,
@@ -206,7 +208,10 @@ async def connect_raw_dynamic(
                     name=f"aitos-ws-subscriptions-{label}",
                 )
 
-                async with asyncio.timeout(BINANCE_USDM_WS_MAX_LIFETIME_SECONDS):
+                lifecycle_timeout = asyncio.timeout(
+                    BINANCE_USDM_WS_MAX_LIFETIME_SECONDS
+                )
+                async with lifecycle_timeout:
                     while True:
                         if subscription_task.done():
                             error = subscription_task.exception()
@@ -286,29 +291,62 @@ async def connect_raw_dynamic(
                     }
                 )
             raise
-        # Python 3.10 exposes asyncio.TimeoutError separately from the
-        # built-in TimeoutError. A websocket recv timeout is therefore a
-        # lifecycle timeout and must not fall through to the generic error
-        # state, otherwise managed-stream lifecycle rotation never occurs.
-        except (TimeoutError, asyncio.TimeoutError):
-            termination_class = "lifecycle_rotation"
-            adapter._ws_transport.update(
-                {
-                    "state": "lifecycle_rotation",
-                    "last_close_at": _now_iso(),
-                    "last_close_code": getattr(ws, "close_code", None),
-                    "last_close_reason": getattr(ws, "close_reason", None),
-                    "last_disconnect_class": termination_class,
-                    "last_close_stream": label,
-                    "lifecycle_rotation_count": (
-                        adapter._ws_transport.get("lifecycle_rotation_count", 0) + 1
-                    ),
-                }
-            )
-            logger.info(
-                "Binance managed websocket lifecycle rotation",
-                extra={"aitos_extra": {"stage": "lifecycle_rotation", "label": label}},
-            )
+        except (TimeoutError, asyncio.TimeoutError) as exc:
+            if lifecycle_timeout.expired():
+                termination_class = "lifecycle_rotation"
+                adapter._ws_transport.update(
+                    {
+                        "state": "lifecycle_rotation",
+                        "last_close_at": _now_iso(),
+                        "last_close_code": getattr(ws, "close_code", None),
+                        "last_close_reason": getattr(ws, "close_reason", None),
+                        "last_disconnect_class": termination_class,
+                        "last_close_stream": label,
+                        "lifecycle_rotation_count": (
+                            adapter._ws_transport.get("lifecycle_rotation_count", 0)
+                            + 1
+                        ),
+                    }
+                )
+                logger.info(
+                    "Binance managed websocket lifecycle rotation",
+                    extra={
+                        "aitos_extra": {
+                            "stage": "lifecycle_rotation",
+                            "label": label,
+                        }
+                    },
+                )
+            else:
+                termination_class = "recv_timeout"
+                disconnect_error_type = type(exc).__name__
+                disconnect_error = str(exc)[:500]
+                adapter._ws_transport.update(
+                    {
+                        "state": "reconnecting",
+                        "last_close_at": _now_iso(),
+                        "last_close_code": getattr(ws, "close_code", None),
+                        "last_close_reason": getattr(ws, "close_reason", None),
+                        "last_disconnect_class": termination_class,
+                        "last_close_stream": label,
+                        "last_error_type": disconnect_error_type,
+                        "last_error": disconnect_error,
+                    }
+                )
+                logger.error(
+                    "Binance managed websocket receive timed out before planned lifecycle rotation",
+                    extra={
+                        "aitos_extra": {
+                            "stage": "recv_timeout",
+                            "label": label,
+                            "error_type": disconnect_error_type,
+                            "error": disconnect_error,
+                            "planned_lifetime_seconds": (
+                                BINANCE_USDM_WS_MAX_LIFETIME_SECONDS
+                            ),
+                        }
+                    },
+                )
         except Exception as exc:
             disconnect_error_type = type(exc).__name__
             disconnect_error = str(exc)[:500]
@@ -370,6 +408,8 @@ async def connect_raw_dynamic(
                     "normal_close_count",
                     "abnormal_close_count",
                     "lifecycle_rotation_count",
+                    "recv_timeout_count",
+                    "ping_timeout_count",
                 ):
                     transport.setdefault(metric, 0)
                 transport["close_count"] = int(transport["close_count"]) + 1
@@ -407,12 +447,27 @@ async def connect_raw_dynamic(
                     "intentional_cancel": "intentional_close_count",
                     "remote_clean_close": "normal_close_count",
                     "abnormal_error": "abnormal_close_count",
+                    "recv_timeout": "abnormal_close_count",
                 }.get(termination_class)
                 if counter is not None:
                     transport[counter] = int(transport.get(counter, 0)) + 1
                     stream_counter = counter
                     stream_stats[stream_counter] = (
                         int(stream_stats.get(stream_counter, 0)) + 1
+                    )
+                if termination_class == "recv_timeout":
+                    transport["recv_timeout_count"] = (
+                        int(transport["recv_timeout_count"]) + 1
+                    )
+                    stream_stats["recv_timeout_count"] = (
+                        int(stream_stats.get("recv_timeout_count", 0)) + 1
+                    )
+                if "keepalive ping timeout" in disconnect_error.lower():
+                    transport["ping_timeout_count"] = (
+                        int(transport["ping_timeout_count"]) + 1
+                    )
+                    stream_stats["ping_timeout_count"] = (
+                        int(stream_stats.get("ping_timeout_count", 0)) + 1
                     )
                 elif termination_class == "lifecycle_rotation":
                     transport["lifecycle_rotation_count"] = (
