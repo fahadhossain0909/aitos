@@ -18,6 +18,11 @@ on:
         required: false
         default: ""
         type: string
+      allow_degraded_previous_paper:
+        description: "Allow a repair deployment when the current Paper process is alive but strict readiness is already degraded; rollback restores the immutable prior image but may remain degraded"
+        required: true
+        default: false
+        type: boolean
       test_profile:
         description: "Select the staging observation window after deployment"
         required: true
@@ -205,11 +210,14 @@ jobs:
       - name: Verify previous immutable rollback target
         id: rollback_preflight
         uses: appleboy/ssh-action@v1.2.5
+        env:
+          ALLOW_DEGRADED_PREVIOUS_PAPER: ${{ inputs.allow_degraded_previous_paper }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key_path: /tmp/aitos_staging_key
           command_timeout: 5m
+          envs: ALLOW_DEGRADED_PREVIOUS_PAPER
           script: |
             set -Eeuo pipefail
             cd /opt/aitos-staging
@@ -262,14 +270,18 @@ jobs:
                 break
               fi
             done
-            [[ "$rollback_ready" == true ]] || {
-              echo "::error::Current rollback Paper process is live but strict market-data readiness is not healthy on ports 8092 or 8090. Refusing deployment."
-              exit 1
-            }
+            if [[ "$rollback_ready" != true ]]; then
+              if [[ "${ALLOW_DEGRADED_PREVIOUS_PAPER:-false}" == "true" ]]; then
+                echo "::warning::Explicit degraded-baseline override accepted. The prior immutable image is available for rollback, but its Paper readiness is already degraded; rollback cannot be represented as a healthy service recovery."
+              else
+                echo "::error::Current rollback Paper process is live but strict market-data readiness is not healthy on ports 8092 or 8090. Re-dispatch with allow_degraded_previous_paper=true only for an intentional repair deployment."
+                exit 1
+              fi
+            fi
             # Remove stale state so a connection failure before the new deploy
             # script starts can never roll back to an older-than-current image.
             rm -f "$HOME/.aitos-staging-previous-image"
-            echo "Verified healthy rollback target: $previous_tag ($previous_image, image $previous_id)"
+            echo "Verified immutable rollback image: $previous_tag ($previous_image, image $previous_id); paper_readiness=$rollback_ready"
 
       - name: Deploy immutable branch image to staging
         id: deploy_image
