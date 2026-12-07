@@ -62,7 +62,7 @@ def _healthy_payload():
                     },
                 },
             },
-        ]
+        ],
     }
 
 
