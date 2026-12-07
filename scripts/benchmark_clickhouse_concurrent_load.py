@@ -85,6 +85,7 @@ def _sample_server_resources(
                     "WHERE event ILIKE '%Merge%' OR event ILIKE '%Insert%' "
                     "OR event ILIKE '%Disk%' OR event ILIKE '%Memory%' "
                     "OR event ILIKE '%CPU%' OR event ILIKE '%TimeMicroseconds%' "
+                    "OR event ILIKE '%ReadBytes%' OR event ILIKE '%WriteBytes%' "
                     "ORDER BY event"
                 ).result_rows
                 sample["server_system_events_cumulative"] = {
@@ -193,6 +194,16 @@ def _add_counter_deltas(samples: list[dict[str, Any]]) -> None:
                 ("DiskWriteBytes", "write_bytes_per_second"),
                 ("DiskReadElapsedMicroseconds", "read_elapsed_us_per_second"),
                 ("DiskWriteElapsedMicroseconds", "write_elapsed_us_per_second"),
+                ("OSReadBytes", "os_read_bytes_per_second"),
+                ("OSWriteBytes", "os_write_bytes_per_second"),
+                (
+                    "ReadBufferFromFileDescriptorReadBytes",
+                    "file_read_bytes_per_second",
+                ),
+                (
+                    "WriteBufferFromFileDescriptorWriteBytes",
+                    "file_write_bytes_per_second",
+                ),
             ):
                 rate = deltas.get(event, {}).get("per_second")
                 if rate is not None:
