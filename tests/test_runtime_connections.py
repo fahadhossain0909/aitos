@@ -52,7 +52,11 @@ async def test_connect_redis_with_retry_returns_pinged_client(monkeypatch) -> No
     assert calls == [
         (
             ("redis://localhost:6379/0",),
-            {"max_connections": 16},
+            {
+                "max_connections": 16,
+                "socket_connect_timeout": 5.0,
+                "socket_timeout": 10.0,
+            },
         )
     ]
     assert logger.errors == []

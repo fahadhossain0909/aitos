@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -178,3 +179,237 @@ async def test_live_cache_keeps_bounded_trade_history():
     snapshot = cache.snapshot("BTCUSDT")
     assert snapshot is not None
     assert len(snapshot.trades) == 100
+
+
+@pytest.mark.asyncio
+async def test_live_state_trade_and_book_handlers_record_end_to_end_latency(event_bus):
+    from datetime import datetime, timezone
+
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+    from aitos.intelligence.live_scanner import LiveScannerCache
+    from aitos.models.market import OrderBookSnapshot, TradeSide, TradeTick
+
+    registry = get_data_flow_registry()
+    registry.reset()
+    cache = LiveScannerCache(event_bus, ["BTCUSDT"])
+    now = datetime.now(timezone.utc)
+    trade = TradeTick(
+        symbol="BTCUSDT",
+        trade_id=1,
+        price=90_000.0,
+        quantity=0.01,
+        side=TradeSide.BUY,
+        is_buyer_maker=False,
+        timestamp=now,
+    )
+    book = OrderBookSnapshot(
+        symbol="BTCUSDT",
+        bids=((89_999.0, 1.0),),
+        asks=((90_001.0, 1.0),),
+        last_update_id=1,
+        timestamp=now,
+    )
+
+    await cache.accept_live_trade(trade)
+    await cache.accept_live_order_book(book)
+
+    trade_stage = registry.snapshot_stage("live_state_trade_handler", "BTCUSDT")
+    book_stage = registry.snapshot_stage("live_state_order_book_handler", "BTCUSDT")
+    assert trade_stage.latency_sample_count == 1
+    assert trade_stage.latency_p50_ms is not None
+    assert book_stage.latency_sample_count == 1
+    assert book_stage.latency_p50_ms is not None
+
+
+@pytest.mark.asyncio
+async def test_live_state_handler_latency_is_recorded_when_event_is_rejected():
+    from datetime import datetime, timedelta, timezone
+
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+    from aitos.intelligence.live_scanner import LiveScannerCache
+    from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
+
+    registry = get_data_flow_registry()
+    registry.reset()
+    cache = LiveScannerCache(None, ["BTCUSDT"])
+    stale_time = datetime.now(timezone.utc) - timedelta(seconds=60)
+    event = MarketEvent(
+        event_type=MarketEventType.TRADE,
+        exchange="binance",
+        market="usd_m_futures",
+        market_type="usd_m_futures",
+        symbol="BTCUSDT",
+        event_time=stale_time,
+        payload={
+            "symbol": "BTCUSDT",
+            "trade_id": 11,
+            "price": 90_000.0,
+            "quantity": 0.01,
+            "side": "BUY",
+            "is_buyer_maker": False,
+            "timestamp": stale_time.isoformat(),
+        },
+        source=MarketSource.WEBSOCKET,
+        ingest_time=datetime.now(timezone.utc),
+        event_id="stale-trade-11",
+        trace_id="trace-stale-trade-11",
+    )
+
+    await cache._on_trade_event(event)
+
+    stage = registry.snapshot_stage("live_state_trade_handler", "BTCUSDT")
+    assert stage.latency_sample_count == 1
+    assert cache.snapshot("BTCUSDT").stale_trade_rejections == 1
+
+
+@pytest.mark.asyncio
+async def test_live_cache_order_flow_snapshot_tracks_only_accepted_trades():
+    cache = LiveScannerCache(None, ["BTCUSDT"], max_trades=100, order_flow_max_trades=2)
+    now = datetime.now(timezone.utc)
+    accepted = [
+        TradeTick("BTCUSDT", 1, 100.0, 2.0, TradeSide.BUY, False, now),
+        TradeTick("BTCUSDT", 2, 101.0, 1.0, TradeSide.SELL, True, now),
+        TradeTick("BTCUSDT", 3, 102.0, 3.0, TradeSide.BUY, False, now),
+    ]
+
+    for item in accepted:
+        await cache.accept_live_trade(item)
+
+    state = cache.snapshot("BTCUSDT")
+    assert state is not None
+    assert state.order_flow.trades == tuple(list(state.trades)[-2:])
+    assert state.order_flow.snapshot().trade_count == 2
+    assert state.order_flow.snapshot().delta == pytest.approx(2.0)
+
+
+@pytest.mark.asyncio
+async def test_market_data_bus_fast_path_and_redis_consumer_duplicate_are_idempotent():
+    from aitos.market_data.bus import MarketDataBus
+    from aitos.market_data.contracts import MarketEvent, MarketEventType
+
+    class FakeTransport:
+        def __init__(self):
+            self.published = []
+
+        async def publish(self, event):
+            self.published.append(event)
+
+    now = datetime.now(timezone.utc)
+    cache = LiveScannerCache(None, ["BTCUSDT"], max_trades=100)
+    transport = FakeTransport()
+    market_bus = MarketDataBus(transport)
+
+    async def dispatch(event):
+        if event.event_type == MarketEventType.TRADE:
+            await cache._on_trade_event(event)
+        elif event.event_type == MarketEventType.BOOK_SNAPSHOT:
+            await cache._on_book_event(event)
+
+    market_bus.set_local_dispatcher(dispatch)
+    trade = TradeTick("BTCUSDT", 77, 100.0, 2.0, TradeSide.BUY, False, now)
+    book = OrderBookSnapshot("BTCUSDT", ((99.0, 5.0),), ((101.0, 4.0),), 700, now)
+    events = (
+        MarketEvent(
+            event_type=MarketEventType.TRADE,
+            exchange="binance",
+            market="usd_m_futures",
+            market_type="usd_m_futures",
+            symbol="BTCUSDT",
+            event_time=now,
+            payload=trade.to_dict(),
+            source=MarketSource.WEBSOCKET,
+            event_id="trade-77",
+        ),
+        MarketEvent(
+            event_type=MarketEventType.BOOK_SNAPSHOT,
+            exchange="binance",
+            market="usd_m_futures",
+            market_type="usd_m_futures",
+            symbol="BTCUSDT",
+            event_time=now,
+            payload=book.to_dict(),
+            source=MarketSource.WEBSOCKET,
+            event_id="book-700",
+        ),
+    )
+
+    await market_bus.publish_many(list(events))
+    await asyncio.wait_for(market_bus._local_dispatch_queue.join(), timeout=1.0)
+
+    # Simulate delivery of the same committed Redis stream entries to the
+    # existing consumer group after the local fast path has updated state.
+    await cache._on_trade_event(events[0])
+    await cache._on_book_event(events[1])
+
+    state = cache.snapshot("BTCUSDT")
+    assert state is not None
+    assert [item.trade_id for item in state.trades] == [77]
+    assert state.order_flow.snapshot().trade_count == 1
+    assert state.order_flow.snapshot().delta == pytest.approx(2.0)
+    assert state.duplicate_trade_rejections == 1
+    assert state.order_book is not None
+    assert state.order_book.last_update_id == 700
+    assert state.duplicate_book_rejections == 1
+    assert len(transport.published) == 2
+    assert market_bus.local_dispatch_errors == 0
+    await market_bus.shutdown_local_dispatcher()
+
+
+@pytest.mark.asyncio
+async def test_live_cache_deduplicates_same_event_id_across_fast_and_redis_paths():
+    bus = FakeBus()
+    cache = LiveScannerCache(bus, ["BTCUSDT"], max_trades=10)
+    ts = datetime.now(timezone.utc)
+
+    first_trade = TradeTick("BTCUSDT", 101, 100.0, 2.0, TradeSide.BUY, False, ts)
+    replayed_trade = TradeTick("BTCUSDT", 102, 101.0, 3.0, TradeSide.BUY, False, ts)
+    first_book = OrderBookSnapshot("BTCUSDT", ((99.0, 5.0),), ((101.0, 4.0),), 700, ts)
+    replayed_book = OrderBookSnapshot(
+        "BTCUSDT", ((99.5, 6.0),), ((101.5, 5.0),), 701, ts
+    )
+
+    trade_first = trade_event(first_trade)
+    trade_first.event_id = "canonical-trade-event-101"
+    trade_replay = trade_event(replayed_trade)
+    trade_replay.event_id = "canonical-trade-event-101"
+    book_first = book_event(first_book)
+    book_first.event_id = "canonical-book-event-700"
+    book_replay = book_event(replayed_book)
+    book_replay.event_id = "canonical-book-event-700"
+
+    await cache._on_trade_event(trade_first)
+    await cache._on_trade_event(trade_replay)
+    await cache._on_book_event(book_first)
+    await cache._on_book_event(book_replay)
+
+    state = cache.snapshot("BTCUSDT")
+    assert state is not None
+    assert [trade.trade_id for trade in state.trades] == [101]
+    assert state.order_book is not None
+    assert state.order_book.last_update_id == 700
+    assert state.duplicate_event_id_rejections == 2
+    assert len(state.recent_event_ids) == 2
+
+
+def test_scanner_stage_trace_retains_the_source_market_event_identity():
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+    from aitos.intelligence.scanner import (
+        _ACTIVE_SCAN_EVENT_ID,
+        _ACTIVE_SCAN_TRACE_ID,
+        _record_scanner_stage,
+    )
+
+    registry = get_data_flow_registry()
+    registry.reset()
+    trace_token = _ACTIVE_SCAN_TRACE_ID.set("md:BTCUSDT:trade-101")
+    event_token = _ACTIVE_SCAN_EVENT_ID.set("trade-101")
+    try:
+        _record_scanner_stage("scanner_feature_wait", "BTCUSDT", 1.25)
+    finally:
+        _ACTIVE_SCAN_EVENT_ID.reset(event_token)
+        _ACTIVE_SCAN_TRACE_ID.reset(trace_token)
+
+    traces = registry.recent_traces(symbol="BTCUSDT")
+    assert traces
+    assert traces[-1]["trace_id"] == "md:BTCUSDT:trade-101"
+    assert traces[-1]["event_id"] == "trade-101"

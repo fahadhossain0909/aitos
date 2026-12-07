@@ -32,7 +32,8 @@ class EventBusProtocol(Protocol):
     specific: Redis Streams provides durable consumer-group delivery, while
     InProcessBus is volatile broadcast delivery without durable ACK/retry.
     start_id="0" means replay from the beginning/oldest retained event;
-    start_id="$" means live-only.
+    start_id="$" means live-only. max_in_flight=1 preserves serial handler
+    delivery; larger values opt into bounded concurrent handler execution.
     """
 
     @property
@@ -57,6 +58,7 @@ class EventBusProtocol(Protocol):
         handler: EventHandler,
         group: str = "default",
         start_id: str = "0",
+        max_in_flight: int = 1,
     ) -> SubscriptionProtocol: ...
 
     async def request_reply(

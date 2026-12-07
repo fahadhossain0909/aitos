@@ -1,3 +1,5 @@
+# CPU quotas are intentionally omitted. Docker may schedule every service across
+# the host's available vCPUs; memory ceilings remain as independent safeguards.
 services:
   redis:
     image: redis:7.2-alpine
@@ -43,7 +45,6 @@ services:
       - ./scripts/redis_dlq_retention.sh:/usr/local/bin/redis_dlq_retention.sh:ro
     entrypoint: ["/bin/sh", "/usr/local/bin/redis_dlq_retention.sh"]
     depends_on: {redis: {condition: service_healthy}}
-    cpus: "0.02"
     mem_limit: 64m
     restart: unless-stopped
 
@@ -63,7 +64,6 @@ services:
     volumes:
       - "${REDIS_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/eventbus/redis}/archive:/archive"
     depends_on: {redis: {condition: service_healthy}}
-    cpus: "0.05"
     mem_limit: 256m
     restart: unless-stopped
 
@@ -84,7 +84,6 @@ services:
       - ./docker/clickhouse/config.d/aitos.xml:/etc/clickhouse-server/config.d/aitos.xml:ro
       - ./docker/clickhouse/users.d/aitos.xml:/etc/clickhouse-server/users.d/aitos.xml:ro
       - ./docker/clickhouse/init.d/:/docker-entrypoint-initdb.d/:ro
-    cpus: "${CLICKHOUSE_CPUS:-0.35}"
     mem_limit: "${CLICKHOUSE_MEM_LIMIT:-2.5g}"
     healthcheck: {test: ["CMD-SHELL", "clickhouse-client --user \"$CLICKHOUSE_USER\" --password \"$CLICKHOUSE_PASSWORD\" --query 'SELECT 1' || exit 1"], interval: 10s, timeout: 7s, retries: 12, start_period: 120s}
     restart: unless-stopped
@@ -104,7 +103,6 @@ services:
     volumes:
       - "${NEO4J_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/databases/neo4j}:/data"
       - "${NEO4J_LOG_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/logs/neo4j}:/logs"
-    cpus: "${NEO4J_CPUS:-0.25}"
     mem_limit: "${NEO4J_MEM_LIMIT:-2.5g}"
     healthcheck: {test: ["CMD-SHELL", "wget --spider -q http://localhost:7474 || exit 1"], interval: 10s, timeout: 5s, retries: 30, start_period: 180s}
     restart: unless-stopped
@@ -119,6 +117,7 @@ services:
       - "${MODEL_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/models}:/models"
     environment:
       REDIS_HOST: redis
+      AITOS_PAPER_HEALTH_PROBE_PORT: "8092"
       MODEL_DATA_DIR: /models
       REDIS_MAX_CONNECTIONS: "256"
       CLICKHOUSE_HOST: clickhouse
@@ -128,10 +127,13 @@ services:
       REDIS_STREAM_MAXLEN_MARKET_ORDERBOOK: "10000"
       REDIS_STREAM_MAXLEN_MARKET_LIQUIDITY: "20000"
       REDIS_STREAM_MAXLEN_MARKET_LIVE_STATE: "10000"
-    ports: ["127.0.0.1:8090:8090"]
+    ports: ["127.0.0.1:8090:8090", "127.0.0.1:8092:8092"]
     mem_limit: "${AITOS_TRADING_MEM_LIMIT:-2g}"
     depends_on: {redis: {condition: service_healthy}, clickhouse-init: {condition: service_completed_successfully}, neo4j: {condition: service_healthy}}
-    healthcheck: {test: ["CMD", "python3", "-c", "import http.client,json; c=http.client.HTTPConnection('localhost',8090,timeout=5); c.request('GET','/ready'); r=c.getresponse(); p=json.loads(r.read()); raise SystemExit(0 if r.status == 200 and p.get('status') == 'healthy' else 1)"], interval: 30s, timeout: 10s, retries: 5, start_period: 30s}
+    # Container liveness must not depend on Binance/Redis/ClickHouse readiness.
+    # Strict market-data readiness remains a separate staging acceptance gate.
+    # Process liveness is separate from dependency readiness and works on rollback images.
+    healthcheck: {test: ["CMD", "python3", "-c", "import os,sys; cmd=open('/proc/1/cmdline','rb').read(); os.kill(1,0); sys.exit(0 if b'run_paper_trading.py' in cmd else 1)"], interval: 30s, timeout: 10s, retries: 5, start_period: 30s}
     restart: unless-stopped
 
   aitos-learning:
@@ -149,7 +151,6 @@ services:
     environment: {MODEL_DATA_DIR: /models, CLICKHOUSE_HOST: clickhouse, CLICKHOUSE_PORT: "8123", CLICKHOUSE_DB: aitos, LEARNING_MODEL_PATH: /models/online_rl/deep_value.pkl, LEARNING_STATE_PATH: /models/worker_state.json, LEARNING_POLL_SECONDS: "60", LEARNING_LOOKBACK_HOURS: "168"}
     volumes: ["${MODEL_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/models}:/models"]
     depends_on: {clickhouse-init: {condition: service_completed_successfully}}
-    cpus: "${LEARNING_CPUS:-0.10}"
     mem_limit: "${LEARNING_MEM_LIMIT:-512m}"
     restart: unless-stopped
 
@@ -184,7 +185,6 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
-    cpus: "${WORLD_INTELLIGENCE_CPUS:-0.10}"
     mem_limit: "${WORLD_INTELLIGENCE_MEM_LIMIT:-384m}"
     logging: {driver: json-file, options: {max-size: "20m", max-file: "3"}}
     restart: unless-stopped
@@ -216,7 +216,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
-    cpus: "${CFEI_CPUS:-0.10}"
     mem_limit: "${CFEI_MEM_LIMIT:-384m}"
     logging: {driver: json-file, options: {max-size: "20m", max-file: "3"}}
     restart: unless-stopped
@@ -229,7 +228,6 @@ services:
     volumes: ["${BACKTEST_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/research/backtest}:/data:rw", "${MODEL_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/models}:/models:ro"]
     environment: {PYTHONUNBUFFERED: "1", CLICKHOUSE_HOST: clickhouse, CLICKHOUSE_PORT: "8123", CLICKHOUSE_DB: aitos, CLICKHOUSE_USER: "${CLICKHOUSE_USER:-default}", CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:-}"}
     depends_on: {clickhouse-init: {condition: service_completed_successfully}}
-    cpus: "${BACKTEST_CPUS:-1.5}"
     mem_limit: "${BACKTEST_MEM_LIMIT:-3g}"
     restart: "no"
     profiles: [backtest]
@@ -242,7 +240,6 @@ services:
     environment: {CLICKHOUSE_HOST: clickhouse, CLICKHOUSE_PORT: "8123", CLICKHOUSE_DB: aitos, CLICKHOUSE_USER: "${CLICKHOUSE_USER:-default}", CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:-}", AITOS_BOOT_RUNTIME_DIR: /boot-runtime, DATA_DISK_DIR: /data-disk, DATA_DISK_MIN_FREE_GB: "2.5", DATA_DISK_TARGET_FREE_GB: "25", STORAGE_AUTO_DELETE_PERCENT: "2.5", STORAGE_MAINTENANCE_INTERVAL_SECONDS: "300", STORAGE_MAINTENANCE_DRY_RUN: "${STORAGE_MAINTENANCE_DRY_RUN:-true}"}
     volumes: ["${AITOS_BOOT_RUNTIME_DIR:-/var/lib/aitos}:/boot-runtime", "${AITOS_DATA_ROOT:-./data}:/data-disk"]
     depends_on: {clickhouse-init: {condition: service_completed_successfully}}
-    cpus: "${STORAGE_MAINTENANCE_CPUS:-0.05}"
     mem_limit: "${STORAGE_MAINTENANCE_MEM_LIMIT:-256m}"
     restart: unless-stopped
 
@@ -252,12 +249,12 @@ services:
     user: "${AITOS_UID:-1000}:${AITOS_GID:-1000}"
     command: ["python3", "run_live_trading.py"]
     env_file: [.env]
-    environment: {MODEL_DATA_DIR: /models, REDIS_HOST: redis, CLICKHOUSE_HOST: clickhouse, NEO4J_URI: bolt://neo4j:7687}
+    environment: {MODEL_DATA_DIR: /models, REDIS_HOST: redis, CLICKHOUSE_HOST: clickhouse, NEO4J_URI: bolt://neo4j:7687, AITOS_LIVE_HEALTH_PROBE_PORT: "8093"}
     volumes: ["${MODEL_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/models}:/models"]
-    ports: ["127.0.0.1:8091:8091"]
+    ports: ["127.0.0.1:8091:8091", "127.0.0.1:8093:8093"]
     mem_limit: "${AITOS_TRADING_MEM_LIMIT:-2g}"
     depends_on: {redis: {condition: service_healthy}, clickhouse-init: {condition: service_completed_successfully}, neo4j: {condition: service_healthy}}
-    healthcheck: {test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8091/health')"], interval: 30s, timeout: 10s, retries: 5, start_period: 30s}
+    healthcheck: {test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8093/health')"], interval: 30s, timeout: 10s, retries: 5, start_period: 30s}
     restart: unless-stopped
     profiles: [live]
 
@@ -270,7 +267,6 @@ services:
       - ./monitoring/alerts:/etc/prometheus/alerts:ro
       - prometheus-data:/prometheus
     ports: ["127.0.0.1:9090:9090"]
-    cpus: "0.10"
     mem_limit: 512m
     restart: unless-stopped
     profiles: [observability]
@@ -288,7 +284,6 @@ services:
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports: ["127.0.0.1:3000:3000"]
     depends_on: {prometheus: {condition: service_started}}
-    cpus: "0.10"
     mem_limit: 512m
     restart: unless-stopped
     profiles: [observability]

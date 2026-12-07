@@ -112,7 +112,7 @@ jobs:
           echo $! > paper-canary.pid
           ready=0
           for attempt in $(seq 1 90); do
-            if curl -fsS http://127.0.0.1:8090/health > paper-health.json; then
+            if curl -fsS http://127.0.0.1:8092/health > paper-health.json; then
               ready=1
               break
             fi
@@ -131,7 +131,7 @@ jobs:
           set -euo pipefail
           # Sustain the runtime long enough to persist candidate decisions and counterfactual markout intents.
           sleep 1080
-          curl -fsS http://127.0.0.1:8090/health > paper-health-final.json
+          curl -fsS http://127.0.0.1:8092/health > paper-health-final.json
           python - <<'PY'
           import json
           from pathlib import Path

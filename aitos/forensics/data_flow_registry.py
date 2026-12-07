@@ -7,6 +7,7 @@ where pressure builds (input_rate > output_rate with rising age).
 
 from __future__ import annotations
 
+import heapq
 import threading
 import time
 from collections import defaultdict, deque
@@ -73,6 +74,15 @@ class DataFlowRegistry:
     def __init__(self, rate_window_seconds: float = 10.0) -> None:
         self._lock = threading.RLock()
         self._buckets: dict[tuple[str, str], _StageBucket] = {}
+        # Queue aggregates are maintained incrementally. Re-scanning every
+        # (stage, symbol) bucket for every market event made set_queue O(N) on
+        # the websocket receive path.
+        self._queue_depth_symbol_totals: dict[str, int] = defaultdict(int)
+        self._queue_age_heaps: dict[str, list[tuple[float, int, str]]] = defaultdict(
+            list
+        )
+        self._queue_age_versions: dict[tuple[str, str], int] = defaultdict(int)
+        self._queue_age_values: dict[str, dict[str, float]] = defaultdict(dict)
         self._rate_window = float(rate_window_seconds)
         self._recent_traces: deque[dict[str, Any]] = deque(maxlen=200)
 
@@ -160,6 +170,38 @@ class DataFlowRegistry:
                 agg.drop_count += n
                 agg.issues[issue_key] += n
 
+    def _refresh_aggregate_queue_age(self, stage_key: str) -> None:
+        """Refresh the max queue age from a lazy-invalidated per-stage heap."""
+        heap = self._queue_age_heaps[stage_key]
+        while heap:
+            negative_age, version, symbol = heap[0]
+            key = (stage_key, symbol)
+            bucket = self._buckets.get(key)
+            if (
+                bucket is None
+                or self._queue_age_versions.get(key, 0) != version
+                or bucket.oldest_event_age_ms is None
+                or bucket.oldest_event_age_ms != -negative_age
+            ):
+                heapq.heappop(heap)
+                continue
+            break
+
+        aggregate = self._bucket(stage_key, "")
+        aggregate.oldest_event_age_ms = -heap[0][0] if heap else None
+
+        # Lazy invalidation is O(1) per update. Periodically compact stale
+        # entries so a busy symbol cannot grow the heap without bound.
+        active_ages = self._queue_age_values[stage_key]
+        if len(heap) > max(64, len(active_ages) * 4):
+            compacted = [
+                (-age, self._queue_age_versions[(stage_key, symbol)], symbol)
+                for symbol, age in active_ages.items()
+            ]
+            heapq.heapify(compacted)
+            self._queue_age_heaps[stage_key] = compacted
+            aggregate.oldest_event_age_ms = -compacted[0][0] if compacted else None
+
     def set_queue(
         self,
         stage: str | PipelineStage,
@@ -171,26 +213,41 @@ class DataFlowRegistry:
         with self._lock:
             stage_key = _stage_name(stage)
             symbol_key = str(symbol or "").upper()
-            b = self._bucket(stage, symbol_key)
+            b = self._bucket(stage_key, symbol_key)
+            previous_depth = b.queue_depth
             b.queue_depth = max(0, int(depth))
+
             if oldest_event_age_ms is not None:
-                b.oldest_event_age_ms = max(0.0, float(oldest_event_age_ms))
+                age = max(0.0, float(oldest_event_age_ms))
+                if symbol_key:
+                    b.oldest_event_age_ms = age
+                    self._queue_age_values[stage_key][symbol_key] = age
+                    key = (stage_key, symbol_key)
+                    version = self._queue_age_versions[key] + 1
+                    self._queue_age_versions[key] = version
+                    heapq.heappush(
+                        self._queue_age_heaps[stage_key],
+                        (-age, version, symbol_key),
+                    )
+                else:
+                    b.oldest_event_age_ms = age
             elif b.queue_depth == 0:
+                if symbol_key and b.oldest_event_age_ms is not None:
+                    self._queue_age_values[stage_key].pop(symbol_key, None)
+                    key = (stage_key, symbol_key)
+                    self._queue_age_versions[key] += 1
                 b.oldest_event_age_ms = None
+
             if symbol_key:
+                self._queue_depth_symbol_totals[stage_key] = max(
+                    0,
+                    self._queue_depth_symbol_totals[stage_key]
+                    + b.queue_depth
+                    - previous_depth,
+                )
                 aggregate = self._bucket(stage_key, "")
-                symbol_buckets = [
-                    bucket
-                    for (bucket_stage, bucket_symbol), bucket in self._buckets.items()
-                    if bucket_stage == stage_key and bucket_symbol
-                ]
-                aggregate.queue_depth = sum(item.queue_depth for item in symbol_buckets)
-                ages = [
-                    item.oldest_event_age_ms
-                    for item in symbol_buckets
-                    if item.oldest_event_age_ms is not None
-                ]
-                aggregate.oldest_event_age_ms = max(ages) if ages else None
+                aggregate.queue_depth = self._queue_depth_symbol_totals[stage_key]
+                self._refresh_aggregate_queue_age(stage_key)
 
     def note_trace(
         self,

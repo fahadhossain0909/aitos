@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-HEALTH_URL="${AITOS_HEALTH_URL:-http://127.0.0.1:8090/health}"
-METRICS_URL="${AITOS_METRICS_URL:-http://127.0.0.1:8090/metrics}"
+HEALTH_URL="${AITOS_HEALTH_URL:-http://127.0.0.1:8092/health?compact=market-data}"
+METRICS_URL="${AITOS_METRICS_URL:-http://127.0.0.1:8092/metrics}"
 MAX_LOG_MB="${AITOS_MAX_LOG_MB:-512}"
 MIN_DISK_FREE_GB="${AITOS_MIN_DISK_FREE_GB:-10}"
 DATA_ROOT="${AITOS_DATA_ROOT:-/mnt/aitos-data}"
@@ -110,6 +110,17 @@ else
       ttl="$(docker exec -e REDISCLI_AUTH="$REDISCLI_AUTH" aitos-redis redis-cli TTL "$key" 2>/dev/null || echo '?')"
       printf '  type=%-8s ttl=%-8s key=%s\n' "$type" "$ttl" "$key"
     done < <(docker exec -e REDISCLI_AUTH="$REDISCLI_AUTH" aitos-redis redis-cli --scan 2>/dev/null | head -n 50 || true)
+    echo 'Redis client RTT versus server execution attribution:'
+    if [ -f scripts/redis_rtt_server_forensics.sh ]; then
+      REDIS_PASSWORD="$REDIS_PASSWORD" \
+        AITOS_REDIS_CONTAINER=aitos-redis \
+        AITOS_REDIS_APP_CONTAINER=aitos-paper \
+        bash scripts/redis_rtt_server_forensics.sh || {
+          echo 'WARNING: Redis RTT/server-execution diagnostics were partially unavailable.'
+        }
+    else
+      echo 'WARNING: Redis RTT/server-execution forensic helper is missing.'
+    fi
     echo 'Redis diagnostic interpretation:'
     echo '  - Streams are bounded by MAXLEN where configured; XLEN shows actual retained entries.'
     echo '  - evicted_keys/expired_keys help distinguish eviction/expiry from simple retention.'
@@ -204,11 +215,23 @@ else
 
   echo '--- ClickHouse storage/merge diagnostics ---'
   if docker inspect aitos-clickhouse >/dev/null 2>&1; then
-    docker exec aitos-clickhouse clickhouse-client --query "SELECT table, formatReadableSize(sum(bytes_on_disk)) AS disk, sum(rows) AS rows, count() AS active_parts FROM system.parts WHERE database='aitos' AND active GROUP BY table ORDER BY sum(bytes_on_disk) DESC FORMAT PrettyCompactMonoBlock" 2>/dev/null || echo 'ClickHouse table inventory unavailable'
+    docker exec aitos-clickhouse clickhouse-client --query "SELECT table, formatReadableSize(sum(bytes_on_disk)) AS disk, sum(toUInt64OrZero(toString(rows))) AS rows, count() AS active_parts FROM system.parts WHERE database='aitos' AND active GROUP BY table ORDER BY sum(bytes_on_disk) DESC FORMAT PrettyCompactMonoBlock" 2>/dev/null || echo 'ClickHouse table inventory unavailable'
     docker exec aitos-clickhouse clickhouse-client --query "SELECT count() AS active_merges, formatReadableSize(sum(bytes_read_uncompressed)) AS bytes_read, formatReadableSize(sum(bytes_written_uncompressed)) AS bytes_written FROM system.merges FORMAT PrettyCompactMonoBlock" 2>/dev/null || echo 'ClickHouse merge inventory unavailable'
     docker exec aitos-clickhouse clickhouse-client --query "SELECT count() AS pending_mutations FROM system.mutations WHERE database='aitos' AND is_done=0 FORMAT PrettyCompactMonoBlock" 2>/dev/null || echo 'ClickHouse mutation inventory unavailable'
   fi
   echo
+  echo '--- ClickHouse latency/merge/disk forensic breakdown ---'
+  if [ -f scripts/clickhouse_runtime_forensics.sh ]; then
+    AITOS_DIAGNOSTIC_LOG_MINUTES="$DIAGNOSTIC_LOG_MINUTES" \
+      AITOS_CLICKHOUSE_CONTAINER=aitos-clickhouse \
+      bash scripts/clickhouse_runtime_forensics.sh || {
+        echo 'WARNING: ClickHouse detailed forensic queries were partially unavailable.'
+      }
+  else
+    echo 'WARNING: ClickHouse runtime forensics helper is missing.'
+  fi
+  echo
+
   echo '--- Docker disk usage ---'
   docker system df || echo 'WARNING: docker system df unavailable'
   echo
@@ -299,6 +322,33 @@ else
   echo 'curl: NOT INSTALLED; skipped health/metrics checks'
   blockers=$((blockers + 1))
 fi
+
+
+echo
+echo '--- Fail-closed market-data runtime acceptance ---'
+acceptance_health="$(mktemp)"
+acceptance_diagnostics="$(mktemp)"
+acceptance_runtime="$(mktemp)"
+acceptance_http_code="$(curl --silent --show-error --max-time 10 -o "$acceptance_health" -w '%{http_code}' "$HEALTH_URL" 2>/dev/null || true)"
+acceptance_http_code="${acceptance_http_code:-000}"
+echo "Market-data acceptance health HTTP status: $acceptance_http_code"
+if [ -s "$acceptance_health" ]; then
+  # Preserve the response body even for HTTP 503. The acceptance evaluator
+  # must report the degraded modules and their latency evidence rather than
+  # misclassifying an available unhealthy response as missing health data.
+  docker logs --since "${DIAGNOSTIC_LOG_MINUTES}m" --timestamps aitos-paper >"$acceptance_runtime" 2>&1 || true
+  grep 'paper signal diagnostics' "$acceptance_runtime" >"$acceptance_diagnostics" || true
+  if command -v python3 >/dev/null 2>&1 && python3 scripts/paper_runtime_acceptance.py --health "$acceptance_health" --diagnostics "$acceptance_diagnostics" --runtime-log "$acceptance_runtime" --http-status "$acceptance_http_code"; then
+    echo 'Market-data acceptance: PASS'
+  else
+    echo 'BLOCKER: market-data runtime acceptance gate failed or could not run.'
+    blockers=$((blockers + 1))
+  fi
+else
+  echo 'BLOCKER: no health response body was received for market-data acceptance.'
+  blockers=$((blockers + 1))
+fi
+rm -f "$acceptance_health" "$acceptance_diagnostics" "$acceptance_runtime"
 
 echo
 echo '=== Audit result ==='

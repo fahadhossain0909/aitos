@@ -200,22 +200,27 @@ if [[ "$ROOT_DISK_MODE" == "true" ]]; then
     -e REDIS_UID="$REDIS_UID" -e REDIS_GID="$REDIS_GID" \
     -e AITOS_UID="$AITOS_UID" -e AITOS_GID="$AITOS_GID" \
     alpine:3.20 sh -ec '
+      # Never recursively chown live persistent trees during bootstrap. Database
+      # engines may concurrently merge/replace files, making recursive traversal
+      # race with MergeTree part lifecycle and other writers. Repair existing
+      # child ownership only in a separate service-quiesced maintenance operation.
       chown "$HOST_UID:$HOST_GID" /data
-      chown -R "$CLICKHOUSE_UID:$CLICKHOUSE_GID" /data/databases/clickhouse
-      chown -R "$NEO4J_UID:$NEO4J_GID" /data/databases/neo4j
-      chown -R "$REDIS_UID:$REDIS_GID" /data/eventbus/redis
-      chown -R "$AITOS_UID:$AITOS_GID" /data/research /data/artifacts /data/runtime
-      chown -R "$NEO4J_UID:$NEO4J_GID" /data/runtime/logs/neo4j
+      chown "$CLICKHOUSE_UID:$CLICKHOUSE_GID" /data/databases/clickhouse
+      chown "$NEO4J_UID:$NEO4J_GID" /data/databases/neo4j /data/runtime/logs/neo4j
+      chown "$REDIS_UID:$REDIS_GID" /data/eventbus/redis /data/eventbus/redis/live /data/eventbus/redis/archive
+      chown "$AITOS_UID:$AITOS_GID" /data/research /data/research/backtest /data/research/replay /data/artifacts /data/artifacts/backups /data/artifacts/snapshots /data/runtime /data/runtime/models /data/runtime/tmp
       chmod 0755 /data /data/databases /data/eventbus /data/research /data/artifacts /data/runtime
       chmod 0750 /data/eventbus/redis /data/eventbus/redis/live /data/eventbus/redis/archive
     '
 else
+  # Match root-filesystem mode: only set ownership on directory inodes.
+  # Existing database/runtime children are never traversed while services may
+  # still be writing; any repair of child ownership must be done offline.
   run_sudo chown "$HOST_UID:$HOST_GID" "$DATA_ROOT"
-  run_sudo chown -R "$CLICKHOUSE_UID:$CLICKHOUSE_GID" "$DATA_ROOT/databases/clickhouse"
-  run_sudo chown -R "$NEO4J_UID:$NEO4J_GID" "$DATA_ROOT/databases/neo4j"
-  run_sudo chown -R "$REDIS_UID:$REDIS_GID" "$DATA_ROOT/eventbus/redis"
-  run_sudo chown -R "$AITOS_UID:$AITOS_GID" "$DATA_ROOT/research" "$DATA_ROOT/artifacts" "$DATA_ROOT/runtime"
-  run_sudo chown -R "$NEO4J_UID:$NEO4J_GID" "$DATA_ROOT/runtime/logs/neo4j"
+  run_sudo chown "$CLICKHOUSE_UID:$CLICKHOUSE_GID" "$DATA_ROOT/databases/clickhouse"
+  run_sudo chown "$NEO4J_UID:$NEO4J_GID" "$DATA_ROOT/databases/neo4j" "$DATA_ROOT/runtime/logs/neo4j"
+  run_sudo chown "$REDIS_UID:$REDIS_GID" "$DATA_ROOT/eventbus/redis" "$DATA_ROOT/eventbus/redis/live" "$DATA_ROOT/eventbus/redis/archive"
+  run_sudo chown "$AITOS_UID:$AITOS_GID" "$DATA_ROOT/research" "$DATA_ROOT/research/backtest" "$DATA_ROOT/research/replay" "$DATA_ROOT/artifacts" "$DATA_ROOT/artifacts/backups" "$DATA_ROOT/artifacts/snapshots" "$DATA_ROOT/runtime" "$DATA_ROOT/runtime/models" "$DATA_ROOT/runtime/tmp"
   run_sudo chmod 0755 "$DATA_ROOT" "$DATA_ROOT/databases" "$DATA_ROOT/eventbus" "$DATA_ROOT/research" "$DATA_ROOT/artifacts" "$DATA_ROOT/runtime"
   run_sudo chmod 0750 "$DATA_ROOT/eventbus/redis" "$DATA_ROOT/eventbus/redis/live" "$DATA_ROOT/eventbus/redis/archive"
 fi

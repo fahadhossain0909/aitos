@@ -34,6 +34,8 @@ from aitos.logging_setup import get_logger
 from aitos.market_data.endpoints import (
     BINANCE_USDM_WS_COMBINED,
     BINANCE_USDM_WS_MAX_LIFETIME_SECONDS,
+    BINANCE_USDM_WS_PUBLIC_COMBINED,
+    BINANCE_USDM_WS_PUBLIC_RAW,
     BINANCE_USDM_WS_RAW,
 )
 from aitos.models.market import (
@@ -50,17 +52,27 @@ REST_BASE_URL = os.getenv(
 ).rstrip("/")
 WS_MARKET_BASE_URL = BINANCE_USDM_WS_COMBINED
 WS_MARKET_RAW_BASE_URL = BINANCE_USDM_WS_RAW
-WS_PUBLIC_BASE_URL = WS_MARKET_BASE_URL
-WS_PUBLIC_RAW_BASE_URL = WS_MARKET_RAW_BASE_URL
+WS_PUBLIC_BASE_URL = BINANCE_USDM_WS_PUBLIC_COMBINED
+WS_PUBLIC_RAW_BASE_URL = BINANCE_USDM_WS_PUBLIC_RAW
 DEFAULT_RATE_LIMIT_CAPACITY = 2000
 DEFAULT_RATE_LIMIT_REFILL_PER_SECOND = 2000 / 60
 MAX_BACKOFF_SECONDS = 60.0
 INITIAL_BACKOFF_SECONDS = 1.0
 ORDERBOOK_BOOTSTRAP_QUEUE_SIZE = 5000
 ORDERBOOK_BOOTSTRAP_READY_TIMEOUT_SECONDS = 30.0
-WS_PING_INTERVAL_SECONDS = 10.0
-WS_PING_TIMEOUT_SECONDS = 10.0
-WS_OPEN_TIMEOUT_SECONDS = 10.0
+WS_PING_INTERVAL_SECONDS = float(
+    os.getenv("AITOS_BINANCE_WS_PING_INTERVAL_SECONDS", "20")
+)
+WS_PING_TIMEOUT_SECONDS = float(
+    os.getenv("AITOS_BINANCE_WS_PING_TIMEOUT_SECONDS", "30")
+)
+WS_OPEN_TIMEOUT_SECONDS = float(
+    os.getenv("AITOS_BINANCE_WS_OPEN_TIMEOUT_SECONDS", "10")
+)
+if WS_PING_INTERVAL_SECONDS <= 0 or WS_PING_TIMEOUT_SECONDS <= WS_PING_INTERVAL_SECONDS:
+    raise ValueError(
+        "Binance websocket ping timeout must be greater than a positive ping interval"
+    )
 BINANCE_MAX_STREAMS_PER_CONNECTION = 200
 
 
@@ -119,6 +131,14 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                 "AITOS_BINANCE_FUTURES_TESTNET_WS_RAW_URL",
                 f"{testnet_ws_base}/market/ws",
             ).rstrip("/")
+            self._ws_public_base_url = os.getenv(
+                "AITOS_BINANCE_FUTURES_TESTNET_WS_PUBLIC_COMBINED_URL",
+                f"{testnet_ws_base}/public/stream",
+            ).rstrip("/")
+            self._ws_public_raw_base_url = os.getenv(
+                "AITOS_BINANCE_FUTURES_TESTNET_WS_PUBLIC_RAW_URL",
+                f"{testnet_ws_base}/public/ws",
+            ).rstrip("/")
             # Testnet credentials are intentionally isolated: never fall back
             # to mainnet environment variables when testnet is selected.
             self._api_key = (
@@ -135,6 +155,8 @@ class BinanceFuturesAdapter(ExchangeAdapter):
             self._rest_base_url = REST_BASE_URL
             self._ws_market_base_url = WS_MARKET_BASE_URL
             self._ws_market_raw_base_url = WS_MARKET_RAW_BASE_URL
+            self._ws_public_base_url = WS_PUBLIC_BASE_URL
+            self._ws_public_raw_base_url = WS_PUBLIC_RAW_BASE_URL
             self._api_key = (
                 api_key if api_key is not None else os.getenv("BINANCE_API_KEY")
             )
@@ -158,6 +180,8 @@ class BinanceFuturesAdapter(ExchangeAdapter):
             "normal_close_count": 0,
             "abnormal_close_count": 0,
             "lifecycle_rotation_count": 0,
+            "recv_timeout_count": 0,
+            "ping_timeout_count": 0,
             "last_disconnect_class": None,
             "last_close_stream": None,
             "last_connection_uptime_seconds": None,
@@ -474,9 +498,37 @@ class BinanceFuturesAdapter(ExchangeAdapter):
             for i in range(0, len(unique), max_per_connection)
         ]
 
+    @staticmethod
+    def _is_public_ws_stream(stream: str) -> bool:
+        normalized = stream.lower()
+        return (
+            "@depth" in normalized
+            or "@bookticker" in normalized
+            or normalized == "!bookticker"
+        )
+
+    @classmethod
+    def _select_ws_route(
+        cls,
+        streams: list[str],
+        market_route: tuple[str, str],
+        public_route: tuple[str, str],
+    ) -> tuple[str, str]:
+        public_flags = [cls._is_public_ws_stream(stream) for stream in streams]
+        if any(public_flags) and not all(public_flags):
+            raise ValueError(
+                "Binance public depth/bookTicker streams must use a separate "
+                "WebSocket connection from regular market streams"
+            )
+        return public_route if public_flags and all(public_flags) else market_route
+
     def _get_ws_base_url(self, streams: list[str]) -> tuple[str, str]:
-        """Return the market/raw stream routes for the selected environment."""
-        return self._ws_market_base_url, self._ws_market_raw_base_url
+        """Route high-frequency depth/bookTicker separately from market streams."""
+        return self._select_ws_route(
+            streams,
+            (self._ws_market_base_url, self._ws_market_raw_base_url),
+            (self._ws_public_base_url, self._ws_public_raw_base_url),
+        )
 
     async def _get(self, path: str, params: dict[str, Any], weight: int) -> Any:
         await self._rate_limiter.acquire(weight)
@@ -488,16 +540,15 @@ class BinanceFuturesAdapter(ExchangeAdapter):
             response.raise_for_status()
             return await response.json()
 
-    @staticmethod
-    def _ws_base_url(streams: list[str]) -> str:
-        """Return the default USDⓈ-M market stream URL for legacy callers.
-
-        Environment-specific routing is performed by _get_ws_base_url on an
-        adapter instance. Keep this helper static for existing integrations
-        that use it as a class-level endpoint contract.
-        """
-        del streams  # All supported USDⓈ-M public streams use the market path.
-        return WS_MARKET_BASE_URL
+    @classmethod
+    def _ws_base_url(cls, streams: list[str]) -> str:
+        """Return the mainnet endpoint for a homogeneous Binance stream set."""
+        market, _ = cls._select_ws_route(
+            streams,
+            (WS_MARKET_BASE_URL, WS_MARKET_RAW_BASE_URL),
+            (WS_PUBLIC_BASE_URL, WS_PUBLIC_RAW_BASE_URL),
+        )
+        return market
 
     async def _raw_stream(
         self, streams: list[str], emit_reconnect: bool = False
@@ -566,6 +617,7 @@ class BinanceFuturesAdapter(ExchangeAdapter):
         backoff = INITIAL_BACKOFF_SECONDS
         while True:
             ws = None
+            lifetime_timeout = None
             try:
                 started_at = _now_iso()
                 self._ws_transport.update(
@@ -625,7 +677,10 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                     )
                     backoff = INITIAL_BACKOFF_SECONDS
                     first_message = True
-                    async with asyncio.timeout(BINANCE_USDM_WS_MAX_LIFETIME_SECONDS):
+                    lifetime_timeout = asyncio.timeout(
+                        BINANCE_USDM_WS_MAX_LIFETIME_SECONDS
+                    )
+                    async with lifetime_timeout:
                         while True:
                             raw_message = await ws.recv()
                             self._ws_transport["frames_received"] += 1
@@ -664,26 +719,86 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                     }
                 )
                 return
-            except TimeoutError:
-                self._ws_transport.update(
-                    {
-                        "state": "lifecycle_rotation",
-                        "last_close_at": _now_iso(),
-                        "last_close_code": getattr(ws, "close_code", None),
-                        "last_close_reason": getattr(ws, "close_reason", None),
-                    }
-                )
-                logger.info(
-                    "Binance websocket reached proactive lifecycle rotation",
-                    extra={
-                        "aitos_extra": {
-                            "stage": "lifecycle_rotation",
-                            "url": url,
-                            "close_code": getattr(ws, "close_code", None),
-                            "close_reason": getattr(ws, "close_reason", None),
+            except TimeoutError as exc:
+                if ws is None:
+                    self._ws_transport.update(
+                        {
+                            "state": "error",
+                            "connection_failure_count": (
+                                self._ws_transport["connection_failure_count"] + 1
+                            ),
+                            "last_close_at": _now_iso(),
+                            "last_disconnect_class": "connect_failure",
+                            "last_error_type": type(exc).__name__,
+                            "last_error": str(exc)[:500],
                         }
-                    },
-                )
+                    )
+                    logger.error(
+                        "Binance websocket connection timed out",
+                        extra={
+                            "aitos_extra": {
+                                "stage": "connect_timeout",
+                                "url": url,
+                                "error_type": type(exc).__name__,
+                            }
+                        },
+                    )
+                elif lifetime_timeout is not None and lifetime_timeout.expired():
+                    self._ws_transport.update(
+                        {
+                            "state": "lifecycle_rotation",
+                            "last_close_at": _now_iso(),
+                            "last_close_code": getattr(ws, "close_code", None),
+                            "last_close_reason": getattr(ws, "close_reason", None),
+                            "last_disconnect_class": "lifecycle_rotation",
+                            "lifecycle_rotation_count": (
+                                self._ws_transport["lifecycle_rotation_count"] + 1
+                            ),
+                        }
+                    )
+                    logger.info(
+                        "Binance websocket reached proactive lifecycle rotation",
+                        extra={
+                            "aitos_extra": {
+                                "stage": "lifecycle_rotation",
+                                "url": url,
+                                "close_code": getattr(ws, "close_code", None),
+                                "close_reason": getattr(ws, "close_reason", None),
+                            }
+                        },
+                    )
+                else:
+                    self._ws_transport.update(
+                        {
+                            "state": "reconnecting",
+                            "close_count": self._ws_transport["close_count"] + 1,
+                            "abnormal_close_count": (
+                                self._ws_transport["abnormal_close_count"] + 1
+                            ),
+                            "recv_timeout_count": (
+                                self._ws_transport["recv_timeout_count"] + 1
+                            ),
+                            "last_close_at": _now_iso(),
+                            "last_close_code": getattr(ws, "close_code", None),
+                            "last_close_reason": getattr(ws, "close_reason", None),
+                            "last_disconnect_class": "recv_timeout",
+                            "last_error_type": type(exc).__name__,
+                            "last_error": str(exc)[:500],
+                        }
+                    )
+                    logger.error(
+                        "Binance websocket receive timed out before planned lifecycle rotation",
+                        extra={
+                            "aitos_extra": {
+                                "stage": "recv_timeout",
+                                "url": url,
+                                "error_type": type(exc).__name__,
+                                "planned_lifetime_seconds": (
+                                    BINANCE_USDM_WS_MAX_LIFETIME_SECONDS
+                                ),
+                            }
+                        },
+                    )
             except Exception as exc:
                 close_code = getattr(ws, "close_code", None)
                 close_reason = getattr(ws, "close_reason", None)
@@ -694,10 +809,13 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                         "last_close_at": _now_iso(),
                         "last_close_code": close_code,
                         "last_close_reason": close_reason,
+                        "last_disconnect_class": "abnormal_error",
                         "last_error_type": type(exc).__name__,
                         "last_error": str(exc)[:500],
                     }
                 )
+                if "keepalive ping timeout" in str(exc).lower():
+                    self._ws_transport["ping_timeout_count"] += 1
                 logger.error(
                     "Binance websocket disconnected; reconnecting",
                     extra={

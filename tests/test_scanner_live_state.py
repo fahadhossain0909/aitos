@@ -17,11 +17,12 @@ def _scanner_with_state(state):
 
 def test_missing_live_state_reports_both_feeds_stale():
     scanner = _scanner_with_state(None)
-    trades, book, trade_fresh, book_fresh = scanner._live_market_data("BTCUSDT")
+    trades, book, trade_fresh, book_fresh, flow = scanner._live_market_data("BTCUSDT")
     assert trades == []
     assert book is None
     assert trade_fresh is False
     assert book_fresh is False
+    assert flow is None
 
 
 def test_fresh_live_trades_are_preserved_when_order_book_is_missing():
@@ -34,7 +35,7 @@ def test_fresh_live_trades_are_preserved_when_order_book_is_missing():
     )
     scanner = _scanner_with_state(state)
 
-    trades, book, trade_fresh, book_fresh = scanner._live_market_data("BTCUSDT")
+    trades, book, trade_fresh, book_fresh, flow = scanner._live_market_data("BTCUSDT")
 
     assert len(trades) == 1
     assert book is None
@@ -52,12 +53,13 @@ def test_trade_and_book_freshness_are_evaluated_independently():
     )
     scanner = _scanner_with_state(state)
 
-    trades, book, trade_fresh, book_fresh = scanner._live_market_data("BTCUSDT")
+    trades, book, trade_fresh, book_fresh, flow = scanner._live_market_data("BTCUSDT")
 
     assert trades == []
     assert book is state.order_book
     assert trade_fresh is False
     assert book_fresh is True
+    assert flow is None
 
 
 def test_scanner_version_reflects_live_state_primary_path():

@@ -10,6 +10,27 @@ COMMIT="$AITOS_COMMIT"
 IMAGE="ghcr.io/${REPO,,}:staging-sha-${COMMIT}"
 
 mkdir -p "$APP_DIR"
+
+# Preserve the last known-good immutable runtime identity before replacing
+# the source checkout or regenerating .env. This file contains no credentials.
+ROLLBACK_STATE_FILE="$HOME/.aitos-staging-previous-image"
+PREVIOUS_RUNTIME_IMAGE=""
+PREVIOUS_IMAGE_TAG=""
+if [ -f "$APP_DIR/.env" ]; then
+  PREVIOUS_RUNTIME_IMAGE="$(sed -n 's/^AITOS_RUNTIME_IMAGE=//p' "$APP_DIR/.env" | tail -n 1)"
+  PREVIOUS_IMAGE_TAG="$(sed -n 's/^AITOS_IMAGE_TAG=//p' "$APP_DIR/.env" | tail -n 1)"
+fi
+if [[ "$PREVIOUS_RUNTIME_IMAGE" =~ ^ghcr\.io/.+@sha256:[a-f0-9]{64}$ && "$PREVIOUS_IMAGE_TAG" =~ ^staging-sha-[a-f0-9]{40}$ ]]; then
+  rollback_tmp="$(mktemp "$HOME/.aitos-staging-previous-image.XXXXXX")"
+  printf 'AITOS_ROLLBACK_IMAGE=%s\nAITOS_ROLLBACK_TAG=%s\n' "$PREVIOUS_RUNTIME_IMAGE" "$PREVIOUS_IMAGE_TAG" > "$rollback_tmp"
+  chmod 600 "$rollback_tmp"
+  mv -f "$rollback_tmp" "$ROLLBACK_STATE_FILE"
+  echo "Previous immutable deployment identity retained for rollback: $PREVIOUS_IMAGE_TAG"
+else
+  rm -f "$ROLLBACK_STATE_FILE"
+  echo "No valid previous immutable image identity found; first deployment has no automatic image rollback target."
+fi
+
 exec 9>"$HOME/.aitos-staging-deploy.lock"
 flock 9
 
@@ -91,6 +112,12 @@ AITOS_DATA_DISK_UUID=$AITOS_DATA_DISK_UUID
 AITOS_STORAGE_MODE=$AITOS_STORAGE_MODE
 AITOS_AUTO_RESET_DISPOSABLE_DATA=false
 AITOS_MODE=paper
+# Staging runs on a small shared VPS: keep scanner CPU work isolated but
+# single-worker so market-data ingestion, Redis and the event loop retain headroom.
+AITOS_TUNING_ANALYSIS_EXPENSIVE_ANALYSIS_CONCURRENCY=1
+AITOS_TUNING_HARDWARE_CPU_WORKER_BUDGET=1
+AITOS_TUNING_ANALYSIS_TIMEOUT_SECONDS=8
+AITOS_SCANNER_CPU_WORKERS=1
 AITOS_PAPER_ACCOUNT_SCOPE=paper:staging
 AITOS_EMBEDDED_LEARNING_WORKER_ENABLED=false
 AITOS_UID=1000
@@ -351,6 +378,17 @@ else
   echo 'Scoped ClickHouse state migration and post-cutover verification PASSED.'
 fi
 docker compose up -d aitos-paper aitos-learning aitos-storage-maintenance
+
+echo '=== EXACT RUNTIME IMAGE IDENTITY GATE ==='
+expected_image_id="$(docker image inspect "$AITOS_RUNTIME_IMAGE" --format '{{.Id}}')"
+for container in aitos-paper aitos-learning aitos-storage-maintenance aitos-redis-stream-archive; do
+  actual_image_id="$(docker inspect --format '{{.Image}}' "$container")"
+  [ "$actual_image_id" = "$expected_image_id" ] || {
+    echo "::error::$container image mismatch: expected $expected_image_id, found $actual_image_id"
+    exit 1
+  }
+  printf '%s image_id=%s configured_image=%s\n' "$container" "$actual_image_id" "$(docker inspect --format '{{.Config.Image}}' "$container")"
+done
 
 bad_containers="$(docker compose ps --all --format '{{.Name}} {{.State}}' | awk '{state=tolower($2); if (state ~ /unhealthy|restarting/ || (state ~ /exited/ && $1 !~ /clickhouse-init/)) print}')"
 if [ -n "$bad_containers" ]; then printf '%s\n' "$bad_containers"; exit 1; fi

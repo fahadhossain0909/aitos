@@ -1,0 +1,627 @@
+#!/usr/bin/env python3
+"""Fail-closed acceptance checks for live market-data quality in paper staging."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+
+def _records(path: Path, message: str | None = None) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    if not path.exists():
+        return rows
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        start = line.find("{")
+        if start < 0:
+            continue
+        try:
+            item = json.loads(line[start:])
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(item, dict) and (
+            message is None or item.get("message") == message
+        ):
+            rows.append(item)
+    return rows
+
+
+def _module(health: dict[str, Any], module_id: str) -> dict[str, Any]:
+    for item in health.get("modules", []):
+        if isinstance(item, dict) and item.get("module_id") == module_id:
+            details = item.get("details", {})
+            return details if isinstance(details, dict) else {}
+    return {}
+
+
+def _percentile(values: list[float], percentile: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = max(
+        0,
+        min(len(ordered) - 1, int((len(ordered) - 1) * percentile + 0.999999)),
+    )
+    return ordered[index]
+
+
+def _redis_group_metrics() -> tuple[list[dict[str, Any]] | None, str | None]:
+    """Read Redis stream consumer-group pending and lag without mutating Redis."""
+    if not shutil.which("docker"):
+        return None, "Docker CLI is unavailable"
+    if not os.getenv("REDISCLI_AUTH"):
+        return None, "REDISCLI_AUTH is missing"
+    keys_result = subprocess.run(
+        [
+            "docker",
+            "exec",
+            "-e",
+            f"REDISCLI_AUTH={os.environ['REDISCLI_AUTH']}",
+            "aitos-redis",
+            "redis-cli",
+            "--raw",
+            "--scan",
+            "--pattern",
+            "stream:market.*",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if keys_result.returncode:
+        return None, "could not list Redis market streams"
+    keys = [key.strip() for key in keys_result.stdout.splitlines() if key.strip()]
+    if not keys:
+        return None, "no Redis market streams were found"
+    groups: list[dict[str, Any]] = []
+    for key in keys:
+        result = subprocess.run(
+            [
+                "docker",
+                "exec",
+                "-e",
+                f"REDISCLI_AUTH={os.environ['REDISCLI_AUTH']}",
+                "aitos-redis",
+                "redis-cli",
+                "--json",
+                "XINFO",
+                "GROUPS",
+                key,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if result.returncode:
+            return None, f"XINFO GROUPS failed for {key}"
+        try:
+            stream_groups = json.loads(result.stdout or "[]")
+        except json.JSONDecodeError:
+            return None, f"XINFO GROUPS returned invalid JSON for {key}"
+        if not isinstance(stream_groups, list):
+            return None, f"XINFO GROUPS returned an invalid shape for {key}"
+        for group in stream_groups:
+            if isinstance(group, dict):
+                groups.append({"stream": key, **group})
+    if not groups:
+        return None, "no Redis market-stream consumer groups were found"
+    return groups, None
+
+
+def _check_latency(
+    blockers: list[str],
+    notes: list[str],
+    label: str,
+    stats: Any,
+    threshold_ms: float,
+    metric: str = "p95_ms",
+) -> None:
+    if not isinstance(stats, dict):
+        blockers.append(f"missing {label} latency evidence")
+        return
+    value = stats.get(metric)
+    if not isinstance(value, (int, float)):
+        blockers.append(f"missing {label} {metric} telemetry")
+        return
+    notes.append(f"{label}_{metric}={float(value):.1f}ms")
+    if float(value) > threshold_ms:
+        blockers.append(
+            f"{label} {metric} {float(value):.1f}ms exceeds {threshold_ms:.1f}ms"
+        )
+
+
+def evaluate(
+    health: dict[str, Any],
+    diagnostics: list[dict[str, Any]],
+    runtime_events: list[dict[str, Any]],
+    redis_groups: list[dict[str, Any]] | None = None,
+    *,
+    http_status: str = "200",
+) -> tuple[list[str], list[str]]:
+    blockers: list[str] = []
+    notes: list[str] = []
+    if health.get("status") != "healthy":
+        blockers.append(
+            f"health endpoint reports {health.get('status', 'missing')!r}; "
+            "strict readiness requires 'healthy'"
+        )
+    if str(http_status) != "200":
+        blockers.append(f"health endpoint HTTP status {http_status}; expected 200")
+    minimum_samples = int(os.getenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "100"))
+    min_core_symbol_samples = int(
+        os.getenv("AITOS_ACCEPTANCE_MIN_CORE_SYMBOL_SAMPLES", "20")
+    )
+    core_symbols = [
+        symbol.strip().upper()
+        for symbol in os.getenv(
+            "AITOS_ACCEPTANCE_CORE_SYMBOLS", "BTCUSDT,ETHUSDT"
+        ).split(",")
+        if symbol.strip()
+    ]
+    min_live_fresh_pct = float(os.getenv("AITOS_ACCEPTANCE_MIN_LIVE_FRESH_PCT", "80"))
+    max_rest_fallback_pct = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_REST_FALLBACK_PCT", "20")
+    )
+    min_depth_pct = float(os.getenv("AITOS_ACCEPTANCE_MIN_DEPTH_AVAILABLE_PCT", "50"))
+    max_stale_ratio = float(os.getenv("AITOS_ACCEPTANCE_MAX_STALE_RATIO_60S", "10"))
+    min_stale_samples = int(os.getenv("AITOS_ACCEPTANCE_MIN_STALE_SAMPLES", "100"))
+    max_ws_errors = int(os.getenv("AITOS_ACCEPTANCE_MAX_WS_ERRORS_30M", "3"))
+    max_sequence_gaps = int(os.getenv("AITOS_ACCEPTANCE_MAX_SEQUENCE_GAPS_30M", "3"))
+    max_event_loop_lag = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_EVENT_LOOP_LAG_MS", "1000")
+    )
+    max_book_handler_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_BOOK_HANDLER_P95_MS", "500")
+    )
+    max_trade_handler_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_TRADE_HANDLER_P95_MS", "100")
+    )
+    max_redis_pending = int(os.getenv("AITOS_ACCEPTANCE_MAX_REDIS_PENDING", "500"))
+    max_redis_lag = int(os.getenv("AITOS_ACCEPTANCE_MAX_REDIS_LAG", "1000"))
+    max_ws_ping_rtt = float(os.getenv("AITOS_ACCEPTANCE_MAX_WS_PING_RTT_MS", "5000"))
+    max_event_loop_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_EVENT_LOOP_P95_MS", "100")
+    )
+    max_event_loop_p99 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_EVENT_LOOP_P99_MS", "500")
+    )
+    max_redis_publish_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_REDIS_PUBLISH_P95_MS", "100")
+    )
+    max_redis_execute_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_REDIS_EXECUTE_P95_MS", "100")
+    )
+    max_persistence_queue_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_PERSISTENCE_QUEUE_P95_MS", "250")
+    )
+    max_persistence_batch_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_PERSISTENCE_BATCH_P95_MS", "2000")
+    )
+    max_event_version_persist_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_EVENT_VERSION_PERSIST_P95_MS", "1500")
+    )
+    max_trade_persist_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_TRADE_PERSIST_P95_MS", "1500")
+    )
+    max_book_persist_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_BOOK_PERSIST_P95_MS", "2000")
+    )
+    max_analytics_persist_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_ANALYTICS_PERSIST_P95_MS", "1500")
+    )
+
+    if len(diagnostics) < minimum_samples:
+        blockers.append(
+            f"insufficient scanner freshness evidence: {len(diagnostics)} samples "
+            f"(minimum {minimum_samples})"
+        )
+    else:
+        fresh = sum(bool(row.get("live_fresh")) for row in diagnostics)
+        rest = sum(
+            "rest" in str(row.get("market_source", "")).lower() for row in diagnostics
+        )
+        depth = sum(bool(row.get("depth_ofi_available")) for row in diagnostics)
+        total = len(diagnostics)
+        fresh_pct = 100.0 * fresh / total
+        rest_pct = 100.0 * rest / total
+        depth_pct = 100.0 * depth / total
+        notes.append(
+            f"scanner samples={total} live_fresh={fresh_pct:.1f}% "
+            f"REST_fallback={rest_pct:.1f}% depth_available={depth_pct:.1f}%"
+        )
+        if fresh_pct < min_live_fresh_pct:
+            blockers.append(
+                f"live freshness {fresh_pct:.1f}% is below {min_live_fresh_pct:.1f}%"
+            )
+        if rest_pct > max_rest_fallback_pct:
+            blockers.append(
+                f"REST fallback {rest_pct:.1f}% exceeds {max_rest_fallback_pct:.1f}%"
+            )
+        if depth_pct < min_depth_pct:
+            blockers.append(
+                f"fresh depth/OFI coverage {depth_pct:.1f}% is below "
+                f"{min_depth_pct:.1f}%"
+            )
+
+    for symbol in core_symbols:
+        symbol_rows = [
+            row for row in diagnostics if str(row.get("symbol", "")).upper() == symbol
+        ]
+        if len(symbol_rows) < min_core_symbol_samples:
+            blockers.append(
+                f"{symbol} has insufficient scanner evidence: {len(symbol_rows)} "
+                f"samples, requires {min_core_symbol_samples}"
+            )
+            continue
+        symbol_fresh_pct = (
+            100.0
+            * sum(bool(row.get("live_fresh")) for row in symbol_rows)
+            / len(symbol_rows)
+        )
+        symbol_rest_pct = (
+            100.0
+            * sum(
+                "rest" in str(row.get("market_source", "")).lower()
+                for row in symbol_rows
+            )
+            / len(symbol_rows)
+        )
+        symbol_depth_pct = (
+            100.0
+            * sum(bool(row.get("depth_ofi_available")) for row in symbol_rows)
+            / len(symbol_rows)
+        )
+        notes.append(
+            f"{symbol}_fresh={symbol_fresh_pct:.1f}% "
+            f"REST_or_mixed={symbol_rest_pct:.1f}% "
+            f"depth_OFI={symbol_depth_pct:.1f}% samples={len(symbol_rows)}"
+        )
+        if symbol_fresh_pct < min_live_fresh_pct:
+            blockers.append(
+                f"{symbol} live freshness {symbol_fresh_pct:.1f}% is below "
+                f"{min_live_fresh_pct:.1f}%"
+            )
+        if symbol_rest_pct > max_rest_fallback_pct:
+            blockers.append(
+                f"{symbol} REST/mixed fallback {symbol_rest_pct:.1f}% exceeds "
+                f"{max_rest_fallback_pct:.1f}%"
+            )
+        if symbol_depth_pct < min_depth_pct:
+            blockers.append(
+                f"{symbol} depth/OFI coverage {symbol_depth_pct:.1f}% is below "
+                f"{min_depth_pct:.1f}%"
+            )
+
+    ingestion = _module(health, "data-ingestion-service")
+    canonical = ingestion.get("canonical_market_data")
+    if not isinstance(canonical, dict):
+        blockers.append("missing canonical_market_data health evidence")
+        canonical = {}
+    gateway_health = canonical.get("health", {})
+    if not isinstance(gateway_health, dict):
+        blockers.append("missing canonical gateway health counters")
+        gateway_health = {}
+    stale_samples = gateway_health.get("stale_window_samples")
+    if not isinstance(stale_samples, (int, float)) or stale_samples < min_stale_samples:
+        blockers.append(
+            f"insufficient rolling stale-event evidence: {stale_samples!r} samples "
+            f"(minimum {min_stale_samples})"
+        )
+    stale_ratio = gateway_health.get("stale_event_ratio_60s")
+    if not isinstance(stale_ratio, (int, float)):
+        blockers.append("missing rolling 60-second stale-event ratio telemetry")
+    else:
+        notes.append(f"gateway stale_event_ratio_60s={float(stale_ratio) * 100:.2f}%")
+        if float(stale_ratio) * 100 > max_stale_ratio:
+            blockers.append(
+                f"rolling stale-event ratio {float(stale_ratio) * 100:.2f}% "
+                f"exceeds {max_stale_ratio:.2f}%"
+            )
+
+    transport = canonical.get("transport", {})
+    if not isinstance(transport, dict):
+        blockers.append("missing Binance WebSocket transport telemetry")
+        transport = {}
+    transport_state = str(transport.get("state", "unknown")).lower()
+    if transport_state != "connected":
+        blockers.append(f"Binance transport state is {transport_state}")
+    abnormal = transport.get("abnormal_close_count")
+    handshakes = transport.get("successful_handshakes")
+    if (
+        not isinstance(abnormal, (int, float))
+        or not isinstance(handshakes, (int, float))
+        or handshakes <= 0
+    ):
+        blockers.append("missing Binance WebSocket handshake/close counters")
+    elif abnormal / handshakes > 0.10:
+        blockers.append(
+            f"abnormal WebSocket close ratio {int(abnormal)}/{int(handshakes)} "
+            f"({100 * abnormal / handshakes:.1f}%) exceeds 10%"
+        )
+    ping_rtt = transport.get("max_ping_rtt_ms")
+    if not isinstance(ping_rtt, (int, float)):
+        blockers.append("missing maximum WebSocket ping RTT telemetry")
+    elif float(ping_rtt) > max_ws_ping_rtt:
+        blockers.append(
+            f"maximum WebSocket ping RTT {float(ping_rtt):.1f}ms exceeds "
+            f"{max_ws_ping_rtt:.1f}ms"
+        )
+
+    if not runtime_events:
+        blockers.append("missing structured runtime log evidence")
+    ws_errors = sum(
+        1
+        for row in runtime_events
+        if row.get("message") == "Binance managed websocket error"
+    )
+    sequence_gaps = sum(
+        1
+        for row in runtime_events
+        if row.get("stage") == "orderbook_sequence_rebootstrap"
+    )
+    notes.append(
+        f"last-window websocket_errors={ws_errors} " f"sequence_reboots={sequence_gaps}"
+    )
+    if ws_errors > max_ws_errors:
+        blockers.append(
+            f"WebSocket errors in observation window: {ws_errors} "
+            f"(maximum {max_ws_errors})"
+        )
+    if sequence_gaps > max_sequence_gaps:
+        blockers.append(
+            f"order-book sequence reboots in observation window: {sequence_gaps} "
+            f"(maximum {max_sequence_gaps})"
+        )
+
+    if redis_groups is None:
+        blockers.append("missing Redis consumer-group pending/lag evidence")
+    elif not redis_groups or not all(
+        isinstance(group.get("pending"), (int, float))
+        and isinstance(group.get("lag"), (int, float))
+        for group in redis_groups
+    ):
+        blockers.append("incomplete Redis consumer-group pending/lag evidence")
+    else:
+        pending_values = [int(group["pending"]) for group in redis_groups]
+        lag_values = [int(group["lag"]) for group in redis_groups]
+        max_pending = max(pending_values)
+        max_lag = max(lag_values)
+        notes.append(
+            f"redis_groups={len(redis_groups)} max_pending={max_pending} "
+            f"max_lag={max_lag}"
+        )
+        if max_pending > max_redis_pending:
+            blockers.append(
+                f"Redis consumer-group pending {max_pending} exceeds "
+                f"{max_redis_pending}"
+            )
+        if max_lag > max_redis_lag:
+            blockers.append(
+                f"Redis consumer-group lag {max_lag} exceeds {max_redis_lag}"
+            )
+
+    event_bus = _module(health, "event-bus")
+    e2e = event_bus.get("market_data_e2e", {})
+    if not isinstance(e2e, dict):
+        e2e = {}
+    event_loop = e2e.get("event_loop", {})
+    lag = event_loop.get("max_lag_ms") if isinstance(event_loop, dict) else None
+    if not isinstance(lag, (int, float)):
+        blockers.append("missing event-loop lag telemetry")
+    else:
+        notes.append(f"event_loop_max_lag_ms={float(lag):.1f}")
+        if float(lag) > max_event_loop_lag:
+            blockers.append(
+                f"event-loop max lag {float(lag):.1f}ms exceeds "
+                f"{max_event_loop_lag:.1f}ms"
+            )
+
+    contention = event_bus.get("runtime_contention", {})
+    contention_loop = (
+        contention.get("event_loop", {}) if isinstance(contention, dict) else {}
+    )
+    _check_latency(blockers, notes, "event-loop", contention_loop, max_event_loop_p95)
+    _check_latency(
+        blockers,
+        notes,
+        "event-loop",
+        contention_loop,
+        max_event_loop_p99,
+        metric="p99_ms",
+    )
+
+    publisher = event_bus.get("publisher", {})
+    if not isinstance(publisher, dict):
+        publisher = {}
+    _check_latency(
+        blockers,
+        notes,
+        "Redis publisher",
+        publisher.get("total_latency"),
+        max_redis_publish_p95,
+        metric="p95",
+    )
+    _check_latency(
+        blockers,
+        notes,
+        "Redis execute",
+        publisher.get("redis_execute_latency"),
+        max_redis_execute_p95,
+        metric="p95",
+    )
+
+    consumer = event_bus.get("consumer", {})
+    if not isinstance(consumer, dict):
+        consumer = {}
+    _check_latency(
+        blockers,
+        notes,
+        "EventBus consumer read",
+        consumer.get("read_latency"),
+        float(os.getenv("AITOS_ACCEPTANCE_MAX_CONSUMER_READ_P95_MS", "500")),
+        metric="p95",
+    )
+    _check_latency(
+        blockers,
+        notes,
+        "EventBus handler",
+        consumer.get("handler_latency"),
+        float(os.getenv("AITOS_ACCEPTANCE_MAX_CONSUMER_HANDLER_P95_MS", "1000")),
+        metric="p95",
+    )
+    _check_latency(
+        blockers,
+        notes,
+        "EventBus durable ACK",
+        consumer.get("ack_latency"),
+        float(os.getenv("AITOS_ACCEPTANCE_MAX_CONSUMER_ACK_P95_MS", "500")),
+        metric="p95",
+    )
+    consumed_events = event_bus.get("consumed_events")
+    acked_events = event_bus.get("acked_events")
+    if isinstance(consumed_events, (int, float)) and isinstance(
+        acked_events, (int, float)
+    ):
+        unacked_events = max(0, int(consumed_events) - int(acked_events))
+        notes.append(f"eventbus_unacked_events={unacked_events}")
+        max_unacked_events = int(
+            os.getenv("AITOS_ACCEPTANCE_MAX_EVENTBUS_UNACKED", "100")
+        )
+        if unacked_events > max_unacked_events:
+            blockers.append(
+                f"EventBus consumed-but-unacked events {unacked_events} exceed "
+                f"{max_unacked_events}"
+            )
+    else:
+        blockers.append("missing EventBus consumed/ACK counter evidence")
+
+    ingestion = _module(health, "data-ingestion-service")
+    persistence = ingestion.get("canonical_persistence", {})
+    if not isinstance(persistence, dict):
+        persistence = {}
+    _check_latency(
+        blockers,
+        notes,
+        "canonical persistence queue",
+        persistence.get("queue_wait"),
+        max_persistence_queue_p95,
+    )
+    _check_latency(
+        blockers,
+        notes,
+        "canonical persistence batch",
+        persistence.get("batch_write"),
+        max_persistence_batch_p95,
+    )
+    table_latency = persistence.get("table_write_latency", {})
+    if not isinstance(table_latency, dict):
+        table_latency = {}
+    _check_latency(
+        blockers,
+        notes,
+        "event-version persistence",
+        table_latency.get("market_event_versions"),
+        max_event_version_persist_p95,
+    )
+    _check_latency(
+        blockers,
+        notes,
+        "trade persistence",
+        table_latency.get("trade_ticks"),
+        max_trade_persist_p95,
+    )
+    _check_latency(
+        blockers,
+        notes,
+        "order-book persistence",
+        table_latency.get("order_book_snapshots"),
+        max_book_persist_p95,
+    )
+    analytics_persistence = _module(health, "market-os-persistence")
+    analytics_tables = analytics_persistence.get("table_write_latency", {})
+    if not isinstance(analytics_tables, dict):
+        analytics_tables = {}
+    _check_latency(
+        blockers,
+        notes,
+        "analytics persistence",
+        analytics_tables.get("live_analytics_events"),
+        max_analytics_persist_p95,
+    )
+
+    traces = e2e.get("recent_traces", [])
+    by_topic: dict[str, list[float]] = {"market.book.snapshot": [], "market.trade": []}
+    if isinstance(traces, list):
+        for trace in traces:
+            if not isinstance(trace, dict):
+                continue
+            topic = trace.get("topic")
+            latency = trace.get("latency_ms")
+            if topic in by_topic and isinstance(latency, (int, float)):
+                by_topic[topic].append(float(latency))
+    for topic, threshold, label in (
+        ("market.book.snapshot", max_book_handler_p95, "book-handler"),
+        ("market.trade", max_trade_handler_p95, "trade-handler"),
+    ):
+        p95 = _percentile(by_topic[topic], 0.95)
+        if p95 is None:
+            blockers.append(f"missing recent {label} latency samples")
+        else:
+            notes.append(
+                f"{label}_recent_p95_ms={p95:.1f} " f"samples={len(by_topic[topic])}"
+            )
+            if p95 > threshold:
+                blockers.append(f"{label} p95 {p95:.1f}ms exceeds {threshold:.1f}ms")
+
+    return blockers, notes
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--health", required=True, type=Path)
+    parser.add_argument("--diagnostics", required=True, type=Path)
+    parser.add_argument("--runtime-log", required=True, type=Path)
+    parser.add_argument("--http-status", default="200")
+    args = parser.parse_args()
+    try:
+        health = json.loads(args.health.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"BLOCKER: cannot read health JSON: {exc}")
+        return 2
+    if not isinstance(health, dict):
+        print("BLOCKER: health response is not a JSON object")
+        return 2
+    diagnostics = _records(args.diagnostics, "paper signal diagnostics")
+    runtime_events = _records(args.runtime_log)
+    redis_groups, redis_error = _redis_group_metrics()
+    blockers, notes = evaluate(
+        health,
+        diagnostics,
+        runtime_events,
+        redis_groups,
+        http_status=str(args.http_status),
+    )
+    if redis_error:
+        blockers.append(f"Redis consumer-group telemetry unavailable: {redis_error}")
+    print("=== Market-data runtime acceptance gate ===")
+    for note in notes:
+        print(f"OBSERVATION: {note}")
+    for blocker in blockers:
+        print(f"BLOCKER: {blocker}")
+    if blockers:
+        print(f"FAIL: {len(blockers)} market-data acceptance blocker(s)")
+        return 1
+    print("PASS: market-data freshness, transport and latency acceptance gates passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

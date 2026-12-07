@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
@@ -131,6 +134,9 @@ def market_event_from_wire(payload: dict[str, Any]) -> MarketEvent:
 
 
 MarketEventHandler = Callable[[MarketEvent], Awaitable[Any]]
+logger = logging.getLogger(__name__)
+LOCAL_DISPATCH_QUEUE_CAPACITY = 4096
+LOCAL_DISPATCH_YIELD_BUDGET_SECONDS = 0.005
 
 
 class MarketDataBus:
@@ -138,6 +144,245 @@ class MarketDataBus:
 
     def __init__(self, event_bus: EventBusProtocol) -> None:
         self._event_bus = event_bus
+        self._local_dispatcher: MarketEventHandler | None = None
+        self._local_dispatch_errors = 0
+        self._local_dispatch_slow_handlers = 0
+        # Redis is durable; this bounded queue keeps scanner/cache work off the publisher path.
+        self._local_dispatch_queue: asyncio.Queue[tuple[MarketEvent, float]] = (
+            asyncio.Queue(maxsize=LOCAL_DISPATCH_QUEUE_CAPACITY)
+        )
+        self._local_dispatch_task: asyncio.Task | None = None
+        self._local_dispatch_enqueued = 0
+        self._local_dispatch_completed = 0
+        self._local_dispatch_skipped = 0
+        self._local_dispatch_queue_wait_ms: deque[float] = deque(maxlen=2048)
+        self._local_dispatch_handler_samples_ms: deque[float] = deque(maxlen=2048)
+
+    def set_local_dispatcher(self, dispatcher: MarketEventHandler | None) -> None:
+        """Attach a best-effort in-process fast path after transport acceptance.
+
+        Redis publication remains first and authoritative for cross-process
+        delivery/recovery. The local dispatcher is an acceleration path only;
+        failures are counted and left for the existing Redis consumer to retry.
+        """
+        self._local_dispatcher = dispatcher
+
+    @property
+    def local_dispatch_errors(self) -> int:
+        return self._local_dispatch_errors
+
+    async def _dispatch_local(self, event: MarketEvent) -> None:
+        dispatcher = self._local_dispatcher
+        if dispatcher is None:
+            return
+        started = time.perf_counter()
+        symbol = str(event.symbol or "")
+        try:
+            await dispatcher(event)
+        except Exception:
+            self._local_dispatch_errors += 1
+            if (
+                self._local_dispatch_errors == 1
+                or self._local_dispatch_errors % 100 == 0
+            ):
+                logger.exception(
+                    "in-process market-data fast path failed; Redis consumer remains fallback",
+                    extra={
+                        "aitos_extra": {
+                            "symbol": symbol,
+                            "event_id": event.event_id,
+                            "event_type": event.event_type.value,
+                            "local_dispatch_errors": self._local_dispatch_errors,
+                        }
+                    },
+                )
+            try:
+                from aitos.forensics.data_flow_hooks import record_error
+
+                record_error(
+                    "market_data_local_dispatch",
+                    symbol=symbol,
+                    issue="local_dispatch_error",
+                )
+            except Exception:
+                pass
+        finally:
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            try:
+                from aitos.forensics.data_flow_hooks import (
+                    note_trace,
+                    record_input,
+                    record_output,
+                )
+
+                record_input("market_data_local_dispatch", symbol=symbol)
+                record_output(
+                    "market_data_local_dispatch",
+                    symbol=symbol,
+                    latency_ms=latency_ms,
+                )
+                note_trace(
+                    trace_id=event.trace_id,
+                    stage="market_data_local_dispatch",
+                    symbol=symbol,
+                    event_id=event.event_id,
+                    latency_ms=latency_ms,
+                    extra={
+                        "event_type": event.event_type.value,
+                        "source": event.source.value,
+                    },
+                )
+            except Exception:
+                pass
+
+    async def _run_local_dispatch_worker(self) -> None:
+        processed_since_yield = 0
+        last_yield_at = time.perf_counter()
+        while True:
+            event, queued_at = await self._local_dispatch_queue.get()
+            started = time.perf_counter()
+            try:
+                self._local_dispatch_queue_wait_ms.append(
+                    max(0.0, started - queued_at) * 1000.0
+                )
+                await self._dispatch_local(event)
+                self._local_dispatch_completed += 1
+            except asyncio.CancelledError:
+                raise
+            finally:
+                handler_ms = max(0.0, time.perf_counter() - started) * 1000.0
+                self._local_dispatch_handler_samples_ms.append(handler_ms)
+                if handler_ms >= 50.0:
+                    self._local_dispatch_slow_handlers += 1
+                    if (
+                        self._local_dispatch_slow_handlers == 1
+                        or self._local_dispatch_slow_handlers % 100 == 0
+                    ):
+                        logger.warning(
+                            "local market-data scanner dispatch exceeded latency budget",
+                            extra={
+                                "aitos_extra": {
+                                    "event_id": event.event_id,
+                                    "symbol": event.symbol,
+                                    "handler_latency_ms": round(handler_ms, 3),
+                                    "slow_handler_count": self._local_dispatch_slow_handlers,
+                                }
+                            },
+                        )
+                self._local_dispatch_queue.task_done()
+            processed_since_yield += 1
+            elapsed_since_yield = time.perf_counter() - last_yield_at
+            if (
+                processed_since_yield >= 32
+                or elapsed_since_yield >= LOCAL_DISPATCH_YIELD_BUDGET_SECONDS
+            ):
+                processed_since_yield = 0
+                last_yield_at = time.perf_counter()
+                await asyncio.sleep(0)
+
+    def _queue_local_dispatch(self, event: MarketEvent) -> None:
+        if self._local_dispatcher is None:
+            return
+        task = self._local_dispatch_task
+        if task is None or task.done():
+            self._local_dispatch_task = asyncio.create_task(
+                self._run_local_dispatch_worker(),
+                name="aitos-market-data-local-dispatch",
+            )
+        try:
+            self._local_dispatch_queue.put_nowait((event, time.perf_counter()))
+            self._local_dispatch_enqueued += 1
+        except asyncio.QueueFull:
+            # Redis has already accepted the event. A skipped fast-path delivery
+            # is recovered by the durable Redis consumer; never drop Redis data.
+            self._local_dispatch_skipped += 1
+            if (
+                self._local_dispatch_skipped == 1
+                or self._local_dispatch_skipped % 100 == 0
+            ):
+                logger.warning(
+                    "local market-data fast path queue full; Redis consumer fallback active",
+                    extra={
+                        "aitos_extra": {
+                            "queue_depth": self._local_dispatch_queue.qsize(),
+                            "queue_capacity": self._local_dispatch_queue.maxsize,
+                            "skipped": self._local_dispatch_skipped,
+                            "event_id": event.event_id,
+                            "symbol": event.symbol,
+                        }
+                    },
+                )
+
+    def local_dispatch_snapshot(self) -> dict[str, Any]:
+        samples = sorted(self._local_dispatch_queue_wait_ms)
+
+        def percentile(fraction: float) -> float | None:
+            if not samples:
+                return None
+            index = min(
+                len(samples) - 1,
+                int((len(samples) - 1) * fraction + 0.5),
+            )
+            return round(samples[index], 3)
+
+        handler_samples = sorted(self._local_dispatch_handler_samples_ms)
+
+        def handler_percentile(fraction: float) -> float | None:
+            if not handler_samples:
+                return None
+            index = min(
+                len(handler_samples) - 1,
+                int((len(handler_samples) - 1) * fraction + 0.5),
+            )
+            return round(handler_samples[index], 3)
+
+        return {
+            "queue_depth": self._local_dispatch_queue.qsize(),
+            "queue_capacity": self._local_dispatch_queue.maxsize,
+            "enqueued": self._local_dispatch_enqueued,
+            "completed": self._local_dispatch_completed,
+            "skipped_fallback_to_redis": self._local_dispatch_skipped,
+            "errors": self._local_dispatch_errors,
+            "slow_handlers_over_50ms": self._local_dispatch_slow_handlers,
+            "queue_wait_p50_ms": percentile(0.50),
+            "queue_wait_p95_ms": percentile(0.95),
+            "queue_wait_max_ms": round(samples[-1], 3) if samples else None,
+            "handler_latency": {
+                "count": len(handler_samples),
+                "p50_ms": handler_percentile(0.50),
+                "p95_ms": handler_percentile(0.95),
+                "max_ms": round(handler_samples[-1], 3) if handler_samples else None,
+            },
+        }
+
+    async def shutdown_local_dispatcher(
+        self, grace_period_seconds: float = 1.0
+    ) -> None:
+        task = self._local_dispatch_task
+        if task is None:
+            return
+        try:
+            await asyncio.wait_for(
+                self._local_dispatch_queue.join(),
+                timeout=max(0.0, float(grace_period_seconds)),
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "local market-data dispatch did not drain before shutdown; Redis replay remains authoritative",
+                extra={"aitos_extra": self.local_dispatch_snapshot()},
+            )
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self._local_dispatch_task = None
+        # Undelivered fast-path items remain in Redis for normal consumer replay.
+        while True:
+            try:
+                self._local_dispatch_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            else:
+                self._local_dispatch_queue.task_done()
 
     @property
     def event_bus(self) -> EventBusProtocol:
@@ -235,21 +480,21 @@ class MarketDataBus:
                 schema_version=event.schema_version,
             )
         )
+        redis_latency_ms = (time.perf_counter() - started) * 1000.0
         try:
             from aitos.forensics.data_flow_hooks import note_trace, record_output
             from aitos.forensics.data_flow_schema import PipelineStage
 
-            latency_ms = (time.perf_counter() - started) * 1000.0
             record_output(
                 PipelineStage.REDIS_PUBLISH.value,
                 symbol=symbol,
-                latency_ms=latency_ms,
+                latency_ms=redis_latency_ms,
             )
             note_trace(
                 trace_id=event.trace_id,
                 stage=PipelineStage.REDIS_PUBLISH.value,
                 symbol=symbol,
-                latency_ms=latency_ms,
+                latency_ms=redis_latency_ms,
                 event_id=event.event_id,
                 extra={
                     "event_type": event.event_type.value,
@@ -258,6 +503,7 @@ class MarketDataBus:
             )
         except Exception:
             pass
+        self._queue_local_dispatch(event)
 
     async def publish_many(self, events: list[MarketEvent]) -> None:
         """Validate and publish a gateway batch through the transport pipeline."""
@@ -361,7 +607,7 @@ class MarketDataBus:
                 )
             )
         await batch_publisher(prepared)
-        latency_ms = (time.perf_counter() - started) * 1000.0
+        redis_latency_ms = (time.perf_counter() - started) * 1000.0
         for event in events:
             try:
                 from aitos.forensics.data_flow_hooks import note_trace, record_output
@@ -371,13 +617,13 @@ class MarketDataBus:
                 record_output(
                     PipelineStage.REDIS_PUBLISH.value,
                     symbol=symbol,
-                    latency_ms=latency_ms,
+                    latency_ms=redis_latency_ms,
                 )
                 note_trace(
                     trace_id=event.trace_id,
                     stage=PipelineStage.REDIS_PUBLISH.value,
                     symbol=symbol,
-                    latency_ms=latency_ms,
+                    latency_ms=redis_latency_ms,
                     event_id=event.event_id,
                     extra={
                         "event_type": event.event_type.value,
@@ -387,6 +633,8 @@ class MarketDataBus:
                 )
             except Exception:
                 pass
+        for event in events:
+            self._queue_local_dispatch(event)
 
     async def subscribe(
         self,
@@ -396,7 +644,15 @@ class MarketDataBus:
         group: str,
         live_only: bool = True,
         market_type: str | None = None,
+        max_in_flight: int = 1,
     ) -> SubscriptionProtocol:
+        if (
+            isinstance(max_in_flight, bool)
+            or not isinstance(max_in_flight, int)
+            or max_in_flight < 1
+            or max_in_flight > 32
+        ):
+            raise ValueError("max_in_flight must be between 1 and 32")
         channel = channel_for(event_type, market_type)
 
         async def _handle(event: Event) -> Any:
@@ -456,9 +712,10 @@ class MarketDataBus:
                 pass
             return result
 
-        return await self._event_bus.subscribe(
-            channel,
-            _handle,
-            group=group,
-            start_id="$" if live_only else "0",
-        )
+        subscribe_kwargs: dict[str, Any] = {
+            "group": group,
+            "start_id": "$" if live_only else "0",
+        }
+        if max_in_flight > 1:
+            subscribe_kwargs["max_in_flight"] = max_in_flight
+        return await self._event_bus.subscribe(channel, _handle, **subscribe_kwargs)

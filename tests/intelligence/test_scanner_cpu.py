@@ -9,11 +9,24 @@ from aitos.intelligence.footprint import FootprintEngine
 from aitos.intelligence.footprint_signals import FootprintSignalEngine
 from aitos.intelligence.scanner import _measure_event_loop_lag
 from aitos.intelligence.scanner_cpu import (
+    _SCANNER_CPU_WORKERS,
     compute_amt_footprint_features,
+    compute_scanner_feature_bundle,
+    compute_scanner_market_features,
     get_scanner_cpu_executor,
     run_scanner_cpu,
 )
-from aitos.models.market import TradeSide, TradeTick
+from aitos.models.market import Kline, TradeSide, TradeTick
+
+
+def _busy_cpu_kernel(duration_seconds: float) -> float:
+    import time
+
+    deadline = time.perf_counter() + duration_seconds
+    value = 0.0
+    while time.perf_counter() < deadline:
+        value += 1.0
+    return value
 
 
 def _trades() -> list[TradeTick]:
@@ -30,6 +43,58 @@ def _trades() -> list[TradeTick]:
         )
         for index in range(30)
     ]
+
+
+def _klines() -> list[Kline]:
+    start = datetime.now(timezone.utc) - timedelta(minutes=40)
+    result = []
+    for index in range(40):
+        close = 100.0 + index * 0.15 + (index % 4) * 0.03
+        result.append(
+            Kline(
+                symbol="BTCUSDT",
+                timeframe="1m",
+                open_time=start + timedelta(minutes=index),
+                close_time=start + timedelta(minutes=index + 1),
+                open=close - 0.05,
+                high=close + 0.2,
+                low=close - 0.2,
+                close=close,
+                volume=10.0 + index,
+                quote_volume=(10.0 + index) * close,
+                trades_count=20 + index,
+                taker_buy_volume=5.0 + index * 0.2,
+                taker_buy_quote_volume=(5.0 + index * 0.2) * close,
+            )
+        )
+    return result
+
+
+def test_scanner_market_feature_bundle_matches_inline_calculation():
+    from aitos.intelligence import indicators
+    from aitos.intelligence.order_flow_engine import OrderFlowEngine
+
+    klines, trades = _klines(), _trades()
+    expected = (
+        indicators.average_true_range(klines),
+        indicators.atr_percentile(klines),
+        indicators.classify_regime(klines),
+        indicators.analyze_market_structure(klines),
+        OrderFlowEngine(max_trades=500).ingest_many(trades),
+        indicators.cvd_trend_score(klines),
+    )
+
+    assert compute_scanner_market_features(klines, trades, 500) == expected
+
+
+@pytest.mark.asyncio
+async def test_spawned_worker_matches_inline_scanner_market_features():
+    args = (_klines(), _trades(), 500)
+    expected = compute_scanner_market_features(*args)
+
+    actual = await run_scanner_cpu(compute_scanner_market_features, *args)
+
+    assert actual == expected
 
 
 def test_isolated_feature_function_preserves_amt_and_footprint_outputs():
@@ -62,8 +127,9 @@ async def test_spawned_cpu_worker_matches_inline_feature_results():
     assert actual == expected
 
 
-def test_scanner_cpu_executor_is_bounded_to_one_spawned_worker():
-    assert get_scanner_cpu_executor()._max_workers == 1
+def test_scanner_cpu_executor_matches_bounded_scan_parallelism():
+    assert get_scanner_cpu_executor()._max_workers == _SCANNER_CPU_WORKERS
+    assert 1 <= _SCANNER_CPU_WORKERS <= 4
 
 
 @pytest.mark.asyncio
@@ -87,3 +153,179 @@ async def test_event_loop_lag_probe_detects_synchronous_scan_stall():
     lag_ms = await lag_task
 
     assert lag_ms >= 30.0
+
+
+@pytest.mark.asyncio
+async def test_cpu_executor_stage_timings_are_observable():
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+
+    registry = get_data_flow_registry()
+    registry.reset()
+    args = (_klines(), _trades(), 500)
+    await run_scanner_cpu(compute_scanner_market_features, *args)
+
+    slot_wait = registry.snapshot_stage("scanner_cpu_slot_wait")
+    roundtrip = registry.snapshot_stage("scanner_cpu_executor_roundtrip")
+    worker_compute = registry.snapshot_stage("scanner_cpu_worker_compute")
+    executor_overhead = registry.snapshot_stage("scanner_cpu_executor_overhead")
+    assert slot_wait.output_count >= 1
+    assert slot_wait.latency_sample_count >= 1
+    assert slot_wait.latency_p50_ms is not None
+    assert roundtrip.output_count >= 1
+    assert roundtrip.latency_sample_count >= 1
+    assert roundtrip.latency_p50_ms is not None
+    assert worker_compute.latency_sample_count >= 1
+    assert executor_overhead.latency_sample_count >= 1
+
+
+def test_consolidated_scanner_bundle_matches_two_original_feature_functions():
+    klines, trades = _klines(), _trades()
+    order_book = None
+    previous_profile = None
+    core = compute_scanner_market_features(klines, trades, 500)
+    amt = compute_amt_footprint_features(
+        trades, klines, order_book, previous_profile, 0.1, 0.70, 60, 0.60, 0.0
+    )
+
+    actual = compute_scanner_feature_bundle(
+        klines,
+        trades,
+        500,
+        order_book,
+        previous_profile,
+        0.1,
+        0.70,
+        60,
+        0.60,
+        0.0,
+    )
+
+    assert actual == (*core, *amt)
+
+
+def test_consolidated_scanner_bundle_skips_amt_when_inputs_are_unavailable():
+    klines, trades = _klines(), _trades()
+    core = compute_scanner_market_features(klines, trades, 500)
+
+    no_tick_size = compute_scanner_feature_bundle(
+        klines, trades, 500, None, None, None, 0.70, 60, 0.60, 0.0
+    )
+    no_trades = compute_scanner_feature_bundle(
+        klines, [], 500, None, None, 0.1, 0.70, 60, 0.60, 0.0
+    )
+
+    assert no_tick_size == (*core, None, None)
+    assert no_trades == (*compute_scanner_market_features(klines, [], 500), None, None)
+
+
+@pytest.mark.asyncio
+async def test_spawned_worker_matches_consolidated_scanner_feature_bundle():
+    klines, trades = _klines(), _trades()
+    args = (klines, trades, 500, None, None, 0.1, 0.70, 60, 0.60, 0.0)
+    expected = compute_scanner_feature_bundle(*args)
+
+    actual = await run_scanner_cpu(compute_scanner_feature_bundle, *args)
+
+    assert actual == expected
+
+
+def test_scanner_cpu_bundle_uses_precomputed_live_order_flow_features(monkeypatch):
+    from aitos.intelligence.order_flow_engine import OrderFlowEngine
+
+    klines, trades = _klines(), _trades()
+    engine = OrderFlowEngine(max_trades=500)
+    expected = engine.ingest_many(trades)
+
+    def unexpected_replay(*_args, **_kwargs):
+        raise AssertionError("live order-flow snapshot should avoid batch replay")
+
+    monkeypatch.setattr(OrderFlowEngine, "ingest_many", unexpected_replay)
+    bundle = compute_scanner_feature_bundle(
+        klines,
+        trades,
+        500,
+        None,
+        None,
+        None,
+        0.70,
+        60,
+        0.60,
+        0.0,
+        expected,
+    )
+
+    assert bundle[4] == expected
+
+
+@pytest.mark.asyncio
+async def test_cpu_slot_pool_is_shared_within_event_loop():
+    from aitos.intelligence.scanner_cpu import _cpu_slot_for_loop
+
+    first = _cpu_slot_for_loop()
+    second = _cpu_slot_for_loop()
+
+    assert first is second
+    assert first._value == _SCANNER_CPU_WORKERS
+
+
+@pytest.mark.asyncio
+async def test_cpu_offload_keeps_event_loop_responsive():
+    import asyncio
+
+    ticks = 0
+    running = True
+
+    async def heartbeat():
+        nonlocal ticks
+        while running:
+            ticks += 1
+            await asyncio.sleep(0.01)
+
+    heartbeat_task = asyncio.create_task(heartbeat())
+    try:
+        result = await run_scanner_cpu(_busy_cpu_kernel, 0.15)
+    finally:
+        running = False
+        await heartbeat_task
+
+    assert result > 0
+    assert ticks >= 5
+
+
+@pytest.mark.asyncio
+async def test_cpu_slot_is_released_when_executor_setup_fails(monkeypatch):
+    import aitos.intelligence.scanner_cpu as scanner_cpu
+
+    slot = scanner_cpu._cpu_slot_for_loop()
+    available_before = slot._value
+
+    def fail_executor_setup():
+        raise RuntimeError("executor unavailable")
+
+    monkeypatch.setattr(scanner_cpu, "get_scanner_cpu_executor", fail_executor_setup)
+
+    with pytest.raises(RuntimeError, match="executor unavailable"):
+        await scanner_cpu.run_scanner_cpu(_busy_cpu_kernel, 0.01)
+
+    assert slot._value == available_before
+
+
+def test_scanner_cpu_worker_budget_honors_staging_environment_override(monkeypatch):
+    import os
+
+    from aitos.intelligence.scanner_cpu import _scanner_cpu_worker_count
+
+    monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "1")
+    assert _scanner_cpu_worker_count() == 1
+
+    # A 2-vCPU host reserves one CPU for the live Paper event loop.
+    monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "4")
+    assert _scanner_cpu_worker_count() == 1
+
+    monkeypatch.setattr(os, "cpu_count", lambda: 6)
+    assert _scanner_cpu_worker_count() == 4
+
+    monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "0")
+    with pytest.raises(ValueError, match="between 1 and 4"):
+        _scanner_cpu_worker_count()

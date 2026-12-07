@@ -21,7 +21,7 @@ _RECONNECT_MAX_DELAY_SECONDS = 30.0
 RECONNECT_STABLE_SECONDS = 10.0
 PUBLISH_RETRY_DELAY_SECONDS = 0.05
 DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS = 30.0
-GATEWAY_DRAIN_WORKERS = 8
+GATEWAY_DRAIN_WORKERS = 1
 DEPTH_PRESSURE_THRESHOLD = 100
 KLINE_TIMEFRAME = "1m"
 KLINE_SYMBOL_LIMIT = 5
@@ -100,6 +100,11 @@ class CanonicalMarketDataRuntime:
         snapshot["runtime_streams"] = {
             name: dict(value) for name, value in self._stream_telemetry.items()
         }
+        orderbook_forensics = getattr(
+            self._orderbook_stream, "forensics_snapshot", None
+        )
+        if callable(orderbook_forensics):
+            snapshot["orderbook_recovery"] = orderbook_forensics()
         return snapshot
 
     def _classify_timeout(self, stream_name: str) -> tuple[str, dict[str, object]]:

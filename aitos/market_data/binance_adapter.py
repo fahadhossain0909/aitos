@@ -211,9 +211,15 @@ class _ManagedCanonicalTradeStream:
             data = item[0]
         else:
             data = item
+        frame_timing = (
+            data.get("_aitos_ws_frame_timing", {}) if isinstance(data, dict) else {}
+        )
         trade = parse_agg_trade_ws(data)
         return trade_event(
-            trade, market_type=self._parent.market_type, source=MarketSource.WEBSOCKET
+            trade,
+            market_type=self._parent.market_type,
+            source=MarketSource.WEBSOCKET,
+            stage_timestamps=frame_timing,
         )
 
     async def update_symbols(self, symbols: list[str]) -> bool:
@@ -242,9 +248,15 @@ class _ManagedCanonicalKlineStream:
             data = item[0]
         else:
             data = item
+        frame_timing = (
+            data.get("_aitos_ws_frame_timing", {}) if isinstance(data, dict) else {}
+        )
         kline = parse_kline_ws(data)
         return kline_event(
-            kline, market_type=self._parent.market_type, source=MarketSource.WEBSOCKET
+            kline,
+            market_type=self._parent.market_type,
+            source=MarketSource.WEBSOCKET,
+            stage_timestamps=frame_timing,
         )
 
     async def update_symbols(self, symbols: list[str]) -> bool:
@@ -270,7 +282,10 @@ class _ManagedCanonicalOrderBookStream:
     async def __anext__(self) -> MarketEvent:
         book = await self._raw.__anext__()
         return book_snapshot_event(
-            book, market_type=self._parent.market_type, source=MarketSource.WEBSOCKET
+            book,
+            market_type=self._parent.market_type,
+            source=MarketSource.WEBSOCKET,
+            stage_timestamps=getattr(self._raw, "last_frame_timing", None),
         )
 
     async def update_symbols(self, symbols: list[str]) -> bool:
@@ -281,6 +296,17 @@ class _ManagedCanonicalOrderBookStream:
         update = getattr(self._raw, "update_levels", None)
         if update is not None:
             await update(levels)
+
+    def forensics_snapshot(self) -> dict[str, object]:
+        """Expose local-book recovery diagnostics to the runtime health snapshot."""
+        snapshot = getattr(self._raw, "forensics_snapshot", None)
+        if not callable(snapshot):
+            return {}
+        try:
+            result = snapshot()
+        except Exception as exc:
+            return {"diagnostics_error": type(exc).__name__}
+        return dict(result) if isinstance(result, dict) else {}
 
     async def aclose(self) -> None:
         await self._raw.aclose()

@@ -27,6 +27,6 @@ echo 'Neo4j recovered.'
 echo '=== CHAOS: application restart ==='
 "${compose[@]}" restart aitos-paper
 "${compose[@]}" up -d --wait aitos-paper
-curl -fsS http://127.0.0.1:8090/health >/dev/null
+curl -fsS http://127.0.0.1:8092/health >/dev/null
 
 echo '=== CHAOS TEST PASSED ==='

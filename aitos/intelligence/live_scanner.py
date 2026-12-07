@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import math
-from collections import deque
+import time
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from aitos.core.contracts import Event
 from aitos.eventbus.redis_bus import EventBus, Subscription
+from aitos.intelligence.order_flow_engine import OrderFlowEngine
 from aitos.intelligence.trade_depth_matcher import TradeDepthMatcher
 from aitos.logging_setup import get_logger
 from aitos.market_data.bus import MarketDataBus, market_event_from_wire
@@ -19,6 +21,39 @@ logger = get_logger("aitos.intelligence.live_scanner")
 LIVE_SCANNER_GROUP = "live-scanner-cache-v1"
 LIVE_TRADE_MAX_AGE_SECONDS = 15.0
 LIVE_BOOK_MAX_AGE_SECONDS = 15.0
+
+
+def _record_live_state_latency(
+    stage: str,
+    symbol: str,
+    started: float,
+    *,
+    trace_id: str | None = None,
+    event_id: str | None = None,
+    failed: bool = False,
+) -> None:
+    """Record complete live-state handler latency without affecting delivery."""
+    latency_ms = max(0.0, (time.perf_counter() - started) * 1000.0)
+    try:
+        from aitos.forensics.data_flow_hooks import (
+            note_trace,
+            record_error,
+            record_output,
+        )
+
+        record_output(stage, symbol=symbol, latency_ms=latency_ms)
+        if failed:
+            record_error(stage, symbol=symbol, issue="processing_error")
+        note_trace(
+            trace_id=trace_id,
+            stage=stage,
+            symbol=symbol,
+            event_id=event_id,
+            latency_ms=latency_ms,
+            extra={"phase": "handler_failed" if failed else "handler_completed"},
+        )
+    except Exception:
+        pass
 
 
 @dataclass
@@ -39,6 +74,7 @@ class LiveSymbolCache:
     depth_event_history: deque = field(default_factory=lambda: deque(maxlen=200))
     depth_history_gap_at_ms: int | None = None
     trade_depth_matcher: TradeDepthMatcher = field(default_factory=TradeDepthMatcher)
+    order_flow: OrderFlowEngine = field(default_factory=OrderFlowEngine)
     stale_trade_rejections: int = 0
     stale_book_rejections: int = 0
     duplicate_trade_rejections: int = 0
@@ -48,6 +84,19 @@ class LiveSymbolCache:
     last_hawkes_intensities: tuple[float, float] | None = None
     last_stale_trade_source_age_sec: float | None = None
     last_stale_book_source_age_sec: float | None = None
+    recent_event_ids: OrderedDict[str, None] = field(default_factory=OrderedDict)
+    duplicate_event_id_rejections: int = 0
+
+    def has_seen_event(self, event_id: str | None) -> bool:
+        return bool(event_id and event_id in self.recent_event_ids)
+
+    def remember_event(self, event_id: str | None, *, max_events: int = 1024) -> None:
+        if not event_id:
+            return
+        self.recent_event_ids[event_id] = None
+        self.recent_event_ids.move_to_end(event_id)
+        while len(self.recent_event_ids) > max_events:
+            self.recent_event_ids.popitem(last=False)
 
 
 class LiveScannerCache:
@@ -59,6 +108,7 @@ class LiveScannerCache:
         symbols: list[str],
         max_trades: int = 5000,
         *,
+        order_flow_max_trades: int | None = None,
         hawkes_engine=None,
     ) -> None:
         self._event_bus = event_bus
@@ -66,6 +116,14 @@ class LiveScannerCache:
         self._hawkes_engine = hawkes_engine
         self._symbols = {s.upper() for s in symbols}
         self._max_trades = max(100, max_trades)
+        self._order_flow_max_trades = max(
+            1,
+            int(
+                order_flow_max_trades
+                if order_flow_max_trades is not None
+                else self._max_trades
+            ),
+        )
         self._state: dict[str, LiveSymbolCache] = {}
         self._subscriptions: list[Subscription] = []
         self._initialized = False
@@ -73,7 +131,10 @@ class LiveScannerCache:
     def _cache(self, symbol: str) -> LiveSymbolCache:
         symbol = symbol.upper()
         if symbol not in self._state:
-            self._state[symbol] = LiveSymbolCache(trades=deque(maxlen=self._max_trades))
+            self._state[symbol] = LiveSymbolCache(
+                trades=deque(maxlen=self._max_trades),
+                order_flow=OrderFlowEngine(max_trades=self._order_flow_max_trades),
+            )
         return self._state[symbol]
 
     def snapshot(self, symbol: str) -> LiveSymbolCache | None:
@@ -213,6 +274,24 @@ class LiveScannerCache:
         state.last_hawkes_intensities = snapshot.intensities
 
     async def accept_live_trade(self, trade: TradeTick) -> None:
+        started = time.perf_counter()
+        try:
+            await self._accept_live_trade_impl(trade)
+        except Exception:
+            _record_live_state_latency(
+                "live_state_trade_handler",
+                str(trade.symbol or ""),
+                started,
+                failed=True,
+            )
+            raise
+        _record_live_state_latency(
+            "live_state_trade_handler",
+            str(trade.symbol or ""),
+            started,
+        )
+
+    async def _accept_live_trade_impl(self, trade: TradeTick) -> None:
         if trade.symbol.upper() not in self._symbols:
             return
         state = self._cache(trade.symbol)
@@ -235,6 +314,7 @@ class LiveScannerCache:
                 pass
             return
         state.trades.append(trade)
+        state.order_flow.ingest(trade)
         state.trade_depth_matcher.add_trade(trade)
         self._observe_hawkes_trade(trade, state)
         state.last_trade_at = received_at
@@ -252,6 +332,24 @@ class LiveScannerCache:
             pass
 
     async def accept_live_order_book(self, book: OrderBookSnapshot) -> None:
+        started = time.perf_counter()
+        try:
+            await self._accept_live_order_book_impl(book)
+        except Exception:
+            _record_live_state_latency(
+                "live_state_order_book_handler",
+                str(book.symbol or ""),
+                started,
+                failed=True,
+            )
+            raise
+        _record_live_state_latency(
+            "live_state_order_book_handler",
+            str(book.symbol or ""),
+            started,
+        )
+
+    async def _accept_live_order_book_impl(self, book: OrderBookSnapshot) -> None:
         if book.symbol.upper() not in self._symbols:
             return
         state = self._cache(book.symbol)
@@ -309,6 +407,28 @@ class LiveScannerCache:
             pass
 
     async def _on_trade_event(self, event) -> None:
+        started = time.perf_counter()
+        try:
+            await self._on_trade_event_impl(event)
+        except Exception:
+            _record_live_state_latency(
+                "live_state_trade_handler",
+                str(getattr(event, "symbol", "") or ""),
+                started,
+                trace_id=getattr(event, "trace_id", None),
+                event_id=getattr(event, "event_id", None),
+                failed=True,
+            )
+            raise
+        _record_live_state_latency(
+            "live_state_trade_handler",
+            str(getattr(event, "symbol", "") or ""),
+            started,
+            trace_id=getattr(event, "trace_id", None),
+            event_id=getattr(event, "event_id", None),
+        )
+
+    async def _on_trade_event_impl(self, event) -> None:
         # This cache is the Futures scanner state. Spot shares semantic
         # channels, but must never contaminate same-symbol Futures features.
         if getattr(event, "market_type", None) == "spot":
@@ -325,6 +445,23 @@ class LiveScannerCache:
             state.stale_trade_rejections += 1
             state.last_stale_trade_source_age_sec = round(max(0.0, source_age), 3)
             return
+        event_id = getattr(event, "event_id", None)
+        if state.has_seen_event(event_id):
+            state.duplicate_event_id_rejections += 1
+            state.duplicate_trade_rejections += 1
+            try:
+                from aitos.forensics.data_flow_hooks import note_trace
+
+                note_trace(
+                    trace_id=getattr(event, "trace_id", None),
+                    stage="live_state_trade_handler",
+                    symbol=str(event.symbol or ""),
+                    event_id=event_id,
+                    extra={"phase": "duplicate_event_id_rejected"},
+                )
+            except Exception:
+                pass
+            return
         payload = dict(event.payload)
         payload["symbol"] = event.symbol
         payload["timestamp"] = event.event_time.isoformat()
@@ -333,6 +470,7 @@ class LiveScannerCache:
             state.duplicate_trade_rejections += 1
             return
         state.trades.append(trade)
+        state.order_flow.ingest(trade)
         state.trade_depth_matcher.add_trade(trade)
         self._observe_hawkes_trade(trade, state)
         state.last_trade_at = received_at
@@ -340,6 +478,7 @@ class LiveScannerCache:
         state.last_trade_received_at = received_at
         state.last_trade_trace_id = getattr(event, "trace_id", None)
         state.last_trade_event_id = getattr(event, "event_id", None)
+        state.remember_event(event_id)
         try:
             from aitos.forensics.data_flow_hooks import (
                 note_trace,
@@ -366,6 +505,28 @@ class LiveScannerCache:
             pass
 
     async def _on_book_event(self, event) -> None:
+        started = time.perf_counter()
+        try:
+            await self._on_book_event_impl(event)
+        except Exception:
+            _record_live_state_latency(
+                "live_state_order_book_handler",
+                str(getattr(event, "symbol", "") or ""),
+                started,
+                trace_id=getattr(event, "trace_id", None),
+                event_id=getattr(event, "event_id", None),
+                failed=True,
+            )
+            raise
+        _record_live_state_latency(
+            "live_state_order_book_handler",
+            str(getattr(event, "symbol", "") or ""),
+            started,
+            trace_id=getattr(event, "trace_id", None),
+            event_id=getattr(event, "event_id", None),
+        )
+
+    async def _on_book_event_impl(self, event) -> None:
         if getattr(event, "market_type", None) == "spot":
             return
         if event.symbol.upper() not in self._symbols:
@@ -379,6 +540,23 @@ class LiveScannerCache:
         ):
             state.stale_book_rejections += 1
             state.last_stale_book_source_age_sec = round(max(0.0, source_age), 3)
+            return
+        event_id = getattr(event, "event_id", None)
+        if state.has_seen_event(event_id):
+            state.duplicate_event_id_rejections += 1
+            state.duplicate_book_rejections += 1
+            try:
+                from aitos.forensics.data_flow_hooks import note_trace
+
+                note_trace(
+                    trace_id=getattr(event, "trace_id", None),
+                    stage="live_state_order_book_handler",
+                    symbol=str(event.symbol or ""),
+                    event_id=event_id,
+                    extra={"phase": "duplicate_event_id_rejected"},
+                )
+            except Exception:
+                pass
             return
         payload = dict(event.payload)
         payload["symbol"] = event.symbol
@@ -415,6 +593,7 @@ class LiveScannerCache:
         state.last_book_received_at = received_at
         state.last_book_trace_id = getattr(event, "trace_id", None)
         state.last_book_event_id = getattr(event, "event_id", None)
+        state.remember_event(event_id)
         try:
             from aitos.forensics.data_flow_hooks import (
                 note_trace,

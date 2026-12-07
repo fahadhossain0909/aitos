@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 
 from aitos.core.contracts import Event
 from aitos.eventbus.consumer_concurrency import (
+    _bounded_read_count,
     install_eventbus_consumer_concurrency,
+    record_persistence_wait,
 )
 from aitos.eventbus.redis_bus import EventBus
 
@@ -47,3 +50,115 @@ async def test_live_subscription_receives_events_published_after_subscribe(fake_
         assert received_topics == [topic]
     finally:
         await bus.shutdown(grace_period_seconds=2.0)
+
+
+def test_consumer_read_count_never_exceeds_stream_in_flight_budget() -> None:
+    assert _bounded_read_count(100, 8) == 8
+    assert _bounded_read_count(5, 8) == 5
+    assert _bounded_read_count(100, 0) == 1
+
+
+@pytest.mark.asyncio
+async def test_pending_reclaim_follows_xautoclaim_cursor_across_pages() -> None:
+    redis = AsyncMock()
+    redis.xautoclaim.side_effect = [
+        ("0-100", [("1-0", {"payload": "one"})], []),
+        ("0-200", [("2-0", {"payload": "two"})], []),
+        ("0-0", [("3-0", {"payload": "three"})], []),
+    ]
+    bus = EventBus(redis_client=redis)
+
+    reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
+
+    assert [entry_id for entry_id, _ in reclaimed] == ["1-0", "2-0"]
+    assert [call.kwargs["start_id"] for call in redis.xautoclaim.await_args_list] == [
+        "0-0",
+        "0-100",
+    ]
+
+    redis.xautoclaim.reset_mock()
+    reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
+
+    assert [entry_id for entry_id, _ in reclaimed] == ["3-0"]
+    assert redis.xautoclaim.await_args.kwargs["start_id"] == "0-200"
+
+
+@pytest.mark.asyncio
+async def test_pending_reclaim_is_bounded_when_cursor_never_finishes() -> None:
+    redis = AsyncMock()
+    redis.xautoclaim.return_value = ("0-100", [("1-0", {"payload": "one"})], [])
+    bus = EventBus(redis_client=redis)
+
+    reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
+
+    assert len(reclaimed) == 2
+    assert redis.xautoclaim.await_count == 2
+    assert (
+        bus._pending_reclaim_cursors[("stream:market.trade.BTCUSDT", "g", "c")]
+        == "0-100"
+    )
+
+
+@pytest.mark.asyncio
+async def test_pending_reclaim_resumes_from_saved_cursor_on_next_sweep() -> None:
+    redis = AsyncMock()
+    redis.xautoclaim.return_value = ("0-100", [("1-0", {"payload": "one"})], [])
+    bus = EventBus(redis_client=redis)
+
+    await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
+    redis.xautoclaim.reset_mock()
+    redis.xautoclaim.return_value = ("0-0", [("2-0", {"payload": "two"})], [])
+
+    reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
+
+    assert [entry_id for entry_id, _ in reclaimed] == ["2-0"]
+    assert redis.xautoclaim.await_args.kwargs["start_id"] == "0-100"
+    assert ("stream:market.trade.BTCUSDT", "g", "c") not in bus._pending_reclaim_cursors
+
+
+@pytest.mark.asyncio
+async def test_handler_latency_excludes_recorded_durable_persistence_wait(
+    fake_redis,
+) -> None:
+    install_eventbus_consumer_concurrency(EventBus)
+    bus = EventBus(redis_client=fake_redis)
+    event = Event(
+        topic="market.trade.PERSISTENCE-WAIT",
+        payload={"symbol": "BTCUSDT", "trade_id": 101},
+        source_module="consumer-latency-regression",
+    )
+
+    async def handler(_event: Event) -> None:
+        wait_started = asyncio.get_running_loop().time()
+        await asyncio.sleep(0.05)
+        record_persistence_wait(asyncio.get_running_loop().time() - wait_started)
+        await asyncio.sleep(0.01)
+
+    await bus._process_message(
+        "stream:market.trade.PERSISTENCE-WAIT",
+        "1-0",
+        event.to_wire(),
+        "consumer-latency-regression",
+        handler,
+    )
+
+    handler_ms = bus._consumer_handler_samples_ms[-1]
+    completion_ms = bus._consumer_handler_completion_samples_ms[-1]
+    assert 5.0 <= handler_ms < 40.0
+    assert completion_ms >= handler_ms + 40.0
+    await bus.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_pending_reclaim_clears_cursor_after_transient_redis_error() -> None:
+    redis = AsyncMock()
+    redis.xautoclaim.side_effect = [
+        ("0-100", [("1-0", {"payload": "one"})], []),
+        RuntimeError("temporary redis outage"),
+    ]
+    bus = EventBus(redis_client=redis)
+
+    reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
+
+    assert [entry_id for entry_id, _ in reclaimed] == ["1-0"]
+    assert ("stream:market.trade.BTCUSDT", "g", "c") not in bus._pending_reclaim_cursors

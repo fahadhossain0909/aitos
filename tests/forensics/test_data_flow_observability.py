@@ -264,3 +264,66 @@ def test_health_metrics_export_registry_cardinality_without_symbol_labels(monkey
     assert "aitos_data_flow_registry_symbol_count 2" in metrics
     assert 'aitos_data_flow_registry_stage_bucket_count{stage="receive"} 3' in metrics
     assert 'aitos_data_flow_registry_bucket_count{symbol="BTCUSDT"}' not in metrics
+
+
+def test_queue_aggregates_update_incrementally_across_symbols():
+    reg = DataFlowRegistry()
+    stage = PipelineStage.GATEWAY_QUEUE
+
+    reg.set_queue(stage, depth=5, oldest_event_age_ms=50, symbol="BTCUSDT")
+    reg.set_queue(stage, depth=7, oldest_event_age_ms=80, symbol="ETHUSDT")
+    aggregate = reg.snapshot_stage(stage, "")
+    assert aggregate.queue_depth == 12
+    assert aggregate.oldest_event_age_ms == 80
+
+    reg.set_queue(stage, depth=2, oldest_event_age_ms=30, symbol="BTCUSDT")
+    aggregate = reg.snapshot_stage(stage, "")
+    assert aggregate.queue_depth == 9
+    assert aggregate.oldest_event_age_ms == 80
+
+    reg.set_queue(stage, depth=0, symbol="ETHUSDT")
+    aggregate = reg.snapshot_stage(stage, "")
+    assert aggregate.queue_depth == 2
+    assert aggregate.oldest_event_age_ms == 30
+
+    reg.set_queue(stage, depth=0, symbol="BTCUSDT")
+    aggregate = reg.snapshot_stage(stage, "")
+    assert aggregate.queue_depth == 0
+    assert aggregate.oldest_event_age_ms is None
+
+
+def test_queue_age_heap_compacts_stale_symbol_updates():
+    reg = DataFlowRegistry()
+    stage = PipelineStage.GATEWAY_QUEUE
+
+    for age in range(1000):
+        reg.set_queue(
+            stage,
+            depth=1,
+            oldest_event_age_ms=float(age),
+            symbol="BTCUSDT",
+        )
+
+    assert len(reg._queue_age_heaps[stage.value]) <= 64
+    assert reg.snapshot_stage(stage, "").oldest_event_age_ms == 999.0
+
+
+def test_queue_update_does_not_scan_registry_buckets_per_event():
+    class NoItemsDict(dict):
+        def items(self):
+            raise AssertionError("queue telemetry must not scan all stage buckets")
+
+    reg = DataFlowRegistry()
+    reg._buckets = NoItemsDict(reg._buckets)
+
+    for index in range(40):
+        reg.set_queue(
+            PipelineStage.GATEWAY_QUEUE,
+            depth=index + 1,
+            oldest_event_age_ms=float(index),
+            symbol=f"SYMBOL{index}",
+        )
+
+    assert reg.snapshot_stage(PipelineStage.GATEWAY_QUEUE, "").queue_depth == sum(
+        range(1, 41)
+    )

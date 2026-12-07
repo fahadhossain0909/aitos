@@ -28,6 +28,8 @@ class UniverseMarketContext:
         self._memory: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._subscription = None
         self.metrics = {"ticker_events": 0, "redis_errors": 0, "stale_symbols": 0}
+        self._last_redis_expire_at = 0.0
+        self._redis_expire_interval = max(1.0, self.ttl_seconds / 3.0)
 
     async def start(self, bus: MarketDataBus):
         if self._subscription is None:
@@ -84,7 +86,13 @@ class UniverseMarketContext:
                 await self.redis.hset(
                     KEY, event.symbol.upper(), json.dumps(row, separators=(",", ":"))
                 )
-                await self.redis.expire(KEY, self.ttl_seconds)
+                now_monotonic = time.monotonic()
+                if (
+                    now_monotonic - self._last_redis_expire_at
+                    >= self._redis_expire_interval
+                ):
+                    self._last_redis_expire_at = now_monotonic
+                    await self.redis.expire(KEY, self.ttl_seconds)
             except Exception:
                 self.metrics["redis_errors"] += 1
 

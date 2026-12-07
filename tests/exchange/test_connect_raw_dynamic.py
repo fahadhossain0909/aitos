@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+import aitos.exchange.connect_raw_dynamic as dynamic_transport
 from aitos.exchange.connect_raw_dynamic import (
     INITIAL_BACKOFF_SECONDS,
     MAX_BACKOFF_SECONDS,
@@ -380,15 +381,17 @@ async def test_no_reconnect_marker_when_disabled():
 
 
 @pytest.mark.asyncio
-async def test_lifecycle_rotation_on_timeout():
-    """asyncio.timeout (asyncio.TimeoutError) triggers lifecycle_rotation."""
+async def test_lifecycle_rotation_only_on_planned_lifetime_expiry(monkeypatch):
+    """Only expiry of the long-lived connection deadline is lifecycle rotation."""
+    monkeypatch.setattr(dynamic_transport, "BINANCE_USDM_WS_MAX_LIFETIME_SECONDS", 0.01)
     streams = ["btcusdt@ticker"]
     get_streams = MagicMock(return_value=streams)
     changed = asyncio.Event()
 
     adapter = make_adapter()
     ws = AsyncMock()
-    ws.recv.side_effect = asyncio.TimeoutError()
+    never = asyncio.Event()
+    ws.recv.side_effect = never.wait
     adapter._ws_connector.return_value.__aenter__.return_value = ws
 
     gen = connect_raw_dynamic(
@@ -403,6 +406,7 @@ async def test_lifecycle_rotation_on_timeout():
     await wait_state(adapter, "lifecycle_rotation", timeout=5.0)
 
     assert adapter._ws_transport["state"] == "lifecycle_rotation"
+    assert adapter._ws_transport["lifecycle_rotation_count"] == 1
 
     task.cancel()
     try:
@@ -498,9 +502,10 @@ async def test_successful_handshake_count():
     )
 
     task = asyncio.create_task(gen.asend(None))
-    await wait_state(adapter, "lifecycle_rotation", timeout=5.0)
+    await wait_state(adapter, "reconnecting", timeout=5.0)
 
     assert adapter._ws_transport["successful_handshakes"] >= 1
+    assert adapter._ws_transport["recv_timeout_count"] == 1
     assert adapter._ws_transport["subscription_mode"] == "managed_dynamic"
 
     task.cancel()
@@ -663,9 +668,10 @@ async def test_transport_subscription_mode_is_managed_dynamic():
     )
 
     task = asyncio.create_task(gen.asend(None))
-    await wait_state(adapter, "lifecycle_rotation", timeout=5.0)
+    await wait_state(adapter, "reconnecting", timeout=5.0)
 
     assert adapter._ws_transport["subscription_mode"] == "managed_dynamic"
+    assert adapter._ws_transport["recv_timeout_count"] == 1
 
     task.cancel()
     try:

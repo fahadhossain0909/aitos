@@ -4,6 +4,7 @@ AITOS spec plus funding rate / open interest.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -23,6 +24,15 @@ def _dt(value: str | datetime) -> datetime:
     if isinstance(value, datetime):
         return value
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def _thaw_mapping(value: Any) -> Any:
+    """Convert recursively immutable event payloads into owned plain data."""
+    if isinstance(value, Mapping):
+        return {str(key): _thaw_mapping(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_thaw_mapping(item) for item in value]
+    return value
 
 
 def _now() -> datetime:
@@ -150,8 +160,8 @@ class OrderBookSnapshot:
             last_update_id=int(data["last_update_id"]),
             timestamp=_dt(data["timestamp"]),
             depth_event=(
-                {str(k): v for k, v in data["depth_event"].items()}
-                if isinstance(data.get("depth_event"), dict)
+                _thaw_mapping(data["depth_event"])
+                if isinstance(data.get("depth_event"), Mapping)
                 else None
             ),
         )

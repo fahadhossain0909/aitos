@@ -16,7 +16,7 @@ jobs:
   check:
     name: Check AITOS staging storage and runtime
     runs-on: ubuntu-latest
-    environment: papertrade
+    environment: staging
     timeout-minutes: 10
     steps:
       - name: Require staging monitoring to be enabled
@@ -25,7 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$AITOS_VPS_ENABLED" != "true" ]; then
-            echo '::error::Scheduled staging monitoring is disabled. Set repository variable AITOS_VPS_ENABLED=true or the monitoring checks will not execute.'
+            echo '::error::Scheduled staging monitoring is disabled. Set AITOS_VPS_ENABLED=true in the staging GitHub Environment.'
             exit 1
           fi
 
@@ -69,14 +69,23 @@ jobs:
             DATA_UUID="$(sed -n 's/^AITOS_DATA_DISK_UUID=//p' .env | tail -n1)"
             REDIS_PASSWORD="$(sed -n 's/^REDIS_PASSWORD=//p' .env | tail -n1)"
             CLICKHOUSE_PASSWORD="$(sed -n 's/^CLICKHOUSE_PASSWORD=//p' .env | tail -n1)"
-            [ -n "$DATA_ROOT" ] && [ -n "$DATA_UUID" ] || { echo '::error::Staging storage identity is incomplete.'; exit 1; }
+            [ -n "$DATA_ROOT" ] && [ -d "$DATA_ROOT" ] || { echo '::error::Staging data root is missing.'; exit 1; }
 
-            echo '=== Provider data disk ==='
-            mountpoint -q "$DATA_ROOT" || { echo '::error::Staging data root is not a mountpoint.'; exit 1; }
-            mounted_uuid="$(findmnt -rn -o UUID --target "$DATA_ROOT" | head -n1)"
+            echo '=== Staging storage mode and boot-disk reserve ==='
             root_uuid="$(findmnt -rn -o UUID --target / | head -n1)"
-            [ "$mounted_uuid" = "$DATA_UUID" ] || { echo "::error::Mounted UUID $mounted_uuid differs from configured $DATA_UUID."; exit 1; }
-            [ "$mounted_uuid" != "$root_uuid" ] || { echo '::error::Staging data is on the boot disk.'; exit 1; }
+            data_uuid="$(findmnt -rn -o UUID --target "$DATA_ROOT" | head -n1)"
+            boot_free="$(df -B1 --output=avail / | tail -n1 | tr -d ' ')"
+            [ -n "$root_uuid" ] && [ -n "$data_uuid" ] || { echo '::error::Unable to resolve staging filesystem identity.'; exit 1; }
+            [ "$boot_free" -ge 8053063680 ] || { echo "::error::Boot filesystem has only $boot_free bytes free; minimum reserve is 8 GiB."; exit 1; }
+            if [ -n "$DATA_UUID" ]; then
+              mountpoint -q "$DATA_ROOT" || { echo '::error::Configured external data root is not a mountpoint.'; exit 1; }
+              [ "$data_uuid" = "$DATA_UUID" ] || { echo "::error::Mounted UUID $data_uuid differs from configured external UUID $DATA_UUID."; exit 1; }
+              [ "$data_uuid" != "$root_uuid" ] || { echo '::error::External data storage resolves to the OS root filesystem.'; exit 1; }
+              echo "Storage mode: external data UUID $data_uuid"
+            else
+              [ "$data_uuid" = "$root_uuid" ] || { echo "::error::Root-storage mode expected UUID $root_uuid, found $data_uuid."; exit 1; }
+              echo "Storage mode: OS root filesystem UUID $root_uuid"
+            fi
             df -h "$DATA_ROOT"
 
             echo '=== Compose services ==='
@@ -100,8 +109,8 @@ jobs:
             curl -fsS --max-time 10 http://127.0.0.1:7474/ >/dev/null
 
             echo '=== Paper runtime APIs ==='
-            curl -fsS --max-time 10 http://127.0.0.1:8090/health
-            curl -fsS --max-time 10 http://127.0.0.1:8090/metrics >/dev/null
+            curl -fsS --max-time 10 http://127.0.0.1:8092/health
+            curl -fsS --max-time 10 http://127.0.0.1:8092/metrics >/dev/null
 
             echo '=== Recent scanner activity (observational) ==='
             docker logs --since 60m aitos-paper 2>&1 | grep -E 'live scanner freshness|paper signal diagnostics|scanner score breakdown|scanner ranking decision|trade candidate' | tail -n 80 || true
@@ -110,6 +119,8 @@ jobs:
             uptime
             free -h
             df -h /
+            echo '=== Per-container resource usage ==='
+            docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}'
             docker system df
             echo 'VPS staging stability check passed.'
 

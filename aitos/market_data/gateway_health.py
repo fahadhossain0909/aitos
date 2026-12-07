@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -32,16 +34,47 @@ class GatewayHealth:
     last_accepted_at: datetime | None = None
     last_published_at: datetime | None = None
     last_error: str | None = None
+    last_error_stage: str | None = None
+    _stale_window: deque[list[int]] = field(default_factory=deque, repr=False)
+    _stale_window_received: int = field(default=0, repr=False)
+    _stale_window_stale: int = field(default=0, repr=False)
+    _stale_window_seconds: float = field(default=60.0, repr=False)
     _idle_timeout_reconnect_pending: bool = field(default=False, repr=False)
     _updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
-    def record_event(self, source_at: datetime | None = None) -> None:
+    def record_event(
+        self, source_at: datetime | None = None, *, stale: bool = False
+    ) -> None:
         now = datetime.now(timezone.utc)
+        bucket = int(time.monotonic())
         self.received_events += 1
         self.last_event_at = now
         if source_at is not None:
             self.last_event_source_at = source_at
+        self._prune_stale_window(bucket)
+        if self._stale_window and self._stale_window[-1][0] == bucket:
+            self._stale_window[-1][1] += 1
+            self._stale_window[-1][2] += int(stale)
+        else:
+            self._stale_window.append([bucket, 1, int(stale)])
+        self._stale_window_received += 1
+        self._stale_window_stale += int(stale)
         self._updated_at = now
+
+    def _prune_stale_window(self, now_bucket: int) -> None:
+        window = max(0, int(self._stale_window_seconds))
+        cutoff = now_bucket - window + 1
+        while self._stale_window and self._stale_window[0][0] < cutoff:
+            _, received, stale = self._stale_window.popleft()
+            self._stale_window_received -= received
+            self._stale_window_stale -= stale
+
+    @property
+    def stale_event_ratio_60s(self) -> float:
+        self._prune_stale_window(int(time.monotonic()))
+        if self._stale_window_received <= 0:
+            return 0.0
+        return self._stale_window_stale / self._stale_window_received
 
     def record_accept(self) -> None:
         self.accepted_events += 1
@@ -84,6 +117,7 @@ class GatewayHealth:
         elif stage == "sequence":
             self.sequence_errors += 1
         self.last_error = message[:500]
+        self.last_error_stage = stage
         self.degraded = True
         self._updated_at = datetime.now(timezone.utc)
 
@@ -111,6 +145,8 @@ class GatewayHealth:
 
     def snapshot(self) -> dict[str, object]:
         now = datetime.now(timezone.utc)
+        stale_ratio = self.stale_event_ratio_60s
+        stale_window_samples = self._stale_window_received
         return {
             "venue": self.venue,
             "market_type": self.market_type,
@@ -129,6 +165,8 @@ class GatewayHealth:
             "freshness_drops": self.freshness_drops,
             "backpressure_events": self.backpressure_events,
             "stale_events": self.stale_events,
+            "stale_window_samples": stale_window_samples,
+            "stale_event_ratio_60s": stale_ratio,
             "source_age_ms": self._age_ms(
                 now, self.last_event_source_at or self.last_event_at
             ),
@@ -136,5 +174,6 @@ class GatewayHealth:
             "accept_to_now_age_ms": self._age_ms(now, self.last_accepted_at),
             "publish_to_now_age_ms": self._age_ms(now, self.last_published_at),
             "last_error": self.last_error,
+            "last_error_stage": self.last_error_stage,
             "updated_at": self._updated_at.isoformat(),
         }

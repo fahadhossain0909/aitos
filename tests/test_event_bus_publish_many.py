@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 
 import pytest
@@ -142,3 +143,203 @@ async def test_market_data_bus_batch_preserves_market_event_identity():
         "market.ticker",
         "market.ticker",
     ]
+
+
+@pytest.mark.asyncio
+async def test_market_data_bus_local_dispatch_runs_after_transport_publish():
+    calls = []
+
+    class FakeEventBus:
+        async def publish(self, event):
+            calls.append(("redis", event.event_id))
+
+    transport = FakeEventBus()
+    market_bus = MarketDataBus(transport)
+
+    async def local_dispatch(event):
+        calls.append(("local", event.event_id))
+
+    market_bus.set_local_dispatcher(local_dispatch)
+    await market_bus.publish(_market_event("BTCUSDT", "event-btc"))
+    await asyncio.wait_for(market_bus._local_dispatch_queue.join(), timeout=1.0)
+
+    assert calls == [("redis", "event-btc"), ("local", "event-btc")]
+    assert market_bus.local_dispatch_errors == 0
+    await market_bus.shutdown_local_dispatcher()
+
+
+@pytest.mark.asyncio
+async def test_market_data_bus_batch_local_dispatch_preserves_order_after_redis():
+    calls = []
+
+    class FakeEventBus:
+        async def publish_many(self, events):
+            calls.append(("redis_batch", [event.event_id for event in events]))
+
+    market_bus = MarketDataBus(FakeEventBus())
+
+    async def local_dispatch(event):
+        calls.append(("local", event.event_id))
+
+    market_bus.set_local_dispatcher(local_dispatch)
+    await market_bus.publish_many(
+        [
+            _market_event("BTCUSDT", "event-1"),
+            _market_event("BTCUSDT", "event-2"),
+            _market_event("ETHUSDT", "event-3"),
+        ]
+    )
+    await asyncio.wait_for(market_bus._local_dispatch_queue.join(), timeout=1.0)
+
+    assert calls == [
+        ("redis_batch", ["event-1", "event-2", "event-3"]),
+        ("local", "event-1"),
+        ("local", "event-2"),
+        ("local", "event-3"),
+    ]
+    await market_bus.shutdown_local_dispatcher()
+
+
+@pytest.mark.asyncio
+async def test_market_data_bus_local_dispatch_failure_keeps_redis_publish_success():
+    calls = []
+
+    class FakeEventBus:
+        async def publish(self, event):
+            calls.append(("redis", event.event_id))
+
+    market_bus = MarketDataBus(FakeEventBus())
+
+    async def broken_dispatch(_event):
+        raise RuntimeError("local cache unavailable")
+
+    market_bus.set_local_dispatcher(broken_dispatch)
+    await market_bus.publish(_market_event("BTCUSDT", "event-btc"))
+    await asyncio.wait_for(market_bus._local_dispatch_queue.join(), timeout=1.0)
+
+    assert calls == [("redis", "event-btc")]
+    assert market_bus.local_dispatch_errors == 1
+    await market_bus.shutdown_local_dispatcher()
+
+
+@pytest.mark.asyncio
+async def test_market_data_bus_transport_failure_does_not_dispatch_locally():
+    calls = []
+
+    class FakeEventBus:
+        async def publish(self, _event):
+            raise RuntimeError("Redis publish failed")
+
+    market_bus = MarketDataBus(FakeEventBus())
+
+    async def local_dispatch(event):
+        calls.append(event.event_id)
+
+    market_bus.set_local_dispatcher(local_dispatch)
+    with pytest.raises(RuntimeError, match="Redis publish failed"):
+        await market_bus.publish(_market_event("BTCUSDT", "event-btc"))
+
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_market_data_bus_local_dispatch_does_not_block_redis_publisher():
+    started = asyncio.Event()
+    release = asyncio.Event()
+    published = []
+
+    class FakeEventBus:
+        async def publish_many(self, events):
+            published.extend(events)
+
+    market_bus = MarketDataBus(FakeEventBus())
+
+    async def slow_local_dispatch(_event):
+        started.set()
+        await release.wait()
+
+    market_bus.set_local_dispatcher(slow_local_dispatch)
+    events = [
+        _market_event("BTCUSDT", "event-1"),
+        _market_event("BTCUSDT", "event-2"),
+    ]
+
+    await asyncio.wait_for(market_bus.publish_many(events), timeout=0.1)
+    await asyncio.wait_for(started.wait(), timeout=0.5)
+
+    assert [event.event_id for event in published] == ["event-1", "event-2"]
+    assert market_bus.local_dispatch_snapshot()["completed"] == 0
+
+    release.set()
+    await asyncio.wait_for(market_bus._local_dispatch_queue.join(), timeout=1.0)
+    snapshot = market_bus.local_dispatch_snapshot()
+    assert snapshot["completed"] == 2
+    assert snapshot["queue_depth"] == 0
+    assert snapshot["handler_latency"]["count"] == 2
+    assert snapshot["handler_latency"]["p95_ms"] >= 0
+    await market_bus.shutdown_local_dispatcher()
+
+
+@pytest.mark.asyncio
+async def test_market_data_bus_local_dispatch_queue_overflow_uses_redis_fallback():
+    started = asyncio.Event()
+    release = asyncio.Event()
+    published = []
+
+    class FakeEventBus:
+        async def publish_many(self, events):
+            published.extend(events)
+
+    market_bus = MarketDataBus(FakeEventBus())
+    market_bus._local_dispatch_queue = asyncio.Queue(maxsize=1)
+
+    async def slow_local_dispatch(_event):
+        started.set()
+        await release.wait()
+
+    market_bus.set_local_dispatcher(slow_local_dispatch)
+    events = [
+        _market_event("BTCUSDT", "event-1"),
+        _market_event("BTCUSDT", "event-2"),
+    ]
+    await market_bus.publish_many(events)
+    await asyncio.wait_for(started.wait(), timeout=0.5)
+
+    snapshot = market_bus.local_dispatch_snapshot()
+    assert [event.event_id for event in published] == ["event-1", "event-2"]
+    assert snapshot["skipped_fallback_to_redis"] == 1
+
+    release.set()
+    await asyncio.wait_for(market_bus._local_dispatch_queue.join(), timeout=1.0)
+    await market_bus.shutdown_local_dispatcher()
+
+
+@pytest.mark.asyncio
+async def test_local_dispatch_worker_yields_to_other_event_loop_tasks():
+    first_dispatch = asyncio.Event()
+    observer_ran_while_queue_pending = asyncio.Event()
+
+    class FakeEventBus:
+        async def publish_many(self, events):
+            return None
+
+    market_bus = MarketDataBus(FakeEventBus())
+
+    async def local_dispatch(_event):
+        first_dispatch.set()
+
+    async def observer():
+        await first_dispatch.wait()
+        await asyncio.sleep(0)
+        if market_bus._local_dispatch_queue.qsize() > 0:
+            observer_ran_while_queue_pending.set()
+
+    market_bus.set_local_dispatcher(local_dispatch)
+    observer_task = asyncio.create_task(observer())
+    events = [_market_event("BTCUSDT", f"event-{index}") for index in range(100)]
+    await market_bus.publish_many(events)
+    await asyncio.wait_for(market_bus._local_dispatch_queue.join(), timeout=1.0)
+    await asyncio.wait_for(observer_task, timeout=1.0)
+
+    assert observer_ran_while_queue_pending.is_set()
+    await market_bus.shutdown_local_dispatcher()

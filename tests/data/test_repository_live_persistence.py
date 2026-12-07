@@ -29,6 +29,7 @@ def make_event() -> MarketEvent:
 class FakeClient:
     def __init__(self) -> None:
         self.inserts = []
+        self.insert_settings = []
         self.queries = []
 
     async def query(self, sql, parameters, settings):
@@ -40,8 +41,10 @@ class FakeClient:
             ],
         )
 
-    async def insert(self, table, rows, column_names):
+    async def insert(self, table, rows, column_names, settings=None):
+        # Match clickhouse-connect AsyncClient.insert(): no query_id keyword.
         self.inserts.append((table, rows, column_names))
+        self.insert_settings.append(settings)
 
 
 @pytest.mark.asyncio
@@ -118,6 +121,7 @@ async def test_save_versioned_spot_market_event_preserves_revision_and_identity(
     repo = MarketDataRepository.__new__(MarketDataRepository)
     repo._client = FakeClient()
     repo._initialized = True
+    repo._batch_size = 5000
     repo._last_event_time = None
     now = datetime.now(timezone.utc)
     event = MarketEvent(
@@ -144,6 +148,15 @@ async def test_save_versioned_spot_market_event_preserves_revision_and_identity(
     assert rows[0][8] == "binance:spot:BTCUSDT"
     assert "event_revision" in columns
     assert "payload_json" in columns
+    insert_settings = dict(repo._client.insert_settings[0])
+    correlation_id = insert_settings.pop("log_comment")
+    assert correlation_id.startswith("aitos:market_event_versions:")
+    assert insert_settings == {
+        "async_insert": 1,
+        "wait_for_async_insert": 1,
+        "async_insert_use_adaptive_busy_timeout": 1,
+        "async_insert_busy_timeout_ms": 100,
+    }
 
 
 def test_versioned_event_schema_uses_replacing_revision_semantics():
@@ -192,3 +205,50 @@ async def test_versioned_event_loader_rejects_naive_or_reversed_time_ranges():
             start_time=start,
             end_time=end,
         )
+
+
+@pytest.mark.asyncio
+async def test_versioned_insert_fails_closed_without_durable_settings_support():
+    class ClientWithoutDurableSettings:
+        def __init__(self):
+            self.calls = 0
+
+        async def insert(self, table, rows, column_names, **kwargs):
+            self.calls += 1
+            if "settings" in kwargs:
+                raise TypeError("settings are not supported")
+
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = ClientWithoutDurableSettings()
+    repo._initialized = True
+    repo._batch_size = 1000
+    repo._last_event_time = None
+
+    with pytest.raises(TypeError):
+        await repo.save_market_event_versioned(make_event())
+
+    assert repo._client.calls == 1
+
+
+
+@pytest.mark.asyncio
+async def test_insert_rows_records_client_round_trip_latency():
+    from collections import defaultdict, deque
+
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = FakeClient()
+    repo._initialized = True
+    repo._batch_size = 1000
+    repo._insert_latency_samples_ms = defaultdict(lambda: deque(maxlen=512))
+
+    await repo._insert_rows("trade_ticks", [[datetime.now(timezone.utc)]], ["time"])
+
+    metrics = repo.insert_latency_snapshot()
+    assert metrics["trade_ticks"]["count"] == 1
+    assert metrics["trade_ticks"]["p50_ms"] >= 0
+    assert metrics["trade_ticks"]["p95_ms"] >= 0
+    correlation_id = metrics["trade_ticks"]["last_correlation_id"]
+    assert correlation_id.startswith("aitos:trade_ticks:")
+    assert metrics["trade_ticks"]["recent_correlation_ids"] == [correlation_id]
+    assert repo._client.insert_settings[0]["log_comment"] == correlation_id
+    assert "query_id" not in repo._client.insert_settings[0]

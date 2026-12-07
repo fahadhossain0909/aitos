@@ -16,7 +16,7 @@ redis() { docker exec "$REDIS_CONTAINER" redis-cli "$@"; }
 printf '# AITOS Unified Root-Cause Forensics\n\n' > "$REPORT"
 printf 'Generated: %s\n\n' "$(date -Is)" >> "$REPORT"
 
-if curl -fsS --max-time 5 http://127.0.0.1:8090/health > "$REPORT_DIR/health.json"; then
+if curl -fsS --max-time 5 http://127.0.0.1:8092/health > "$REPORT_DIR/health.json"; then
   cat "$REPORT_DIR/health.json" >> "$RAW"
 else
   printf 'WARNING: health endpoint unavailable\n' >> "$REPORT"

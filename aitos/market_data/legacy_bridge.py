@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime, timezone
 
 from aitos.exchange.orderbook import DepthUpdate
@@ -16,11 +17,31 @@ def _received() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _frame_stage_timestamps(
+    supplied: dict[str, float] | None = None,
+) -> dict[str, float]:
+    """Preserve producer-task websocket timing after managed-queue handoff."""
+    if supplied is not None:
+        timing = dict(supplied)
+    else:
+        try:
+            from aitos.exchange.connect_raw_dynamic import current_ws_frame_timing
+
+            timing = current_ws_frame_timing()
+        except Exception:
+            timing = {}
+    if timing:
+        timing.setdefault("event_normalized_monotonic", time.monotonic())
+        timing.setdefault("event_normalized_epoch_ms", time.time() * 1000.0)
+    return timing
+
+
 def trade_event(
     trade: TradeTick,
     *,
     market_type: str = "futures",
     source: MarketSource = MarketSource.WEBSOCKET,
+    stage_timestamps: dict[str, float] | None = None,
 ) -> MarketEvent:
     received = _received()
     return MarketEvent(
@@ -34,6 +55,7 @@ def trade_event(
         ingest_time=received,
         sequence=trade.trade_id,
         correlation_id=f"binance:{market_type}:{trade.symbol}:{trade.trade_id}",
+        stage_timestamps=_frame_stage_timestamps(stage_timestamps),
     )
 
 
@@ -42,6 +64,7 @@ def book_snapshot_event(
     *,
     market_type: str = "futures",
     source: MarketSource = MarketSource.WEBSOCKET,
+    stage_timestamps: dict[str, float] | None = None,
 ) -> MarketEvent:
     received = _received()
     return MarketEvent(
@@ -64,6 +87,7 @@ def book_snapshot_event(
         ingest_time=received,
         sequence=book.last_update_id,
         correlation_id=f"binance:{market_type}:{book.symbol}:book:{book.last_update_id}",
+        stage_timestamps=_frame_stage_timestamps(stage_timestamps),
     )
 
 
@@ -73,6 +97,7 @@ def book_delta_event(
     symbol: str,
     market_type: str = "futures",
     source: MarketSource = MarketSource.WEBSOCKET,
+    stage_timestamps: dict[str, float] | None = None,
 ) -> MarketEvent:
     """Convert a raw Binance depth update without losing exchange sequence data."""
     received = _received()
@@ -94,6 +119,7 @@ def book_delta_event(
         ingest_time=received,
         sequence=delta.final_update_id,
         correlation_id=f"binance:{market_type}:{symbol}:depth:{delta.final_update_id}",
+        stage_timestamps=_frame_stage_timestamps(stage_timestamps),
     )
 
 
@@ -102,6 +128,7 @@ def kline_event(
     *,
     market_type: str = "futures",
     source: MarketSource = MarketSource.WEBSOCKET,
+    stage_timestamps: dict[str, float] | None = None,
 ) -> MarketEvent:
     received = _received()
     return MarketEvent(
@@ -114,4 +141,5 @@ def kline_event(
         source=source,
         ingest_time=received,
         correlation_id=f"binance:{market_type}:{kline.symbol}:kline:{kline.timeframe}",
+        stage_timestamps=_frame_stage_timestamps(stage_timestamps),
     )

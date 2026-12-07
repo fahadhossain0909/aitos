@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
@@ -91,17 +92,24 @@ class DecisionJournalRepository(AITOSModule):
     async def health_check(self):
         start = time.monotonic()
         try:
-            await self._client.command("SELECT 1")
+            await asyncio.wait_for(self._client.command("SELECT 1"), timeout=1.0)
             status = ModuleStatus.HEALTHY
+            details = {"probe": "bounded_select_1", "probe_timeout_seconds": 1.0}
         except Exception as exc:
             status = ModuleStatus.UNHEALTHY
+            details = {
+                "error_type": type(exc).__name__,
+                "error": str(exc)[:300],
+                "probe": "bounded_select_1",
+                "probe_timeout_seconds": 1.0,
+            }
             logger.error("decision journal health check failed: %s", exc)
         return HealthStatus(
             module_id=self.module_id,
             status=status,
             latency_ms=(time.monotonic() - start) * 1000,
             last_event_time=self._last_event_time,
-            details={},
+            details=details,
         )
 
     async def shutdown(self, grace_period_seconds=30.0):

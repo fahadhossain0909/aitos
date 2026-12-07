@@ -19,6 +19,7 @@ MODE_REST = "rest_fallback"
 SOURCE_WEBSOCKET = "websocket"
 SOURCE_REST = "rest_fallback"
 REST_MAX_SOURCE_AGE_SECONDS = 15.0
+REST_MAX_FUTURE_SKEW_SECONDS = 2.0
 
 _context: contextvars.ContextVar[tuple[Any, str] | None] = contextvars.ContextVar(
     "aitos_trade_transport_context", default=None
@@ -42,6 +43,7 @@ def _install(service: Any) -> None:
     service._transport_rest_batches = 0
     service._transport_rest_trades_recovered = 0
     service._transport_rest_stale_trades_filtered = 0
+    service._transport_rest_future_timestamps_filtered = 0
     service._transport_rest_last_batch_count = 0
     service._transport_rest_last_accepted_count = 0
     service._transport_rest_last_max_source_age_sec = None
@@ -199,6 +201,7 @@ def _filter_rest(service: Any, trades: list[Any]) -> list[Any]:
     accepted: list[Any] = []
     ids: list[int] = []
     timestamps: list[datetime] = []
+    future_filtered = 0
     for trade in trades:
         trade_id = getattr(trade, "trade_id", None)
         if isinstance(trade_id, int):
@@ -209,12 +212,17 @@ def _filter_rest(service: Any, trades: list[Any]) -> list[Any]:
         if timestamp.tzinfo is None:
             timestamp = timestamp.replace(tzinfo=timezone.utc)
         timestamps.append(timestamp)
-        age = max(0.0, (now - timestamp).total_seconds())
+        age = (now - timestamp).total_seconds()
+        if age < -REST_MAX_FUTURE_SKEW_SECONDS:
+            future_filtered += 1
+            continue
+        age = max(0.0, age)
         ages.append(age)
         if age <= REST_MAX_SOURCE_AGE_SECONDS:
             accepted.append(trade)
             _record_rest_trade(service, trade)
 
+    service._transport_rest_future_timestamps_filtered += future_filtered
     service._transport_rest_last_batch_count = len(trades)
     service._transport_rest_last_accepted_count = len(accepted)
     service._transport_rest_last_max_source_age_sec = (
@@ -238,6 +246,8 @@ def _filter_rest(service: Any, trades: list[Any]) -> list[Any]:
                     "batch_count": len(trades),
                     "accepted_count": len(accepted),
                     "filtered_count": filtered,
+                    "future_timestamp_count": future_filtered,
+                    "max_future_skew_sec": REST_MAX_FUTURE_SKEW_SECONDS,
                     "max_source_age_sec": service._transport_rest_last_max_source_age_sec,
                     "newest_trade_id": service._transport_rest_last_newest_trade_id,
                     "oldest_trade_id": service._transport_rest_last_oldest_trade_id,
@@ -263,6 +273,8 @@ def _health(service: Any) -> dict[str, Any]:
         "transport_rest_batches": service._transport_rest_batches,
         "transport_rest_trades_recovered": service._transport_rest_trades_recovered,
         "transport_rest_stale_trades_filtered": service._transport_rest_stale_trades_filtered,
+        "transport_rest_future_timestamps_filtered": service._transport_rest_future_timestamps_filtered,
+        "transport_rest_max_future_skew_sec": REST_MAX_FUTURE_SKEW_SECONDS,
         "transport_rest_last_batch_count": service._transport_rest_last_batch_count,
         "transport_rest_last_accepted_count": service._transport_rest_last_accepted_count,
         "transport_rest_last_max_source_age_sec": service._transport_rest_last_max_source_age_sec,

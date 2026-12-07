@@ -428,3 +428,79 @@ async def test_persistence_failure_propagates_to_redis_handler_for_retry():
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_persistence_reports_queue_wait_separately_from_batch_fill_and_durable_completion():
+    repo = FakeRepository()
+    sink = CanonicalMarketDataPersistenceSink(
+        None,
+        repo,
+        canonical_only=True,
+        batch_size=10,
+        batch_wait_seconds=0.02,
+    )
+    worker = asyncio.create_task(sink._worker(0))
+    try:
+        ticker_event = MarketEvent(
+            event_type=MarketEventType.TICKER,
+            exchange="binance",
+            market="spot",
+            market_type="spot",
+            instrument_id="binance:spot:BTCUSDT",
+            symbol="BTCUSDT",
+            event_time=datetime.now(timezone.utc),
+            payload={"last_price": "90000"},
+            source=MarketSource.WEBSOCKET,
+        )
+        await asyncio.wait_for(sink._persist_before_ack(ticker_event), timeout=1.0)
+
+        snapshot = sink.snapshot()
+        assert snapshot["queue_wait"]["count"] == 1
+        assert snapshot["batch_fill_wait"]["count"] == 1
+        assert snapshot["batch_write"]["count"] == 1
+        assert snapshot["durable_completion"]["count"] == 1
+        assert snapshot["batch_fill_wait"]["p50_ms"] >= 10.0
+        assert (
+            snapshot["durable_completion"]["p50_ms"]
+            >= snapshot["batch_fill_wait"]["p50_ms"]
+        )
+        assert snapshot["batch_size_observed"] == {
+            "count": 1,
+            "min": 1,
+            "max": 1,
+        }
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_persistence_worker_cancellation_fails_waiting_completion():
+    sink = CanonicalMarketDataPersistenceSink(
+        None,
+        FakeRepository(),
+        canonical_only=True,
+        batch_size=10,
+        batch_wait_seconds=5.0,
+    )
+    worker = asyncio.create_task(sink._worker(0))
+    ticker_event = MarketEvent(
+        event_type=MarketEventType.TICKER,
+        exchange="binance",
+        market="spot",
+        market_type="spot",
+        instrument_id="binance:spot:BTCUSDT",
+        symbol="BTCUSDT",
+        event_time=datetime.now(timezone.utc),
+        payload={"last_price": "3000"},
+        source=MarketSource.WEBSOCKET,
+    )
+    completion = await sink._enqueue(ticker_event)
+    await asyncio.sleep(0)
+    worker.cancel()
+    await asyncio.gather(worker, return_exceptions=True)
+
+    assert completion.done()
+    with pytest.raises(RuntimeError, match="cancelled before durable completion"):
+        await completion

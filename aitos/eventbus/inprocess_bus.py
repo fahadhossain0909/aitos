@@ -175,8 +175,16 @@ class InProcessBus(AITOSModule):
         handler: EventHandler,
         group: str = "default",
         start_id: str = "0",
+        max_in_flight: int = 1,
     ) -> InProcessSubscription:
         self._require_initialized()
+        if (
+            isinstance(max_in_flight, bool)
+            or not isinstance(max_in_flight, int)
+            or max_in_flight < 1
+            or max_in_flight > 32
+        ):
+            raise ValueError("max_in_flight must be between 1 and 32")
         if start_id not in {"0", "$"}:
             raise ValueError("InProcessBus supports start_id='0' or '$' only")
         queue: asyncio.Queue[Event] = asyncio.Queue(maxsize=self._queue_limit)
@@ -205,15 +213,29 @@ class InProcessBus(AITOSModule):
             except Exception:
                 self._handler_failures += 1
 
+        async def _dispatch_batch(events: list[Event]) -> None:
+            for offset in range(0, len(events), max_in_flight):
+                chunk = events[offset : offset + max_in_flight]
+                if max_in_flight == 1:
+                    await _dispatch(chunk[0])
+                else:
+                    await asyncio.gather(*(_dispatch(event) for event in chunk))
+
         async def _consume() -> None:
-            for event in initial_events:
-                await _dispatch(event)
+            await _dispatch_batch(initial_events)
             while True:
                 event = await queue.get()
+                batch = [event]
+                while len(batch) < max_in_flight:
+                    try:
+                        batch.append(queue.get_nowait())
+                    except asyncio.QueueEmpty:
+                        break
                 try:
-                    await _dispatch(event)
+                    await _dispatch_batch(batch)
                 finally:
-                    queue.task_done()
+                    for _ in batch:
+                        queue.task_done()
 
         task = asyncio.create_task(_consume(), name=f"inprocess-{group}-{topic}")
         sub._task = task

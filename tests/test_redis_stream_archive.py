@@ -1,4 +1,7 @@
+import time
 from pathlib import Path
+
+import pytest
 
 import scripts.redis_stream_archive as archive
 from scripts.redis_stream_archive import ArchiveWriter, maxlen_for
@@ -40,3 +43,93 @@ def test_archive_contains_stream_id_before_checkpoint(
     assert '"stream_id":"1-0"' in files[0].read_text()
     assert cursors["stream:test"]["id"] == "1-0"
     assert writer.load()["stream:test"]["id"] == "1-0"
+
+
+@pytest.mark.asyncio
+async def test_empty_stream_trim_is_rate_limited_and_does_not_repeat_drain():
+    class FakeRedis:
+        def __init__(self):
+            self.trim_calls = 0
+
+        async def xread(self, streams, count):
+            return []
+
+        async def xtrim(self, key, maxlen, approximate):
+            self.trim_calls += 1
+            return 1
+
+    redis_client = FakeRedis()
+    last_trim_at = {}
+    writer = object()
+
+    assert not await archive.archive_stream(
+        redis_client, writer, "stream:test", {}, last_trim_at
+    )
+    assert redis_client.trim_calls == 1
+
+    assert not await archive.archive_stream(
+        redis_client, writer, "stream:test", {}, last_trim_at
+    )
+    assert redis_client.trim_calls == 1
+
+    last_trim_at["stream:test"] = time.monotonic() - 61
+    assert not await archive.archive_stream(
+        redis_client, writer, "stream:test", {}, last_trim_at
+    )
+    assert redis_client.trim_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_archive_batch_does_not_trim_stream_in_same_pass(tmp_path, monkeypatch):
+    monkeypatch.setattr(archive, "ROOT", tmp_path)
+    monkeypatch.setattr(archive, "CURSOR_FILE", tmp_path / ".cursors.json")
+
+    class FakeRedis:
+        def __init__(self):
+            self.trim_calls = 0
+
+        async def xread(self, streams, count):
+            return [(b"stream:test", [(b"1-0", {b"value": b"ok"})])]
+
+        async def xtrim(self, key, maxlen, approximate):
+            self.trim_calls += 1
+            return 1
+
+    redis_client = FakeRedis()
+    writer = ArchiveWriter()
+    cursors = {}
+    last_trim_at = {"stream:test": time.monotonic()}
+
+    assert await archive.archive_stream(
+        redis_client, writer, "stream:test", cursors, last_trim_at
+    )
+    assert redis_client.trim_calls == 0
+    assert cursors["stream:test"]["id"] == "1-0"
+
+
+@pytest.mark.asyncio
+async def test_archive_batch_trims_when_retention_interval_is_due(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(archive, "ROOT", tmp_path)
+    monkeypatch.setattr(archive, "CURSOR_FILE", tmp_path / ".cursors.json")
+
+    class FakeRedis:
+        def __init__(self):
+            self.trim_calls = 0
+
+        async def xread(self, streams, count):
+            return [(b"stream:test", [(b"1-0", {b"value": b"ok"})])]
+
+        async def xtrim(self, key, maxlen, approximate):
+            self.trim_calls += 1
+            return 1
+
+    redis_client = FakeRedis()
+    writer = ArchiveWriter()
+    cursors = {}
+
+    assert await archive.archive_stream(
+        redis_client, writer, "stream:test", cursors, {}
+    )
+    assert redis_client.trim_calls == 1

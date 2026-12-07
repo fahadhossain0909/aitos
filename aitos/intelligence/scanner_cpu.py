@@ -2,20 +2,51 @@
 
 Only deterministic, side-effect-free feature builders live here. Network I/O,
 scanner state mutation, funnel writes and trade/risk decisions stay in the
-parent event loop. A single spawned worker avoids GIL contention without
-forking an already-running async process.
+parent event loop. A bounded spawned worker pool avoids GIL contention without
+forking an already-running async process; one logical CPU is reserved for the
+parent runtime whenever the host exposes more than one CPU.
 """
 
 from __future__ import annotations
 
 import asyncio
 import atexit
+import os
+import time
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from typing import Any
 
+
+def _scanner_cpu_worker_count() -> int:
+    raw = os.getenv("AITOS_SCANNER_CPU_WORKERS", "2")
+    try:
+        requested = int(raw)
+    except ValueError as exc:
+        raise ValueError("AITOS_SCANNER_CPU_WORKERS must be an integer") from exc
+    if not 1 <= requested <= 4:
+        raise ValueError("AITOS_SCANNER_CPU_WORKERS must be between 1 and 4")
+    # Reserve at least one logical CPU for the Paper event loop, websocket
+    # callbacks, Redis consumers and persistence coordination. On a 2-vCPU
+    # VPS this caps CPU-heavy scanner work at one spawned process even when
+    # the operator asks for a larger pool.
+    available_cpus = max(1, os.cpu_count() or requested)
+    scanner_budget = max(1, available_cpus - 1)
+    return min(requested, scanner_budget)
+
+
+_SCANNER_CPU_WORKERS = _scanner_cpu_worker_count()
 _EXECUTOR: ProcessPoolExecutor | None = None
-_CPU_SLOT = asyncio.Semaphore(1)
+
+
+def _cpu_slot_for_loop() -> asyncio.Semaphore:
+    """Return a bounded CPU slot pool scoped to the active event loop."""
+    loop = asyncio.get_running_loop()
+    slot = getattr(loop, "_aitos_scanner_cpu_slots", None)
+    if slot is None:
+        slot = asyncio.Semaphore(_SCANNER_CPU_WORKERS)
+        setattr(loop, "_aitos_scanner_cpu_slots", slot)
+    return slot
 
 
 def compute_amt_footprint_features(
@@ -50,45 +81,173 @@ def compute_amt_footprint_features(
     return amt_context, signals
 
 
+def compute_scanner_market_features(
+    klines: list[Any],
+    trades: list[Any],
+    max_trades: int,
+    flow_features_override: Any | None = None,
+) -> tuple[Any, Any, Any, Any, Any, float]:
+    """Compute the scanner's synchronous market-feature bundle off-loop.
+
+    This function is intentionally pure: it receives bounded snapshots and
+    returns immutable feature values. Network I/O, caches, funnel writes and
+    trade/risk decisions remain in the async parent process.
+    """
+    from aitos.intelligence import indicators
+    from aitos.intelligence.order_flow_engine import OrderFlowEngine
+
+    atr = indicators.average_true_range(klines)
+    volatility_percentile = indicators.atr_percentile(klines)
+    regime = indicators.classify_regime(klines)
+    market_structure = indicators.analyze_market_structure(klines)
+    flow_features = flow_features_override
+    if flow_features is None and trades:
+        flow_features = OrderFlowEngine(
+            max_trades=max(100, int(max_trades))
+        ).ingest_many(trades)
+    candle_cvd = indicators.cvd_trend_score(klines)
+    return (
+        atr,
+        volatility_percentile,
+        regime,
+        market_structure,
+        flow_features,
+        candle_cvd,
+    )
+
+
+def compute_scanner_feature_bundle(
+    klines: list[Any],
+    trades: list[Any],
+    max_trades: int,
+    order_book: Any,
+    previous_profile: Any,
+    tick_size: float | None,
+    value_area_pct: float,
+    ib_minutes: int,
+    imbalance_threshold: float,
+    min_level_volume: float,
+    flow_features_override: Any | None = None,
+) -> tuple[Any, Any, Any, Any, Any, float, Any, Any]:
+    """Compute all per-symbol CPU features in one process-pool round-trip.
+
+    The first six values preserve the core market-feature output. AMT/footprint
+    outputs are appended when tick-size and trade inputs exist. This
+    consolidates input serialization and worker scheduling without moving
+    network I/O or mutable scanner state into the worker.
+    """
+    core = compute_scanner_market_features(
+        klines, trades, max_trades, flow_features_override
+    )
+    if tick_size is None or not trades:
+        return (*core, None, None)
+    amt_context, footprint_signals = compute_amt_footprint_features(
+        trades,
+        klines,
+        order_book,
+        previous_profile,
+        tick_size,
+        value_area_pct,
+        ib_minutes,
+        imbalance_threshold,
+        min_level_volume,
+    )
+    return (*core, amt_context, footprint_signals)
+
+
+def _execute_timed(function, args):
+    """Measure worker execution separately from parent round-trip time."""
+    started = time.perf_counter()
+    result = function(*args)
+    return result, (time.perf_counter() - started) * 1000.0
+
+
 def get_scanner_cpu_executor() -> ProcessPoolExecutor:
     """Return the process-wide, bounded scanner CPU executor."""
     global _EXECUTOR
     if _EXECUTOR is None:
         _EXECUTOR = ProcessPoolExecutor(
-            max_workers=1,
+            max_workers=_SCANNER_CPU_WORKERS,
             mp_context=get_context("spawn"),
         )
     return _EXECUTOR
 
 
 async def run_scanner_cpu(function, *args):
-    """Submit at most one CPU task and retain the slot after caller cancellation."""
-    await _CPU_SLOT.acquire()
-    loop = asyncio.get_running_loop()
+    """Submit bounded CPU work and expose semaphore wait vs executor round-trip.
+
+    Executor round-trip includes serialization, executor queue wait, worker
+    compute and result serialization; it is deliberately not mislabeled as
+    pure compute time. Metrics are observational and must never affect results.
+    """
+    slot = _cpu_slot_for_loop()
+    slot_wait_started = time.perf_counter()
+    await slot.acquire()
+    slot_wait_ms = (time.perf_counter() - slot_wait_started) * 1000.0
     try:
-        future = loop.run_in_executor(get_scanner_cpu_executor(), function, *args)
+        executor = get_scanner_cpu_executor()
+        executor_started = time.perf_counter()
+        loop = asyncio.get_running_loop()
+        future = loop.run_in_executor(executor, _execute_timed, function, args)
     except BaseException:
-        _CPU_SLOT.release()
+        slot.release()
         raise
 
     release_on_completion = False
     try:
-        return await asyncio.shield(future)
+        result, worker_compute_ms = await asyncio.shield(future)
+        roundtrip_ms = (time.perf_counter() - executor_started) * 1000.0
+        _record_cpu_timing("scanner_cpu_worker_compute", worker_compute_ms)
+        _record_cpu_timing("scanner_cpu_executor_roundtrip", roundtrip_ms)
+        _record_cpu_timing(
+            "scanner_cpu_executor_overhead",
+            max(0.0, roundtrip_ms - worker_compute_ms),
+        )
+        return result
     except asyncio.CancelledError:
         release_on_completion = True
+        _record_cpu_timing("scanner_cpu_cancelled", None)
 
         def release_slot(done) -> None:
             try:
                 done.exception()
             except asyncio.CancelledError:
                 pass
-            _CPU_SLOT.release()
+            slot.release()
 
         future.add_done_callback(release_slot)
         raise
+    except Exception:
+        _record_cpu_timing(
+            "scanner_cpu_executor_error",
+            (time.perf_counter() - executor_started) * 1000.0,
+            failed=True,
+        )
+        raise
     finally:
+        _record_cpu_timing("scanner_cpu_slot_wait", slot_wait_ms)
         if not release_on_completion:
-            _CPU_SLOT.release()
+            slot.release()
+
+
+def _record_cpu_timing(
+    stage: str, latency_ms: float | None, *, failed: bool = False
+) -> None:
+    """Best-effort low-overhead timing hook; metrics cannot fail CPU work."""
+    try:
+        from aitos.forensics.data_flow_hooks import (
+            record_error,
+            record_input,
+            record_output,
+        )
+
+        record_input(stage)
+        if latency_ms is not None:
+            record_output(stage, latency_ms=max(0.0, latency_ms))
+        if failed:
+            record_error(stage, issue="processing_error")
+    except Exception:
+        pass
 
 
 def shutdown_scanner_cpu_executor() -> None:

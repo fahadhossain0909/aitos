@@ -1,4 +1,4 @@
-from aitos.forensics.end_to_end_telemetry import _key, _stats_add
+from aitos.forensics.end_to_end_telemetry import _format_samples, _key, _stats_add
 
 
 def test_trace_key_is_stable_for_trade_payload() -> None:
@@ -22,3 +22,16 @@ def test_latency_stats_accumulate_without_losing_samples() -> None:
     assert stats["market.trade.BTCUSDT"]["count"] == 2
     assert stats["market.trade.BTCUSDT"]["total_ms"] == 8.0
     assert stats["market.trade.BTCUSDT"]["max_ms"] == 6.0
+
+
+def test_handler_completion_latency_is_summarized_independently() -> None:
+    assert _format_samples([10.0, 30.0]) == {
+        "count": 2,
+        "avg_ms": 20.0,
+        "max_ms": 30.0,
+    }
+    assert _format_samples([]) == {
+        "count": 0,
+        "avg_ms": None,
+        "max_ms": None,
+    }

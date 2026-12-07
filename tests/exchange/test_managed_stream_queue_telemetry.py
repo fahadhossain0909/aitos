@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -46,6 +47,8 @@ async def test_managed_queue_reports_overflow_and_every_discard(monkeypatch):
     assert stats["dequeued"] == 1
     assert stats["depth"] == 0
     assert stats["queue_wait_max_ms"] >= 0
+    assert stats["queue_wait_p50_ms"] >= 0
+    assert stats["queue_wait_p95_ms"] >= 0
     await stream._queue.join()
 
     await stream.aclose()
@@ -69,3 +72,48 @@ async def test_managed_queue_metrics_are_isolated_by_stream_kind(monkeypatch):
 
     await trades.aclose()
     await books.aclose()
+
+
+@pytest.mark.asyncio
+async def test_managed_queue_preserves_websocket_frame_timing(monkeypatch):
+    from aitos.exchange import connect_raw_dynamic
+
+    timing = {
+        "ws_frame_received_monotonic": 12.5,
+        "ws_frame_received_epoch_ms": 1796148528000.0,
+        "ws_decode_started_monotonic": 12.501,
+        "ws_decode_completed_monotonic": 12.502,
+    }
+    monkeypatch.setattr(
+        connect_raw_dynamic, "current_ws_frame_timing", lambda: dict(timing)
+    )
+    adapter = _FakeAdapter([({"E": 1796148528000}, "btcusdt@markPrice@1s")])
+    stream = managed_streams.ManagedStreamSet(
+        adapter, "funding", ["btcusdt@markPrice@1s"]
+    )
+
+    await asyncio.sleep(0)
+    data, stream_name = await stream.__anext__()
+
+    assert stream_name == "btcusdt@markPrice@1s"
+    assert data["_aitos_ws_frame_timing"] == timing
+    await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_managed_orderbook_reports_reconnect_recovery_and_sequence_gap_metrics():
+    adapter = _FakeAdapter([])
+    stream = managed_streams.ManagedOrderBookStream(adapter, ["BTCUSDT"])
+    stream._reconnect_count = 1
+    stream._reconnect_started_at_by_symbol["BTCUSDT"] = time.monotonic() - 0.02
+
+    stream._record_reconnect_recovery("BTCUSDT")
+    snapshot = stream.forensics_snapshot()
+
+    recovery = snapshot["reconnect_recovery_by_symbol"]["BTCUSDT"]
+    assert snapshot["reconnect_count"] == 1
+    assert recovery["count"] == 1
+    assert recovery["last_recovery_ms"] >= 10
+    assert recovery["pending"] is False
+    assert snapshot["books"] == {}
+    await stream.aclose()
