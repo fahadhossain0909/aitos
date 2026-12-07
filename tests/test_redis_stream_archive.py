@@ -108,7 +108,9 @@ async def test_archive_batch_does_not_trim_stream_in_same_pass(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_archive_batch_trims_when_retention_interval_is_due(tmp_path, monkeypatch):
+async def test_archive_batch_trims_when_retention_interval_is_due(
+    tmp_path, monkeypatch
+):
     monkeypatch.setattr(archive, "ROOT", tmp_path)
     monkeypatch.setattr(archive, "CURSOR_FILE", tmp_path / ".cursors.json")
 
