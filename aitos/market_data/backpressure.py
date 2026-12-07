@@ -105,10 +105,6 @@ class _IndexedDeque(Generic[T]):
         self._forget(token, item)
         return item
 
-    def token_for(self, item: T) -> int:
-        tokens = self._tokens_by_identity[id(item)]
-        return tokens if isinstance(tokens, int) else next(reversed(tokens))
-
     def __getitem__(self, index: int | slice):
         # Compatibility for diagnostics/tests that inspect the underlying queue.
         return list(self._items.values())[index]
@@ -134,7 +130,7 @@ class BoundedMarketQueue(Generic[T]):
         # backing store. OrderedDict adds O(1) removal of a known node while
         # keeping the queue's internal iteration values as raw T objects.
         self._queue._queue = _IndexedDeque()
-        self._coalesced_by_key: dict[object, tuple[T, int]] = {}
+        self._coalesced_by_key: OrderedDict[object, tuple[T, int]] = OrderedDict()
         self._coalesced_key_by_token: dict[int, object] = {}
         self.stats = QueueStats(capacity=capacity)
 
@@ -143,6 +139,7 @@ class BoundedMarketQueue(Generic[T]):
         if token is None:
             raise RuntimeError("queue did not expose the token for the appended item")
         self._coalesced_by_key[item_key] = (item, token)
+        self._coalesced_by_key.move_to_end(item_key)
         self._coalesced_key_by_token[token] = item_key
 
     def _unindex(self, item: T, token: int | None) -> None:
@@ -166,16 +163,29 @@ class BoundedMarketQueue(Generic[T]):
             self._queue.put_nowait(item)
         except asyncio.QueueFull:
             replaceable = can_replace or (lambda _queued: True)
-            queue_items = self._queue._queue
-            victim = next(
-                (queued for queued in queue_items if replaceable(queued)),
-                None,
-            )
+            victim: T | None = None
+            victim_token: int | None = None
+            # Coalesced latest-value items are the normal replaceable class for
+            # market-data ingress. Their FIFO index makes overflow eviction
+            # O(1) in the common case rather than scanning the whole queue.
+            for queued, token in self._coalesced_by_key.values():
+                if replaceable(queued):
+                    victim = queued
+                    victim_token = token
+                    self._queue._queue.remove_token(token)
+                    break
             if victim is None:
+                queue_items = self._queue._queue
+                victim = next(
+                    (queued for queued in queue_items if replaceable(queued)),
+                    None,
+                )
+                if victim is not None:
+                    victim_token = queue_items.remove(victim)
+            if victim is None or victim_token is None:
                 self.stats.dropped += 1
                 self.stats.depth = self._queue.qsize()
                 return False
-            victim_token = queue_items.remove(victim)
             self._unindex(victim, victim_token)
             self._queue.task_done()
             self.stats.dropped += 1
@@ -235,24 +245,6 @@ class BoundedMarketQueue(Generic[T]):
         hash(item_key)  # Fail clearly for unsupported, unhashable coalescing keys.
         replaceable = can_replace or (lambda _queued: True)
         existing = self._coalesced_by_key.get(item_key)
-        if existing is None:
-            # Compatibility for callers that inserted an item with put_nowait
-            # before switching to keyed coalescing. Normal gateway ticker
-            # ingress indexes its first item, so subsequent hot-path updates
-            # never enter this bounded one-time discovery scan.
-            existing_item = next(
-                (
-                    queued
-                    for queued in self._queue._queue
-                    if replaceable(queued) and key(queued) == item_key
-                ),
-                None,
-            )
-            if existing_item is not None:
-                existing = (
-                    existing_item,
-                    self._queue._queue.token_for(existing_item),
-                )
         if existing is not None and replaceable(existing[0]):
             existing_item, existing_token = existing
             self._queue._queue.remove_token(existing_token)
