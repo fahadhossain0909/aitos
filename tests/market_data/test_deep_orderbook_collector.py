@@ -60,7 +60,8 @@ async def test_deep_orderbook_store_batches_by_event_type():
         _event(MarketEventType.BOOK_SNAPSHOT, 2),
     ]
 
-    await store.persist_many(events)
+    await store.persist_many(events[:2])
+    await store.persist_many(events[2:])
 
     assert len(repository._client.inserts) == 2
     delta = next(
