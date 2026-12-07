@@ -466,6 +466,7 @@ class ScanCandidate:
     meta_accepted: bool | None = None
     meta_reason: str | None = None
     world_intelligence_shadow: dict[str, Any] = field(default_factory=dict)
+    market_snapshot_version: int | None = None
 
 
 def _volatility_fitness(
@@ -1158,10 +1159,10 @@ class OpportunityScanner(AITOSModule):
         return tick if tick is not None and tick > 0 else None
 
     def _live_market_data(
-        self, symbol: str
+        self, symbol: str, state=None
     ) -> tuple[list, Any, bool, bool, Any | None]:
-        """Return a consistent snapshot of fresh trades, book and order flow."""
-        state = self._live_cache.snapshot_immutable(symbol)
+        """Return fresh inputs from one immutable per-symbol snapshot."""
+        state = state or self._live_cache.snapshot_immutable(symbol)
         if state is None:
             return [], None, False, False, None
         now = datetime.now(timezone.utc)
@@ -1518,13 +1519,17 @@ class OpportunityScanner(AITOSModule):
                 },
             )
             return None
+        live_snapshot = self._live_cache.snapshot_immutable(symbol)
+        live_snapshot_version = (
+            live_snapshot.version if live_snapshot is not None else None
+        )
         (
             live_trades,
             live_book,
             live_trade_fresh,
             live_book_fresh,
             live_order_flow_features,
-        ) = self._live_market_data(symbol)
+        ) = self._live_market_data(symbol, live_snapshot)
         live_inputs_fresh = (
             live_trade_fresh
             and live_book_fresh
@@ -1922,6 +1927,7 @@ class OpportunityScanner(AITOSModule):
                             htf_diagnostics.get("ltf_score", structure_strength or 0.0)
                         ),
                         reason=f"mtf_rejected:{mtf_result.decision.reason}",
+                        market_snapshot_version=live_snapshot_version,
                     )
                     logger.info(
                         "entry rejected by six-timeframe adaptive policy",
@@ -1965,6 +1971,7 @@ class OpportunityScanner(AITOSModule):
                     regime=str(regime),
                     score=float(structure_strength or 0.0),
                     reason=f"mtf_analysis_error:{type(exc).__name__}",
+                    market_snapshot_version=live_snapshot_version,
                 )
                 logger.warning(
                     "entry blocked: multi-timeframe confirmation unavailable: %s",
@@ -1979,7 +1986,7 @@ class OpportunityScanner(AITOSModule):
                 )
                 return None
 
-        live_state = self._live_cache.snapshot(symbol)
+        live_state = live_snapshot
         _set_active_scan_stage("scanner_depth_and_liquidity_analysis")
         depth_events = (
             list(live_state.depth_event_history)
@@ -2598,6 +2605,7 @@ class OpportunityScanner(AITOSModule):
             trace_id=_ACTIVE_SCAN_TRACE_ID.get() or None,
             statistical_forecast=statistical_forecast,
             world_intelligence_shadow=world_intelligence_shadow,
+            market_snapshot_version=live_snapshot_version,
         )
         if amd_mtf_candles:
             object.__setattr__(candidate, "_aitos_mtf_candles", amd_mtf_candles)
@@ -3150,6 +3158,7 @@ class OpportunityScanner(AITOSModule):
         regime: str,
         score: float,
         reason: str,
+        market_snapshot_version: int | None = None,
     ) -> None:
         """Persist a rejected directional setup even when no candidate is emitted.
 
@@ -3170,6 +3179,7 @@ class OpportunityScanner(AITOSModule):
             regime=str(regime),
             scanned_at=_utc_now_iso(),
             trace_id=_ACTIVE_SCAN_TRACE_ID.get() or None,
+            market_snapshot_version=market_snapshot_version,
         )
         self.record_candidate_rejection(candidate, reason)
 
