@@ -28,7 +28,7 @@ def test_staging_rollback_preflight_requires_immutable_image_and_explicit_degrad
     assert '[[ "${ALLOW_DEGRADED_PREVIOUS_PAPER:-false}" == "true" ]]' in workflow
     assert "Explicit degraded-baseline override accepted" in workflow
     assert "rollback cannot be represented as a healthy service recovery" in workflow
-    assert "http://127.0.0.1:8092/ready?compact=market-data" in workflow
+    assert '"/ready?compact=market-data"' in workflow
 
 
 def test_rollback_skips_when_preflight_failed_before_runtime_mutation():
@@ -63,13 +63,13 @@ def test_paper_compose_liveness_probe_is_independent_of_market_data_readiness():
 
 
 def test_staging_paper_startup_waits_for_strict_readiness_after_process_liveness():
-    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+    script = (ROOT / "scripts" / "staging_soak_readiness.sh").read_text(
         encoding="utf-8"
     )
 
-    assert 'if [ "$PAPER_HEALTH" = healthy ]; then' in workflow
-    assert "http://127.0.0.1:8092/ready?compact=market-data" in workflow
-    assert "PAPER_READY=true" in workflow
+    assert 'if [ "$PAPER_HEALTH" = healthy ]; then' in script
+    assert 'http://127.0.0.1:8092/ready?compact=market-data' in script
+    assert "PAPER_READY=true" in script
 
 
 def test_paper_health_server_starts_before_durable_recovery_initialization():
