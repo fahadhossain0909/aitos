@@ -598,3 +598,34 @@ async def test_gateway_drops_retry_batch_when_original_event_age_expires():
     assert published == []
     assert gateway.snapshot()["publish_retry"]["depth"] == 0
     await asyncio.wait_for(gateway.queue._queue.join(), timeout=0.2)
+
+
+@pytest.mark.asyncio
+async def test_ticker_ingress_does_not_scan_queue_on_every_frame(monkeypatch):
+    """Ticker ingress must stay O(1) while the bounded queue has capacity."""
+    gateway = MarketDataGateway(
+        "binance",
+        "usd_m_futures",
+        lambda _: None,
+        GatewayConfig(queue_capacity=10_000),
+    )
+    gateway.begin_connect()
+    gateway.mark_connected()
+
+    def unexpected_coalescing(*_args, **_kwargs):
+        raise AssertionError("ticker hot path must not linearly scan the queue")
+
+    monkeypatch.setattr(gateway.queue, "put_coalesced_nowait", unexpected_coalescing)
+    for sequence in range(5_000):
+        assert gateway.accept(
+            _event(
+                MarketSource.WEBSOCKET,
+                sequence=sequence,
+                event_type=MarketEventType.TICKER,
+                symbol=f"COIN{sequence % 100}USDT",
+            )
+        )
+
+    assert gateway.queue.qsize() == 5_000
+    assert gateway.queue.stats.accepted == 5_000
+    assert gateway.queue.stats.coalesced == 0
