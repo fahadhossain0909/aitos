@@ -94,27 +94,34 @@ class DeepOrderBookCollector:
             except asyncio.TimeoutError:
                 continue
             batch = [first]
-            deadline = asyncio.get_running_loop().time() + self._batch_wait
-            while len(batch) < self._batch_size:
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    break
-                try:
-                    batch.append(
-                        await asyncio.wait_for(self._queue.get(), timeout=remaining)
-                    )
-                except asyncio.TimeoutError:
-                    break
-
             pending_groups: list[list[MarketEvent]] = []
-            for event in batch:
-                for group in pending_groups:
-                    if group[0].event_type is event.event_type:
-                        group.append(event)
-                        break
-                else:
-                    pending_groups.append([event])
             try:
+                deadline = asyncio.get_running_loop().time() + self._batch_wait
+                while len(batch) < self._batch_size:
+                    try:
+                        batch.append(self._queue.get_nowait())
+                        continue
+                    except asyncio.QueueEmpty:
+                        remaining = deadline - asyncio.get_running_loop().time()
+                        if remaining <= 0:
+                            break
+                    try:
+                        batch.append(
+                            await asyncio.wait_for(
+                                self._queue.get(), timeout=remaining
+                            )
+                        )
+                    except asyncio.TimeoutError:
+                        break
+
+                for event in batch:
+                    for group in pending_groups:
+                        if group[0].event_type is event.event_type:
+                            group.append(event)
+                            break
+                    else:
+                        pending_groups.append([event])
+
                 while pending_groups:
                     group = pending_groups[0]
                     while True:
@@ -124,9 +131,9 @@ class DeepOrderBookCollector:
                             # is not replayed as part of the retry.
                             await self._store.persist_many(group)
                             self._persisted_batches += 1
+                            pending_groups.pop(0)
                             for _ in group:
                                 self._queue.task_done()
-                            pending_groups.pop(0)
                             break
                         except asyncio.CancelledError:
                             raise
@@ -134,11 +141,14 @@ class DeepOrderBookCollector:
                             self._persist_errors += 1
                             await asyncio.sleep(self._retry_delay)
             except asyncio.CancelledError:
-                dropped = sum(len(group) for group in pending_groups)
-                self._shutdown_dropped += dropped
-                for group in pending_groups:
-                    for _ in group:
-                        self._queue.task_done()
+                uncompleted = (
+                    [event for group in pending_groups for event in group]
+                    if pending_groups
+                    else batch
+                )
+                self._shutdown_dropped += len(uncompleted)
+                for _ in uncompleted:
+                    self._queue.task_done()
                 raise
 
     def snapshot(self) -> dict[str, int | bool | list[str]]:
