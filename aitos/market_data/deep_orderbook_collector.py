@@ -106,21 +106,40 @@ class DeepOrderBookCollector:
                 except asyncio.TimeoutError:
                     break
 
-            try:
-                while True:
-                    try:
-                        await self._store.persist_many(batch)
-                        self._persisted_batches += 1
+            pending_groups: list[list[MarketEvent]] = []
+            for event in batch:
+                for group in pending_groups:
+                    if group[0].event_type is event.event_type:
+                        group.append(event)
                         break
-                    except asyncio.CancelledError:
-                        self._shutdown_dropped += len(batch)
-                        raise
-                    except Exception:
-                        self._persist_errors += 1
-                        await asyncio.sleep(self._retry_delay)
-            finally:
-                for _ in batch:
-                    self._queue.task_done()
+                else:
+                    pending_groups.append([event])
+            try:
+                while pending_groups:
+                    group = pending_groups[0]
+                    while True:
+                        try:
+                            # Keep each insert batch homogeneous. If a second
+                            # table write fails, a successful first table write
+                            # is not replayed as part of the retry.
+                            await self._store.persist_many(group)
+                            self._persisted_batches += 1
+                            for _ in group:
+                                self._queue.task_done()
+                            pending_groups.pop(0)
+                            break
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            self._persist_errors += 1
+                            await asyncio.sleep(self._retry_delay)
+            except asyncio.CancelledError:
+                dropped = sum(len(group) for group in pending_groups)
+                self._shutdown_dropped += dropped
+                for group in pending_groups:
+                    for _ in group:
+                        self._queue.task_done()
+                raise
 
     def snapshot(self) -> dict[str, int | bool | list[str]]:
         deep = self._store.snapshot()
