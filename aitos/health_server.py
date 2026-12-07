@@ -524,9 +524,15 @@ class HealthServer:
             logger.exception("data-flow metrics export failed")
 
     async def _on_app_startup(self, app: web.Application) -> None:
-        # Never hold up the HTTP listener while dependency checks run. The
-        # independent /live listener is already available; /ready remains
-        # fail-closed until a fresh snapshot and startup gate are healthy.
+        # The production Paper server starts fail-closed and never waits here;
+        # its independent /live listener is already available. Ready-by-default
+        # servers retain an initial snapshot before serving /health.
+        if self._startup_ready:
+            self._health_refresh_requested.clear()
+            try:
+                await self._refresh_health_snapshot()
+            except Exception:
+                logger.exception("initial health snapshot refresh failed")
         self._health_refresh_task = asyncio.create_task(
             self._health_refresh_loop(), name="aitos-health-refresh"
         )
