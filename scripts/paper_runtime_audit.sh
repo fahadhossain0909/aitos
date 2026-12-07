@@ -318,17 +318,22 @@ echo '--- Fail-closed market-data runtime acceptance ---'
 acceptance_health="$(mktemp)"
 acceptance_diagnostics="$(mktemp)"
 acceptance_runtime="$(mktemp)"
-if curl --silent --show-error --fail --max-time 10 "$HEALTH_URL" >"$acceptance_health" 2>/dev/null; then
+acceptance_http_code="$(curl --silent --show-error --max-time 10 -o "$acceptance_health" -w '%{http_code}' "$HEALTH_URL" 2>/dev/null || echo 000)"
+echo "Market-data acceptance health HTTP status: $acceptance_http_code"
+if [ -s "$acceptance_health" ]; then
+  # Preserve the response body even for HTTP 503. The acceptance evaluator
+  # must report the degraded modules and their latency evidence rather than
+  # misclassifying an available unhealthy response as missing health data.
   docker logs --since "${DIAGNOSTIC_LOG_MINUTES}m" --timestamps aitos-paper >"$acceptance_runtime" 2>&1 || true
   grep 'paper signal diagnostics' "$acceptance_runtime" >"$acceptance_diagnostics" || true
-  if command -v python3 >/dev/null 2>&1 && python3 scripts/paper_runtime_acceptance.py --health "$acceptance_health" --diagnostics "$acceptance_diagnostics" --runtime-log "$acceptance_runtime"; then
+  if command -v python3 >/dev/null 2>&1 && python3 scripts/paper_runtime_acceptance.py --health "$acceptance_health" --diagnostics "$acceptance_diagnostics" --runtime-log "$acceptance_runtime" --http-status "$acceptance_http_code"; then
     echo 'Market-data acceptance: PASS'
   else
     echo 'BLOCKER: market-data runtime acceptance gate failed or could not run.'
     blockers=$((blockers + 1))
   fi
 else
-  echo 'BLOCKER: could not retrieve health evidence for market-data acceptance.'
+  echo 'BLOCKER: no health response body was received for market-data acceptance.'
   blockers=$((blockers + 1))
 fi
 rm -f "$acceptance_health" "$acceptance_diagnostics" "$acceptance_runtime"
