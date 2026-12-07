@@ -511,6 +511,5 @@ async def test_health_snapshot_discards_inflight_registry_refresh():
 
     assert server._health_snapshot is None
     await server._refresh_health_snapshot()
-    assert {
-        item["module_id"] for item in server._health_snapshot or []
-    } == {"core", "late-module"}
+    snapshot = server._health_snapshot or []
+    assert {item["module_id"] for item in snapshot} == {"core", "late-module"}
