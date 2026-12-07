@@ -648,6 +648,8 @@ class MarketDataBus:
         recover_pending: bool = False,
         concurrency_class: str = "default",
     ) -> SubscriptionProtocol:
+        if concurrency_class not in {"default", "critical"}:
+            raise ValueError("concurrency_class must be 'default' or 'critical'")
         if (
             isinstance(max_in_flight, bool)
             or not isinstance(max_in_flight, int)
