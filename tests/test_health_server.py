@@ -487,7 +487,6 @@ async def test_health_server_registers_late_modules_and_keeps_readiness_fail_clo
     await client.close()
 
 
-
 @pytest.mark.asyncio
 async def test_health_snapshot_is_discarded_when_module_registry_changes_mid_refresh():
     refresh_started = asyncio.Event()
