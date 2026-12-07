@@ -1,283 +1,178 @@
 # AITOS Latency-Aware Architecture Redesign
 
-Status: implementation plan and engineering contract  
+Status: active engineering plan; acceptance evidence is required before completion  
 Base: `main` after merged PRs #271 and #265  
 Branch: `perf/latency-architecture-redesign-2026-12`
 
-## Goals
+## Objective
 
-Reduce avoidable internal latency and tail-latency variance without changing trading semantics, removing market calculations, weakening freshness checks, changing risk gates, or weakening durable acknowledgement.
+Reduce AITOS-owned latency and tail-latency variance without removing strategy calculations, weakening data freshness or sequence validation, changing risk decisions, or weakening durable acknowledgements.
 
-This is not a claim that exchange/network latency can be eliminated. The objective is to bound AITOS-owned work, isolate optional workloads, preserve deterministic market state, and make queueing/overload observable.
+Exchange/network latency cannot be eliminated. The engineering objective is to bound internal work, isolate optional workloads, preserve deterministic state, and make every queue and persistence boundary observable.
 
 ## Non-negotiable invariants
 
-1. No strategy feature is removed or silently approximated: AMT, liquidity, order flow, CVD, OFI, footprint, market structure, MTF, funding, OI, RL scoring, risk, and execution checks remain semantically intact.
-2. A decision consumes a coherent, timestamped market-state snapshot. A stale, sequence-invalid, or incomplete required input fails closed.
-3. Per-instrument order-book and trade state transitions remain ordered. Concurrency is allowed only across independent partitions or proven append-only/idempotent work.
-4. Durable Redis Stream entries are ACKed only after their required durable write succeeds. Queue saturation is explicit backpressure/retry, never silent loss.
-5. Optional analytics, funnel attribution, model learning, and diagnostics must not sit synchronously on the market-data ingest or trading decision critical path during normal operation. They use bounded queues with explicit overload policy and drain/recovery semantics.
-6. No staging VPS mutation until exact-head CI, immutable image identity, and rollback preflight pass. Paper-only staging acceptance; live execution is out of scope.
+1. AMT, liquidity, order flow, CVD, OFI, footprint, market structure, MTF, funding/OI context, RL scoring, risk and execution checks retain their existing semantics.
+2. Every decision consumes one coherent, timestamped per-symbol snapshot. Stale, sequence-invalid or incomplete required inputs fail closed.
+3. Mutable state transitions remain ordered per instrument. Concurrency is allowed only across independent symbols or proven append-only/idempotent work.
+4. Durable Redis entries are ACKed only after the required durable operation succeeds. Queue saturation is visible backpressure/retry, never silent loss.
+5. Optional learning, funnel projections and diagnostics do not block market-state ingestion or strategy calculations during normal operation.
+6. No VPS deployment or live execution from this branch. Staging requires exact-head CI, immutable image digest, rollback preflight and paper-only approval.
 
 ## Target topology
 
 ```text
-Binance WS / REST recovery
-        |
-        v
+Exchange WebSocket / REST recovery
+          |
+          v
 Managed transport + bounded ingress
-        |
-        v
-Normalize / validate / sequence-check / deduplicate
-        |
-        v
-Per-symbol canonical in-memory state
-  - trades and rolling windows
-  - order book and sequence
-  - depth-event history
-  - candle state
-  - funding/OI context with independent freshness
-        |
-        +-----------------------------+
-        |                             |
-        v                             v
-Trading/scanner critical path     Async distribution
-  coherent snapshot                 Redis Streams
-  deterministic features                |
-  AMT / CVD / OFI / footprint           +--> durable batch persistence
-  liquidity / MTF / RL                  +--> analytics / learning
-  risk / entry / exit                   +--> audit / diagnostics
-        |                               |
-        v                               v
-Execution handoff                  ClickHouse / SQLite / models
+          |
+          v
+Normalize -> validate -> sequence-check -> deduplicate
+          |
+          v
+Per-symbol canonical state (ordered, versioned)
+  trades / rolling windows / order book / candles
+  funding + OI context with independent freshness
+          |
+          +-------------------------------+
+          |                               |
+          v                               v
+Trading critical path                Async distribution
+coherent market snapshot                 Redis Streams
+deterministic feature calculation           |
+AMT / CVD / OFI / footprint                  +--> durable batch persistence
+liquidity / MTF / RL                         +--> learning / analytics
+risk / entry / exit                          +--> audit / diagnostics
+          |                                  |
+          v                                  v
+Execution handoff                       ClickHouse / SQLite / models
 ```
 
-Redis remains the cross-process transport and durable replay boundary. It is not required for every same-process hot-state read. ClickHouse remains historical analytics storage, not a synchronous dependency for market calculations.
+Redis is the cross-process transport and durable replay boundary, not a mandatory same-process read for every market-state access. ClickHouse is historical/analytical storage, not a synchronous dependency for a market calculation.
 
-## Findings confirmed in the current main snapshot
+## Code-level dependency and I/O inventory
 
-### F-01: Redis consumer adds a second idle delay after a blocking read
+| Stage | Main code boundary | Work that belongs here | Latency/durability rule |
+|---|---|---|---|
+| WebSocket receive and decode | `aitos/exchange/connect_raw_dynamic.py`, venue adapters | frame decode, normalization, source timestamps | no database or model I/O |
+| Canonical gateway | `aitos/market_data/gateway.py`, `backpressure.py` | freshness checks, bounded ingress, FIFO publication | critical events cannot be silently coalesced/dropped |
+| Redis transport | `aitos/eventbus/redis_bus.py`, `consumer_concurrency.py` | XADD, XREADGROUP, PEL reclaim, ACK/retry/DLQ | bounded prefetch; ACK after handler durability |
+| Semantic market bus | `aitos/market_data/bus.py`, `scanner_feed.py` | typed events and canonical scanner dispatch | preserve per-symbol order |
+| Live state | `aitos/intelligence/live_scanner.py`, `scanner.py` | rolling trade/book state, freshness and sequence | synchronous in-memory update only |
+| Scanner | `aitos/intelligence/scanner.py`, `scanner_cpu.py` | context cache, deterministic features, gates | no synchronous ClickHouse/SQLite in feature calculation |
+| CPU workers | `aitos/intelligence/scanner_cpu.py` | pure AMT/footprint/indicator calculations | bounded process pool; measure slot wait, compute and round trip separately |
+| Research/learning | `aitos/statistics/financial_ml_pipeline.py`, scanner Redis consumer | bars, labels and counterfactual markouts | durable consumer; ACK after SQLite/model commit |
+| Historical market persistence | `aitos/market_data/persistence_sink.py`, `aitos/data/repository.py` | bounded batching and ClickHouse writes | durable ACK after async insert flush |
+| Deep order-book archive | `deep_orderbook_collector.py`, `deep_orderbook.py` | raw deltas and checkpoints | bounded micro-batches; drain on shutdown |
+| Market OS telemetry | `aitos/data/market_os_persistence.py` | optional analytics projections | buffered, size/time flush |
+| Risk and execution journals | trading/execution repositories | authoritative intents, positions, fills and risk records | retain existing durability; do not batch without a separate correctness proof |
 
-`aitos/eventbus/consumer_concurrency.py` calls Redis `XREADGROUP` with `block=CONSUMER_BLOCK_MS` (100ms), then sleeps another `POLL_INTERVAL_SECONDS` (150ms) after an empty result. A real blocking Redis read already waits for the configured block interval and wakes immediately when data arrives. The extra sleep is therefore unnecessary idle latency and delays the next maintenance/read cycle. Remove only the post-empty-read sleep; retain the finite Redis block, retry backoff on errors, and idle sleep when a wildcard subscription has no known streams.
+### Queue and concurrency ownership
 
-### F-02: Scanner market-data fallback remains a serialized REST path
+- Gateway ingress is bounded by `GatewayConfig.queue_capacity`; publication batches are bounded by `publish_batch_size` and `publish_batch_window_seconds`.
+- Redis consumer reads are bounded by `max_in_flight` and a process-wide concurrency cap. A reserved critical class prevents bulk consumers from occupying every Redis processing slot.
+- Scanner CPU work is bounded by a loop-scoped semaphore and a spawned process pool. Worker count is capped by CPU headroom.
+- Canonical market persistence and Market OS telemetry use bounded queues and size/time batching.
+- Deep order-book collection uses a bounded queue and batches homogeneous delta/checkpoint inserts.
+- Every durable consumer must retain pending work until its commit succeeds. In-memory-only telemetry queues must expose their shutdown/drop policy.
 
-`aitos/intelligence/scanner.py` uses live trades/book when fresh, but when one side is stale it may await REST trades and then REST order book sequentially. A per-symbol cooldown suppresses repeated attempts, and live mode fails closed. The architecture follow-up should replace repeated scanner-triggered recovery with a shared, independently scheduled recovery/cache service while preserving the live freshness gate and never treating REST snapshots as current WebSocket state.
+## Findings and fixes
 
-### F-03: Scanner decision path awaits diagnostic persistence
+### F-01 — Redundant delay after Redis blocking read
 
-Before redesign, `_record_funnel` performed sequential thread-pool/SQLite writes to both the directional-funnel projection and authoritative decision-outcome ledger. The new path keeps the decision-outcome ledger awaited before the scan returns, while the optional directional-funnel projection uses a bounded lifecycle-managed queue. This preserves durable decision attribution while removing one optional SQLite write from the decision path.
+The consumer previously waited for Redis `XREADGROUP BLOCK` and then slept again after an empty result. The extra sleep was redundant and delayed the next read. It has been removed; finite blocking reads and error-only retry backoff remain.
 
-### F-04: Live trade acceptance awaits multiple analytics writes
+### F-02 — Scanner REST recovery fan-out
 
-Before redesign, `OpportunityScanner.accept_live_trade` awaited separate thread-pool operations for FinancialML ingestion, price observation, label reconciliation, and candidate markout reconciliation. The callback now only updates canonical live state. Research work runs in a dedicated Redis Stream consumer group, created at the live tail on first use with pending-entry recovery on restart; the consumer ACK follows successful SQLite/model processing. Event IDs make FinancialML ingestion idempotent, and per-stream event order is preserved.
+When both WebSocket trade and book feeds are stale in paper mode, independent REST trade and order-book calls now run concurrently. Single-feed fallback remains a single request and live mode remains fail-closed. This is only a partial fix: recovery is still scanner-triggered rather than owned by a shared per-symbol coordinator.
 
-### F-05: ClickHouse analytics writes include singleton insert paths
+### F-03 — Scanner diagnostic persistence on the decision path
 
-`MarketDataRepository.save_live_analytics_event` issues a one-row insert. Other domain methods may intentionally use immediate durable semantics. Inventory every caller and classify by durability/latency contract before routing eligible telemetry through a shared batch writer. Do not batch OMS, order, risk, or execution-critical durable records without a separate correctness design.
+The authoritative decision-outcome ledger remains awaited before the scan returns. Optional directional-funnel projection runs on a bounded ordered queue with queue-wait/processing telemetry and graceful drain. This intentionally preserves decision audit durability.
 
-### F-06: CPU process isolation is bounded, but serialization and queue time matter
+### F-04 — Per-trade research work on the live callback
 
-`scanner_cpu.py` uses a spawned process pool and loop-scoped semaphore. It already records slot wait, worker compute, and round-trip overhead. Future tuning must use these separate distributions; increasing worker count without CPU headroom and serialization benchmarks is not an acceptable optimization.
+The scanner's direct live-trade callback now updates canonical in-memory state and does not run FinancialML/markout SQLite work. Research processing runs in the `scanner-financial-ml-v1` Redis consumer group. New groups start at the live tail; existing groups reclaim pending entries after restart; ACK follows successful SQLite/model work. Event IDs provide FinancialML ingestion idempotency.
 
+### F-05 — Feature-cache identity omitted a calculation input
 
-### Implemented in the current redesign branch
+The scanner feature cache originally included candle, trade, book, flow and parameter signatures but omitted the previous AMT volume profile. That profile is an input to value migration classification. It is now included in the cache identity and read under the per-symbol lock. A regression test changes only the previous profile and verifies invalidation. Full recorded-replay equivalence is still required.
 
-- The Redis consumer no longer adds a second application sleep after an empty `XREADGROUP BLOCK` response; the finite Redis block remains the idle wait, and Redis error backoff remains unchanged.
-- `OpportunityScanner.accept_live_trade` now updates canonical live state only. FinancialML ingestion, price observation, label reconciliation, and candidate markouts run through the dedicated `scanner-financial-ml-v1` Redis consumer group. The group starts at the stream tail when first created, but `recover_pending=True` preserves pending-entry replay on restart; handler completion (including SQLite/model work) precedes Redis ACK. Shutdown cancels and awaits the consumer before closing its stores.
-- Optional directional-funnel projection now uses a separate bounded, ordered queue with queue-wait and processing p50/p95/max telemetry. The authoritative decision-outcome ledger remains awaited before the scanner returns. Shutdown drains the projection queue before closing its store; queue depth, capacity, enqueued, persisted, and error counters are exposed in scanner health.
-- Regression tests cover the blocking-read delay, durable research-consumer ACK semantics, live callback isolation, funnel projection decoupling, and scanner feature-cache invalidation. These changes do not alter feature values, market-state update ordering, freshness gates, risk checks, or durable Redis ACK behavior.
-- When both WebSocket trades and book are unavailable in paper-mode fallback, the independent REST trades and REST order-book requests now execute concurrently. Single-feed fallback remains a single request; live-mode stale-data rejection and the one-second per-symbol fallback cooldown are unchanged. This reduces serialized network wait but does not yet replace scanner-triggered fallback with a shared recovery coordinator.
-- Scanner feature bundles are now memoized by the full bounded candle/trade/book snapshot signature plus flow and feature parameters, with a per-symbol lock to coalesce concurrent identical scans. Cache hits are allowed only for `websocket_live_state`; REST fallback results always recompute and never become live-state cache entries. The cache is one entry per configured symbol and exposes hit/miss counts. Differential tests still need to establish full numeric equivalence across recorded production replay fixtures.
+### F-06 — Deep order-book persistence used singleton inserts and unsafe stop
+
+The deep collector previously inserted each delta/checkpoint individually and cancelled the writer at stop, potentially abandoning accepted queue entries. The store now supports homogeneous batch inserts with ClickHouse async-insert flush confirmation. The collector performs bounded size/time micro-batching and drains on stop; shutdown timeout/drop counts are observable. Delta and checkpoint batches are retried independently so a failure in one table does not replay an already successful other-table batch.
+
+### F-07 — Shared Redis consumer semaphore could starve live state
+
+All consumers previously competed for one process-wide semaphore. A slow persistence handler could occupy every permit while the canonical scanner feed waited. Consumers now have `default` and `critical` concurrency classes plus a global cap. A reserved portion of the configured budget is available to critical live-state consumers; persistence and research remain in the default class. The canonical scanner feed and live scanner subscriptions use the critical class.
+
+### F-08 — CPU isolation is bounded but serialization still matters
+
+The scanner uses a spawned process pool with bounded concurrency and separate slot-wait, worker-compute and round-trip measurements. The round trip includes serialization and executor scheduling; it must not be reported as pure compute. No worker-count increase is justified without representative 2-vCPU/8-GB profiling.
+
+### F-09 — ClickHouse write-path classification is incomplete
+
+The canonical market persistence sink and Market OS telemetry already batch eligible events. Deep order-book archival is now batched. Several domain stores still use immediate one-row inserts; they must be classified individually. OMS, position, risk, execution and journal writes remain excluded from generic batching until transaction/idempotency semantics are proven.
 
 ## Required workstreams
 
-### P0 — Dependency and critical-path inventory
-- Generate call graph from WebSocket callback to canonical state, scanner, decision, risk, and execution.
-- Inventory all awaits, Redis calls, REST calls, ClickHouse/SQLite/Postgres writes, thread/process submissions, locks, serialization, and logging in those paths.
-- Label each operation: required synchronous, required async, optional async, durable async.
-- Map queue ownership, capacity, producer/consumer count, retry, ACK boundary, and shutdown semantics.
+### P0 — Complete dependency and I/O inventory
+- [x] Identify the primary WebSocket -> gateway -> Redis -> scanner-feed -> canonical state -> scanner -> decision/risk/execution boundaries.
+- [ ] Produce a complete call graph for every live/paper entry path, including all await, lock, serialization, logging and persistence calls.
+- [ ] Classify every operation as critical synchronous, critical async, optional async or durable async.
+- [ ] Document every queue's capacity, owner, producers/consumers, retry, ACK and shutdown semantics.
 
 ### P1 — Scanner and feature-state redesign
-- Publish immutable, versioned per-symbol snapshots.
-- Separate market-state freshness from slow context freshness.
-- Cache funding/OI/klines by their own freshness cadence.
-- Use a shared REST recovery coordinator rather than scanner fan-out.
-- Reuse incremental feature state only where reference-equivalence tests prove correctness.
-- Keep full recomputation/reconciliation for rolling-window eviction, correction, and drift detection.
-- Partition CPU work by independent symbol; bound serialization, process count, and queue wait.
+- [ ] Publish immutable, versioned per-symbol market snapshots consumed atomically by scanner/risk/execution.
+- [ ] Separate market-state freshness from funding/OI/kline context freshness.
+- [ ] Centralize REST recovery per symbol and coalesce concurrent requests.
+- [x] Add content-addressed feature-bundle caching for identical WebSocket snapshots and include previous AMT profile in the cache identity.
+- [ ] Add golden replay equivalence for AMT, CVD, OFI, footprint, liquidity, ATR, market structure, MTF, direction and risk.
+- [ ] Preserve full recomputation/reconciliation for rolling-window eviction, corrections, sequence gaps and drift.
 
 ### P2 — Redis Event Bus
-- Remove the unnecessary post-XREADGROUP idle sleep (implemented in this branch).
-- Support durable tail-start subscriptions: new consumer groups begin at `# AITOS Latency-Aware Architecture Redesign
-
-Status: implementation plan and engineering contract  
-Base: `main` after merged PRs #271 and #265  
-Branch: `perf/latency-architecture-redesign-2026-12`
-
-## Goals
-
-Reduce avoidable internal latency and tail-latency variance without changing trading semantics, removing market calculations, weakening freshness checks, changing risk gates, or weakening durable acknowledgement.
-
-This is not a claim that exchange/network latency can be eliminated. The objective is to bound AITOS-owned work, isolate optional workloads, preserve deterministic market state, and make queueing/overload observable.
-
-## Non-negotiable invariants
-
-1. No strategy feature is removed or silently approximated: AMT, liquidity, order flow, CVD, OFI, footprint, market structure, MTF, funding, OI, RL scoring, risk, and execution checks remain semantically intact.
-2. A decision consumes a coherent, timestamped market-state snapshot. A stale, sequence-invalid, or incomplete required input fails closed.
-3. Per-instrument order-book and trade state transitions remain ordered. Concurrency is allowed only across independent partitions or proven append-only/idempotent work.
-4. Durable Redis Stream entries are ACKed only after their required durable write succeeds. Queue saturation is explicit backpressure/retry, never silent loss.
-5. Optional analytics, funnel attribution, model learning, and diagnostics must not sit synchronously on the market-data ingest or trading decision critical path during normal operation. They use bounded queues with explicit overload policy and drain/recovery semantics.
-6. No staging VPS mutation until exact-head CI, immutable image identity, and rollback preflight pass. Paper-only staging acceptance; live execution is out of scope.
-
-## Target topology
-
-```text
-Binance WS / REST recovery
-        |
-        v
-Managed transport + bounded ingress
-        |
-        v
-Normalize / validate / sequence-check / deduplicate
-        |
-        v
-Per-symbol canonical in-memory state
-  - trades and rolling windows
-  - order book and sequence
-  - depth-event history
-  - candle state
-  - funding/OI context with independent freshness
-        |
-        +-----------------------------+
-        |                             |
-        v                             v
-Trading/scanner critical path     Async distribution
-  coherent snapshot                 Redis Streams
-  deterministic features                |
-  AMT / CVD / OFI / footprint           +--> durable batch persistence
-  liquidity / MTF / RL                  +--> analytics / learning
-  risk / entry / exit                   +--> audit / diagnostics
-        |                               |
-        v                               v
-Execution handoff                  ClickHouse / SQLite / models
-```
-
-Redis remains the cross-process transport and durable replay boundary. It is not required for every same-process hot-state read. ClickHouse remains historical analytics storage, not a synchronous dependency for market calculations.
-
-## Findings confirmed in the current main snapshot
-
-### F-01: Redis consumer adds a second idle delay after a blocking read
-
-`aitos/eventbus/consumer_concurrency.py` calls Redis `XREADGROUP` with `block=CONSUMER_BLOCK_MS` (100ms), then sleeps another `POLL_INTERVAL_SECONDS` (150ms) after an empty result. A real blocking Redis read already waits for the configured block interval and wakes immediately when data arrives. The extra sleep is therefore unnecessary idle latency and delays the next maintenance/read cycle. Remove only the post-empty-read sleep; retain the finite Redis block, retry backoff on errors, and idle sleep when a wildcard subscription has no known streams.
-
-### F-02: Scanner market-data fallback remains a serialized REST path
-
-`aitos/intelligence/scanner.py` uses live trades/book when fresh, but when one side is stale it may await REST trades and then REST order book sequentially. A per-symbol cooldown suppresses repeated attempts, and live mode fails closed. The architecture follow-up should replace repeated scanner-triggered recovery with a shared, independently scheduled recovery/cache service while preserving the live freshness gate and never treating REST snapshots as current WebSocket state.
-
-### F-03: Scanner decision path awaits diagnostic persistence
-
-Before redesign, `_record_funnel` performed sequential thread-pool/SQLite writes to both the directional-funnel projection and authoritative decision-outcome ledger. The new path keeps the decision-outcome ledger awaited before the scan returns, while the optional directional-funnel projection uses a bounded lifecycle-managed queue. This preserves durable decision attribution while removing one optional SQLite write from the decision path.
-
-### F-04: Live trade acceptance awaits multiple analytics writes
-
-Before redesign, `OpportunityScanner.accept_live_trade` awaited separate thread-pool operations for FinancialML ingestion, price observation, label reconciliation, and candidate markout reconciliation. The callback now only updates canonical live state. Research work runs in a dedicated Redis Stream consumer group, created at the live tail on first use with pending-entry recovery on restart; the consumer ACK follows successful SQLite/model processing. Event IDs make FinancialML ingestion idempotent, and per-stream event order is preserved.
-
-### F-05: ClickHouse analytics writes include singleton insert paths
-
-`MarketDataRepository.save_live_analytics_event` issues a one-row insert. Other domain methods may intentionally use immediate durable semantics. Inventory every caller and classify by durability/latency contract before routing eligible telemetry through a shared batch writer. Do not batch OMS, order, risk, or execution-critical durable records without a separate correctness design.
-
-### F-06: CPU process isolation is bounded, but serialization and queue time matter
-
-`scanner_cpu.py` uses a spawned process pool and loop-scoped semaphore. It already records slot wait, worker compute, and round-trip overhead. Future tuning must use these separate distributions; increasing worker count without CPU headroom and serialization benchmarks is not an acceptable optimization.
-
-
-### Implemented in the current redesign branch
-
-- The Redis consumer no longer adds a second application sleep after an empty `XREADGROUP BLOCK` response; the finite Redis block remains the idle wait, and Redis error backoff remains unchanged.
-- `OpportunityScanner.accept_live_trade` now updates canonical live state only. FinancialML ingestion, price observation, label reconciliation, and candidate markouts run through the dedicated `scanner-financial-ml-v1` Redis consumer group. The group starts at the stream tail when first created, but `recover_pending=True` preserves pending-entry replay on restart; handler completion (including SQLite/model work) precedes Redis ACK. Shutdown cancels and awaits the consumer before closing its stores.
-- Optional directional-funnel projection now uses a separate bounded, ordered queue with queue-wait and processing p50/p95/max telemetry. The authoritative decision-outcome ledger remains awaited before the scanner returns. Shutdown drains the projection queue before closing its store; queue depth, capacity, enqueued, persisted, and error counters are exposed in scanner health.
-- Regression tests cover the blocking-read delay, durable research-consumer ACK semantics, live callback isolation, funnel projection decoupling, and scanner feature-cache invalidation. These changes do not alter feature values, market-state update ordering, freshness gates, risk checks, or durable Redis ACK behavior.
-- When both WebSocket trades and book are unavailable in paper-mode fallback, the independent REST trades and REST order-book requests now execute concurrently. Single-feed fallback remains a single request; live-mode stale-data rejection and the one-second per-symbol fallback cooldown are unchanged. This reduces serialized network wait but does not yet replace scanner-triggered fallback with a shared recovery coordinator.
-- Scanner feature bundles are now memoized by the full bounded candle/trade/book snapshot signature plus flow and feature parameters, with a per-symbol lock to coalesce concurrent identical scans. Cache hits are allowed only for `websocket_live_state`; REST fallback results always recompute and never become live-state cache entries. The cache is one entry per configured symbol and exposes hit/miss counts. Differential tests still need to establish full numeric equivalence across recorded production replay fixtures.
-
-## Required workstreams
-
-### P0 — Dependency and critical-path inventory
-- Generate call graph from WebSocket callback to canonical state, scanner, decision, risk, and execution.
-- Inventory all awaits, Redis calls, REST calls, ClickHouse/SQLite/Postgres writes, thread/process submissions, locks, serialization, and logging in those paths.
-- Label each operation: required synchronous, required async, optional async, durable async.
-- Map queue ownership, capacity, producer/consumer count, retry, ACK boundary, and shutdown semantics.
-
-### P1 — Scanner and feature-state redesign
-- Publish immutable, versioned per-symbol snapshots.
-- Separate market-state freshness from slow context freshness.
-- Cache funding/OI/klines by their own freshness cadence.
-- Use a shared REST recovery coordinator rather than scanner fan-out.
-- Reuse incremental feature state only where reference-equivalence tests prove correctness.
-- Keep full recomputation/reconciliation for rolling-window eviction, correction, and drift detection.
-- Partition CPU work by independent symbol; bound serialization, process count, and queue wait.
-
-### P2 — Redis Event Bus
-, while existing groups reclaim their pending entries on restart (`recover_pending=True`). Default live-only subscriptions retain their existing skip-pending semantics.
-- Keep bounded block reads and error-only exponential backoff.
-- Preserve per-stream ordering for mutable state.
-- Permit bounded same-stream concurrency only for idempotent append-only handlers with tests.
-- Bound global in-flight work and PEL prefetch.
-- Track read wait, handler, semaphore wait, ACK, pending age, stream lag, retries, and DLQ separately.
+- [x] Remove the redundant post-XREADGROUP sleep.
+- [x] Support live-tail creation with pending-entry recovery for existing durable consumer groups.
+- [x] Reserve processing capacity for critical live-state consumers while keeping a global concurrency cap.
+- [ ] Verify per-symbol order under retries, reclaim, reconnect and concurrent consumers with real Redis tests.
+- [ ] Add queue wait, PEL age/size, stream lag, read, handler, semaphore wait, ACK, retry and DLQ p50/p95/p99/max metrics.
 
 ### P3 — Persistence and ClickHouse
-- Classify every write path by durability and consumer.
-- Bulk-write eligible market telemetry with bounded queue and size/time flush.
-- Keep durable ACK after ClickHouse commit.
-- Keep order/position/risk journals on their existing durable contract unless separately redesigned.
-- Measure queue wait, batch fill, client round trip, server insert, async flush, merge backlog, part creation, disk I/O, and query contention.
-- Benchmark batch sizes and flush windows on representative event rates.
+- [x] Preserve ACK-after-ClickHouse-flush for canonical market persistence.
+- [x] Batch Market OS telemetry and canonical market persistence using existing bounded writers.
+- [x] Batch deep order-book delta/checkpoint inserts and drain on graceful shutdown.
+- [ ] Inventory every ClickHouse insert call and classify durability before moving any additional writer.
+- [ ] Correlate client round-trip with server query log, async insert flush, merge backlog, part creation, disk I/O and query contention.
+- [ ] Benchmark batch sizes/flush windows under representative BTC/LTC trade/depth load.
 
 ### P4 — Market-data gateway and state
-- Preserve FIFO ordering per symbol and sequence.
-- Bound ingress and expose queue saturation.
-- Isolate trade, depth, ticker, and slow context refresh workloads.
-- Reconnect with jittered backoff and bounded recovery.
-- Validate snapshot/delta sequence and recover state before marking it fresh.
+- [x] Retain bounded ingress, freshness checks, sequence-aware event policy and publication batching in the gateway.
+- [x] Isolate critical scanner feed consumers from default/bulk Redis consumers.
+- [ ] Verify FIFO per symbol across reconnect and recovery; prove depth sequence gap handling before freshness resumes.
+- [ ] Add controlled reconnect/jitter and recovery-time evidence for all active venue adapters.
 
 ### P5 — Calculation equivalence
-- Build golden replay fixtures from captured/reproducible event streams.
-- Compare reference and optimized values for AMT, CVD, OFI, footprint, liquidity, ATR, market structure, MTF, direction, risk, and execution constraints.
-- Define numeric tolerances and exact semantic equality for discrete decisions.
-- Test duplicate, late, out-of-order, gap, correction, and rolling-window eviction cases.
+- [x] Add cache invalidation tests for candle, trade, book and previous AMT profile changes.
+- [ ] Build reproducible golden fixtures from captured/replayable market streams.
+- [ ] Compare optimized and reference outputs within numeric tolerances; require exact equality for discrete gates/directions.
+- [ ] Test duplicate, late, out-of-order, gap, correction and rolling-window eviction cases.
 
 ### P6 — Runtime isolation and acceptance
-- Profile Paper, scanner, Redis, ClickHouse, learning, and maintenance CPU/memory/I/O separately.
-- Measure event-loop lag, scheduler delay, process-pool queue wait, Redis RTT/server time, ClickHouse queue/write/merge latency, WebSocket ping/reconnect, and data freshness.
-- Report p50/p95/p99/max and sample count; never use average alone.
-- Run exact-image paper staging soak only after exact-head CI and rollback preflight.
-- No live execution or unapproved VPS configuration changes.
+- [x] Expose scanner process-pool slot wait, compute and round-trip timing.
+- [ ] Profile Paper, scanner, Redis, ClickHouse, learning and maintenance CPU/memory/I/O separately.
+- [ ] Measure event-loop lag, scheduler delay, Redis RTT vs server execution, ClickHouse insert/merge pressure, WebSocket reconnect and data freshness.
+- [ ] Report p50/p95/p99/max with sample count under a representative paper workload.
+- [ ] Run exact-head CI and paper-only staging soak with exact immutable image SHA and rollback proof.
 
 ## Acceptance gates
 
-- No regression in golden calculation fixtures or trading decision semantics.
-- No stale/sequence-invalid data reaches a trade decision.
-- No durable event is ACKed before durable commit.
-- Queue saturation is visible and follows the documented backpressure policy.
-- Per-symbol order is preserved.
-- Event-loop lag, scanner stage latency, Redis consumer lag, persistence queue wait, ClickHouse insert/merge pressure, WebSocket reconnects, and freshness all have p50/p95/p99/max evidence.
-- Exact-head CI is fully green; skipped/unrun workflows are not counted as passes.
-- Staging deployment image digest exactly matches the validated commit and rollback image is present.
-- Paper-only soak passes all strict runtime/data/latency gates.
-
-## Implementation status
-
-- [x] Verify PR #271 merged into PR #265 branch and PR #265 merged into main.
-- [x] Create a clean redesign branch from the main merge commit.
-- [x] Remove the redundant post-blocking-read consumer sleep.
-- [ ] Complete call-graph and I/O dependency inventory.
-- [x] Move optional directional-funnel diagnostics behind a bounded queue while retaining synchronous durable decision-ledger writes.
-- [x] Move per-trade learning/markout work to a durable Redis consumer group with ACK-after-commit.
-- [ ] Centralize REST recovery and immutable market snapshots.
-- [ ] Audit and batch eligible ClickHouse analytics writes.
-- [ ] Complete gateway/state queue and ordering audit.
-- [ ] Complete differential calculation replay suite.
-- [ ] Complete CPU/I/O isolation benchmarks and exact-image staging soak.
-
-The checklist is deliberately honest: a source change is not considered complete until tests, CI, and the relevant runtime evidence pass.
+- No regression in golden calculation fixtures or discrete trading decisions.
+- No stale/sequence-invalid data reaches a decision.
+- No durable event is ACKed before its required durable commit.
+- Queue saturation and shutdown drops are visible; accepted durable work is drained or remains recoverable.
+- Per-symbol state order is preserved.
+- Event-loop, scanner, Redis, persistence, ClickHouse and WebSocket metrics have p50/p95/p99/max evidence.
+- Exact-head CI is fully green; skipped/unrun workflows are not passes.
+- Staging image digest matches the validated commit and a rollback image is available.
+- Paper-only soak passes strict runtime/data/latency gates. Live execution is out of scope.
