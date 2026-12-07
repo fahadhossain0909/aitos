@@ -228,13 +228,14 @@ class MarketDataGateway:
             MarketEventType.BOOK_DELTA,
             MarketEventType.BOOK_SNAPSHOT,
         }
-        # Do not scan the entire queue for every ticker frame. The old
-        # coalescing path performed a linear deque search (and linear removal)
-        # on the event-loop thread for every symbol update, making the hot path
-        # O(queue_depth) even when the queue was not full. Prefer the O(1)
-        # append path; latest-wins replacement is still applied on overflow.
-        # Sequence-critical book events and trades remain protected.
-        accepted = self.queue.put_latest_nowait(event, can_replace=can_replace)
+        if event.event_type == MarketEventType.TICKER:
+            accepted = self.queue.put_coalesced_nowait(
+                event,
+                key=lambda queued: str(queued.symbol or "").upper(),
+                can_replace=can_replace,
+            )
+        else:
+            accepted = self.queue.put_latest_nowait(event, can_replace=can_replace)
         if accepted:
             self.health.record_accept()
             symbol = self._data_flow_symbol(event)
