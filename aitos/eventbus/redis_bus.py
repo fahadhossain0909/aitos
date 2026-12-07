@@ -421,7 +421,7 @@ class EventBus(AITOSModule):
         samples: deque[float] | deque[int],
     ) -> dict[str, float | int | None]:
         if not samples:
-            return {"count": 0, "p50": None, "p95": None, "max": None}
+            return {"count": 0, "p50": None, "p95": None, "p99": None, "max": None}
         ordered = sorted(samples)
 
         def percentile(fraction: float) -> float | int:
@@ -434,6 +434,7 @@ class EventBus(AITOSModule):
             "count": len(ordered),
             "p50": round(float(percentile(0.50)), 3),
             "p95": round(float(percentile(0.95)), 3),
+            "p99": round(float(percentile(0.99)), 3),
             "max": round(float(ordered[-1]), 3),
         }
 
