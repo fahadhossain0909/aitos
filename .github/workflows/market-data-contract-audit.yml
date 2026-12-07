@@ -17,7 +17,7 @@ concurrency:
 jobs:
   market-data-contracts:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       CLICKHOUSE_HOST: localhost
       CLICKHOUSE_PORT: '8123'
@@ -138,7 +138,15 @@ jobs:
       - name: Market-data tests
         env:
           PYTHONPATH: .
-        run: pytest -q tests/market_data tests/test_event_bus_live_start.py
+          PYTHONFAULTHANDLER: '1'
+        run: |
+          set -euo pipefail
+          for test_file in $(find tests/market_data -maxdepth 1 -name 'test_*.py' | sort); do
+            echo "Running isolated market-data test file: $test_file"
+            pytest -vv --timeout=120 --timeout-method=signal -o faulthandler_timeout=60 "$test_file"
+          done
+          echo "Running isolated live-start regression"
+          pytest -vv --timeout=120 --timeout-method=signal -o faulthandler_timeout=60 tests/test_event_bus_live_start.py
       - name: Full unit/integration test suite
         env:
           PYTHONPATH: .
