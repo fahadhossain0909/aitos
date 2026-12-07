@@ -362,6 +362,16 @@ jobs:
           username: ${{ secrets.DEPLOY_USER }}
           key_path: /tmp/aitos_staging_key
           command_timeout: 100m
+      - name: Wait for Paper readiness and persist soak baseline
+        id: staging_readiness
+        uses: appleboy/ssh-action@v1.2.5
+        env:
+          SOAK_DURATION_SECONDS: ${{ inputs.test_profile == 'smoke' && '300' || inputs.test_profile == 'standard' && '1800' || '5400' }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
+          command_timeout: 15m
           envs: SOAK_DURATION_SECONDS
           script: |
             set -Eeuo pipefail
@@ -461,6 +471,35 @@ jobs:
               printf 'baseline_restart_count %s=%s\n' "$container" "${BASELINE_RESTARTS[$container]}" | tee -a "$REPORT"
             done
             echo "Paper health endpoint is ready; beginning ${DURATION_MINUTES}-minute observation." | tee -a "$REPORT"
+            STATE_FILE="$HOME/aitos-staging-audit/soak-state.env"
+            printf 'DURATION_SECONDS=%s\nSTART=%s\nDEADLINE=%s\n' "$DURATION_SECONDS" "$START" "$DEADLINE" > "$STATE_FILE"
+            for container in "${!BASELINE_RESTARTS[@]}"; do
+              printf 'BASELINE_RESTARTS[%q]=%q\n' "$container" "${BASELINE_RESTARTS[$container]}" >> "$STATE_FILE"
+            done
+            echo "Soak baseline persisted for the observation step." | tee -a "$REPORT"
+
+      - name: Run staging soak observation
+        id: staging_soak
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
+          command_timeout: 100m
+          script: |
+            set -Eeuo pipefail
+            cd /opt/aitos-staging
+            mkdir -p "$HOME/aitos-staging-audit"
+            REPORT="$HOME/aitos-staging-audit/soak.txt"
+            STATE_FILE="$HOME/aitos-staging-audit/soak-state.env"
+            test -s "$STATE_FILE" || { echo "Missing persisted soak baseline: $STATE_FILE"; exit 1; }
+            declare -A BASELINE_RESTARTS
+            source "$STATE_FILE"
+            REDIS_PASSWORD="$(sed -n 's/^REDIS_PASSWORD=//p' .env | tail -n 1)"
+            CLICKHOUSE_USER="$(sed -n 's/^CLICKHOUSE_USER=//p' .env | tail -n 1)"
+            CLICKHOUSE_USER="${CLICKHOUSE_USER:-default}"
+            CLICKHOUSE_PASSWORD="$(sed -n 's/^CLICKHOUSE_PASSWORD=//p' .env | tail -n 1)"
+            CYCLE=0
             ACCEPTANCE_STATUS=0
             while [ "$(date +%s)" -lt "$DEADLINE" ]; do
               CYCLE=$((CYCLE + 1))
@@ -723,6 +762,7 @@ jobs:
               fi
             done
             printf '\nSOAK_COMPLETE=true profile=%s requested_duration_seconds=%s cycles=%s elapsed_seconds=%s completed_at=%s\n' "${{ inputs.test_profile }}" "$DURATION_SECONDS" "$CYCLE" "$(( $(date +%s) - START ))" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | tee -a "$REPORT"
+
 
       - name: Capture staging startup diagnostics
         if: always()
