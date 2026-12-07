@@ -131,3 +131,36 @@ async def test_websocket_reconnect_invalidates_pre_disconnect_book_state():
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+def test_orderbook_snapshot_price_index_stays_consistent_after_updates_and_pruning():
+    bids = tuple((1000.0 - index, 1.0) for index in range(20))
+    asks = tuple((1001.0 + index, 1.0) for index in range(20))
+    book = LocalOrderBook("BTCUSDT", max_levels=20)
+    book.seed(
+        OrderBookSnapshot(
+            symbol="BTCUSDT",
+            bids=bids,
+            asks=asks,
+            last_update_id=800,
+            timestamp=datetime.now(timezone.utc),
+        )
+    )
+
+    bid_updates = tuple((1100.0 + index, 2.0) for index in range(10))
+    ask_updates = tuple((900.0 + index, 2.0) for index in range(10))
+    snapshot = book.apply(
+        DepthUpdate(801, 801, 800, bid_updates, ask_updates, 1000)
+    )
+
+    assert snapshot is not None
+    assert snapshot.bids == tuple(
+        sorted(book._bids.items(), key=lambda item: item[0], reverse=True)[:20]
+    )
+    assert snapshot.asks == tuple(
+        sorted(book._asks.items(), key=lambda item: item[0])[:20]
+    )
+    assert len(book._bid_price_index) == len(book._bids)
+    assert len(book._ask_price_index) == len(book._asks)
+    assert book._bid_price_index == sorted(-price for price in book._bids)
+    assert book._ask_price_index == sorted(book._asks)
