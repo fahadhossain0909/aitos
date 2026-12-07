@@ -645,6 +645,7 @@ class MarketDataBus:
         live_only: bool = True,
         market_type: str | None = None,
         max_in_flight: int = 1,
+        recover_pending: bool = False,
     ) -> SubscriptionProtocol:
         if (
             isinstance(max_in_flight, bool)
@@ -718,4 +719,6 @@ class MarketDataBus:
         }
         if max_in_flight > 1:
             subscribe_kwargs["max_in_flight"] = max_in_flight
+        if recover_pending:
+            subscribe_kwargs["recover_pending"] = True
         return await self._event_bus.subscribe(channel, _handle, **subscribe_kwargs)
