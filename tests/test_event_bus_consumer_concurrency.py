@@ -237,3 +237,49 @@ async def test_live_only_consumer_periodically_cleans_abandoned_consumers(monkey
         await asyncio.gather(task, return_exceptions=True)
 
     assert bus.cleanup_calls >= 2
+
+
+@pytest.mark.asyncio
+async def test_empty_blocking_read_does_not_add_a_second_poll_delay(monkeypatch):
+    import aitos.eventbus.consumer_concurrency as concurrency
+
+    monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "1")
+    monkeypatch.setattr(concurrency, "CONSUMER_BLOCK_MS", 10)
+    monkeypatch.setattr(concurrency, "POLL_INTERVAL_SECONDS", 0.5, raising=False)
+
+    class _BlockingReadRedis(_FakeRedis):
+        def __init__(self):
+            super().__init__({"stream:market.trade.BTCUSDT": []})
+            self.read_calls = 0
+
+        async def xreadgroup(self, *, streams, block=None, **kwargs):
+            self.read_calls += 1
+            return await super().xreadgroup(streams=streams, block=block, **kwargs)
+
+    class _BlockingReadBus(_FakeBus):
+        _ordered_concurrency_installed = False
+
+        def __init__(self):
+            self._redis = _BlockingReadRedis()
+            self._known_topics = {"market.trade.BTCUSDT"}
+            self._pending_reclaim_cursors = {}
+
+    install_eventbus_consumer_concurrency(_BlockingReadBus)
+    bus = _BlockingReadBus()
+    task = asyncio.create_task(
+        bus._consume_loop(
+            "market.trade.BTCUSDT",
+            "group",
+            "consumer",
+            lambda _event: None,
+        )
+    )
+    try:
+        await asyncio.sleep(0.08)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    # Several 10ms Redis BLOCK reads should fit in 80ms. The former extra
+    # 500ms application sleep would leave only one read in this interval.
+    assert bus._redis.read_calls >= 3
