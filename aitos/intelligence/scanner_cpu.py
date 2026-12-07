@@ -2,8 +2,9 @@
 
 Only deterministic, side-effect-free feature builders live here. Network I/O,
 scanner state mutation, funnel writes and trade/risk decisions stay in the
-parent event loop. A single spawned worker avoids GIL contention without
-forking an already-running async process.
+parent event loop. A bounded spawned worker pool avoids GIL contention without
+forking an already-running async process; one logical CPU is reserved for the
+parent runtime whenever the host exposes more than one CPU.
 """
 
 from __future__ import annotations
