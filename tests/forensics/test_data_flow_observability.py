@@ -306,3 +306,24 @@ def test_queue_age_heap_compacts_stale_symbol_updates():
 
     assert len(reg._queue_age_heaps[stage.value]) <= 64
     assert reg.snapshot_stage(stage, "").oldest_event_age_ms == 999.0
+
+
+def test_queue_update_does_not_scan_registry_buckets_per_event():
+    class NoItemsDict(dict):
+        def items(self):
+            raise AssertionError("queue telemetry must not scan all stage buckets")
+
+    reg = DataFlowRegistry()
+    reg._buckets = NoItemsDict(reg._buckets)
+
+    for index in range(40):
+        reg.set_queue(
+            PipelineStage.GATEWAY_QUEUE,
+            depth=index + 1,
+            oldest_event_age_ms=float(index),
+            symbol=f"SYMBOL{index}",
+        )
+
+    assert reg.snapshot_stage(PipelineStage.GATEWAY_QUEUE, "").queue_depth == sum(
+        range(1, 41)
+    )
