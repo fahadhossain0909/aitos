@@ -1687,6 +1687,11 @@ class OpportunityScanner(AITOSModule):
                         },
                     )
                 market_source = "rest_fallback"
+        market_snapshot_version = (
+            live_snapshot_version
+            if market_source == "websocket_live_state"
+            else None
+        )
         # Per-symbol TTL caches coalesce concurrent scans and remove repeated REST I/O.
         funding, oi_current = await asyncio.gather(
             _timed_scanner_context(
@@ -1927,7 +1932,7 @@ class OpportunityScanner(AITOSModule):
                             htf_diagnostics.get("ltf_score", structure_strength or 0.0)
                         ),
                         reason=f"mtf_rejected:{mtf_result.decision.reason}",
-                        market_snapshot_version=live_snapshot_version,
+                        market_snapshot_version=market_snapshot_version,
                     )
                     logger.info(
                         "entry rejected by six-timeframe adaptive policy",
