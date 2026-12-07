@@ -125,5 +125,9 @@ async def test_deep_orderbook_collector_batches_and_drains_on_stop():
 
     assert collector._received == 3
     assert [len(batch) for batch in store.batches] == [3]
-    assert collector.snapshot()["queue_depth"] == 0
-    assert collector.snapshot()["shutdown_dropped"] == 0
+    snapshot = collector.snapshot()
+    assert snapshot["queue_depth"] == 0
+    assert snapshot["shutdown_dropped"] == 0
+    assert snapshot["queue_wait"]["count"] == 3
+    assert snapshot["batch_size_samples"]["count"] == 1
+    assert snapshot["persist_round_trip"]["count"] == 1
