@@ -455,9 +455,7 @@ async def test_health_server_starts_probe_without_waiting_for_slow_module_health
 @pytest.mark.asyncio
 async def test_health_server_registers_late_modules_and_keeps_readiness_fail_closed():
     core_module = FakeModule("core", ModuleStatus.HEALTHY)
-    persistence_module = FakeModule(
-        "market-os-persistence", ModuleStatus.HEALTHY
-    )
+    persistence_module = FakeModule("market-os-persistence", ModuleStatus.HEALTHY)
     server = HealthServer([core_module], initially_ready=False)
     client = TestClient(TestServer(server._build_app()))
     await client.start_server()
