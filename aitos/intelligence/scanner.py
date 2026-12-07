@@ -602,6 +602,12 @@ class OpportunityScanner(AITOSModule):
         self._last_order_book_sources = {}
         self._last_amt_profile = {}
         self._last_amt_context = {}
+        # Cache only immutable, coherent WebSocket snapshots. REST fallback
+        # inputs are deliberately never cached as live market state.
+        self._feature_bundle_cache: dict[str, tuple[tuple[Any, ...], tuple[Any, ...]]] = {}
+        self._feature_bundle_locks: dict[str, asyncio.Lock] = {}
+        self._feature_bundle_cache_hits = 0
+        self._feature_bundle_cache_misses = 0
         self._liquidity_trackers = {}
         self._footprint_engines = {}
         self._amt_engines = {}
@@ -774,6 +780,11 @@ class OpportunityScanner(AITOSModule):
             "batch_execution": self._scan_latency_summary(
                 self._scan_batch_latency_samples_ms
             ),
+            "feature_bundle_cache": {
+                "entries": len(self._feature_bundle_cache),
+                "hits": self._feature_bundle_cache_hits,
+                "misses": self._feature_bundle_cache_misses,
+            },
         }
 
     async def health_check(self) -> HealthStatus:
@@ -1307,6 +1318,117 @@ class OpportunityScanner(AITOSModule):
             pass
         return result
 
+    async def _compute_feature_bundle(
+        self,
+        symbol: str,
+        klines: list,
+        trades: list,
+        order_book: Any,
+        tick_size: float | None,
+        flow_features_override: Any | None,
+        market_source: str,
+    ) -> tuple[Any, ...]:
+        """Reuse deterministic features only for an identical live-state snapshot."""
+        args = (
+            klines,
+            trades,
+            max(100, self._trade_lookback),
+            order_book,
+            self._last_amt_profile.get(symbol),
+            tick_size,
+            self._amt_value_area_pct,
+            self._amt_ib_minutes,
+            self._footprint_signal_engine.imbalance_threshold,
+            self._footprint_signal_engine.min_level_volume,
+            flow_features_override,
+        )
+        if market_source != "websocket_live_state":
+            return await run_scanner_cpu(compute_scanner_feature_bundle, *args)
+
+        # Content signatures make cache validity independent of scan cadence.
+        # The bounded scanner inputs are small compared with rebuilding AMT,
+        # footprint and order-flow features and serializing them to a process.
+        candle_signature = tuple(
+            (
+                candle.open_time,
+                candle.close_time,
+                candle.open,
+                candle.high,
+                candle.low,
+                candle.close,
+                candle.volume,
+            )
+            for candle in klines
+        )
+        trade_signature = tuple(
+            (
+                trade.trade_id,
+                trade.timestamp,
+                trade.price,
+                trade.quantity,
+                getattr(getattr(trade, "side", None), "value", None),
+                getattr(trade, "is_buyer_maker", None),
+            )
+            for trade in trades
+        )
+        book_signature = (
+            getattr(order_book, "last_update_id", None),
+            getattr(order_book, "timestamp", None),
+            tuple(getattr(order_book, "bids", ())),
+            tuple(getattr(order_book, "asks", ())),
+        )
+        flow_signature = (
+            None
+            if flow_features_override is None
+            else tuple(
+                getattr(flow_features_override, name, None)
+                for name in (
+                    "delta",
+                    "cvd",
+                    "buy_ratio",
+                    "aggression",
+                    "vwap",
+                    "bias_score",
+                )
+            )
+        )
+        key = (
+            candle_signature,
+            trade_signature,
+            book_signature,
+            flow_signature,
+            tick_size,
+            self._amt_value_area_pct,
+            self._amt_ib_minutes,
+            self._footprint_signal_engine.imbalance_threshold,
+            self._footprint_signal_engine.min_level_volume,
+        )
+        lock = self._feature_bundle_locks.setdefault(symbol, asyncio.Lock())
+        async with lock:
+            cached = self._feature_bundle_cache.get(symbol)
+            if cached is not None and cached[0] == key:
+                self._feature_bundle_cache_hits += 1
+                return cached[1]
+            # Read the previous profile after acquiring the per-symbol lock:
+            # another concurrent scan may just have advanced the profile.
+            args = (
+                klines,
+                trades,
+                max(100, self._trade_lookback),
+                order_book,
+                self._last_amt_profile.get(symbol),
+                tick_size,
+                self._amt_value_area_pct,
+                self._amt_ib_minutes,
+                self._footprint_signal_engine.imbalance_threshold,
+                self._footprint_signal_engine.min_level_volume,
+                flow_features_override,
+            )
+            result = await run_scanner_cpu(compute_scanner_feature_bundle, *args)
+            self._feature_bundle_cache[symbol] = (key, result)
+            self._feature_bundle_cache_misses += 1
+            return result
+
     async def _scan_symbol_impl(
         self, symbol: str, reference_klines: list | None = None
     ) -> ScanCandidate | None:
@@ -1481,19 +1603,14 @@ class OpportunityScanner(AITOSModule):
             candle_cvd,
             amt_context,
             footprint_signals,
-        ) = await run_scanner_cpu(
-            compute_scanner_feature_bundle,
+        ) = await self._compute_feature_bundle(
+            symbol,
             klines,
             trades,
-            max(100, self._trade_lookback),
             order_book,
-            self._last_amt_profile.get(symbol),
             tick_size,
-            self._amt_value_area_pct,
-            self._amt_ib_minutes,
-            self._footprint_signal_engine.imbalance_threshold,
-            self._footprint_signal_engine.min_level_volume,
             (live_order_flow_features if live_trade_fresh and live_trades else None),
+            market_source,
         )
         if amt_context is not None:
             self._last_amt_profile[symbol] = amt_context.profile
