@@ -42,7 +42,7 @@ def test_staging_soak_embedded_python_is_syntactically_valid():
         'AITOS_HEALTH_BODY="$SOAK_HEALTH_BODY" '
         'REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c \''
     )
-    source = script.split(command, 1)[1].split("\n    \'; then", 1)[0]
+    source = script.split(command, 1)[1].split("\n    '; then", 1)[0]
     ast.parse(textwrap.dedent(source))
 
 
