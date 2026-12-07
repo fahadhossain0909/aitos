@@ -97,7 +97,7 @@ The scanner's direct live-trade callback now updates canonical in-memory state a
 
 ### F-05 — Feature-cache identity omitted a calculation input
 
-The scanner feature cache originally included candle, trade, book, flow and parameter signatures but omitted the previous AMT volume profile. That profile is an input to value migration classification. It is now included in the cache identity and read under the per-symbol lock. A regression test changes only the previous profile and verifies invalidation. Full recorded-replay equivalence is still required.
+The scanner feature cache originally included candle, trade, book, flow and parameter signatures but omitted the previous AMT volume profile. That profile is an input to value migration classification. It is now included in the cache identity and read under the per-symbol lock. A regression test changes only the previous profile and verifies invalidation; another compares the cached bundle with the pure reference calculation on deterministic fixtures. Full recorded-replay equivalence is still required.
 
 ### F-06 — Deep order-book persistence used singleton inserts and unsafe stop
 
@@ -158,6 +158,7 @@ The canonical market persistence sink and Market OS telemetry already batch elig
 
 ### P5 — Calculation equivalence
 - [x] Add cache invalidation tests for candle, trade, book and previous AMT profile changes.
+- [x] Compare the cached scanner bundle with the pure reference calculation on deterministic fixture data.
 - [ ] Build reproducible golden fixtures from captured/replayable market streams.
 - [ ] Compare optimized and reference outputs within numeric tolerances; require exact equality for discrete gates/directions.
 - [ ] Test duplicate, late, out-of-order, gap, correction and rolling-window eviction cases.
