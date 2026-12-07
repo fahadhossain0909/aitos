@@ -41,9 +41,10 @@ def test_rollback_verifies_immutable_image_before_health_wait():
     identity_check = script.index("Rollback image identity restored")
     health_wait = script.index("deadline=$((SECONDS + 300))")
     assert identity_check < health_wait
-    assert "Rollback image identity and process liveness restored." in script
+    assert "Rollback immutable image identity, process liveness and strict readiness gates passed." in script
     assert "strict application readiness did not recover" in script
-    assert "http://127.0.0.1:8092/ready?compact=market-data" in script
+    assert "for port in 8092 8090" in script
+    assert "/ready?compact=market-data" in script
     assert "aitos-storage-maintenance redis-stream-archive" in script
 
 
