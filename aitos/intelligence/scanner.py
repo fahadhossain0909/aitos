@@ -974,12 +974,12 @@ class OpportunityScanner(AITOSModule):
         self._financial_ml_events_processed += 1
 
     async def accept_live_trade(self, trade):
-        state = self._live_cache.snapshot(trade.symbol)
+        state = self._live_cache.snapshot_immutable(trade.symbol)
         previous_trade_id = (
             state.trades[-1].trade_id if state is not None and state.trades else None
         )
         await self._live_cache.accept_live_trade(trade)
-        updated = self._live_cache.snapshot(trade.symbol)
+        updated = self._live_cache.snapshot_immutable(trade.symbol)
         accepted = (
             updated is not None
             and bool(updated.trades)
@@ -1156,32 +1156,29 @@ class OpportunityScanner(AITOSModule):
         self, symbol: str
     ) -> tuple[list, Any, bool, bool, Any | None]:
         """Return a consistent snapshot of fresh trades, book and order flow."""
-        state = self._live_cache.snapshot(symbol)
+        state = self._live_cache.snapshot_immutable(symbol)
         if state is None:
             return [], None, False, False, None
         now = datetime.now(timezone.utc)
+        trade_source_at = state.last_trade_source_at or state.last_trade_at
+        book_source_at = state.last_book_source_at or state.last_book_at
         trade_fresh = (
-            state.last_trade_at is not None
-            and (now - state.last_trade_at).total_seconds()
+            trade_source_at is not None
+            and (now - trade_source_at).total_seconds()
             <= self._live_state_stale_seconds
         )
         book_fresh = (
-            state.last_book_at is not None
+            book_source_at is not None
             and state.order_book is not None
-            and (now - state.last_book_at).total_seconds()
+            and (now - book_source_at).total_seconds()
             <= self._live_state_stale_seconds
-        )
-        flow = (
-            state.order_flow.snapshot()
-            if trade_fresh and getattr(state, "order_flow", None) is not None
-            else None
         )
         return (
             list(state.trades) if trade_fresh else [],
             state.order_book if book_fresh else None,
             trade_fresh,
             book_fresh,
-            flow,
+            state.order_flow if trade_fresh else None,
         )
 
     def _analyze_amt(
