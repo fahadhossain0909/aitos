@@ -181,6 +181,24 @@ def _add_counter_deltas(samples: list[dict[str, Any]]) -> None:
             previous[name] = (elapsed, value)
         if deltas:
             sample["server_system_events_delta"] = deltas
+            user_cpu = deltas.get("UserTimeMicroseconds", {}).get("per_second")
+            system_cpu = deltas.get("SystemTimeMicroseconds", {}).get("per_second")
+            if user_cpu is not None and system_cpu is not None:
+                sample["server_cpu_cores_used"] = round(
+                    (user_cpu + system_cpu) / 1_000_000.0, 4
+                )
+            disk_io = {}
+            for event, key in (
+                ("DiskReadBytes", "read_bytes_per_second"),
+                ("DiskWriteBytes", "write_bytes_per_second"),
+                ("DiskReadElapsedMicroseconds", "read_elapsed_us_per_second"),
+                ("DiskWriteElapsedMicroseconds", "write_elapsed_us_per_second"),
+            ):
+                rate = deltas.get(event, {}).get("per_second")
+                if rate is not None:
+                    disk_io[key] = rate
+            if disk_io:
+                sample["server_disk_io_rates"] = disk_io
 
 
 def _run_concurrent(
