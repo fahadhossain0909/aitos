@@ -105,6 +105,10 @@ class _IndexedDeque(Generic[T]):
         self._forget(token, item)
         return item
 
+    def token_for(self, item: T) -> int:
+        tokens = self._tokens_by_identity[id(item)]
+        return tokens if isinstance(tokens, int) else next(reversed(tokens))
+
     def __getitem__(self, index: int | slice):
         # Compatibility for diagnostics/tests that inspect the underlying queue.
         return list(self._items.values())[index]
@@ -132,6 +136,9 @@ class BoundedMarketQueue(Generic[T]):
         self._queue._queue = _IndexedDeque()
         self._coalesced_by_key: OrderedDict[object, tuple[T, int]] = OrderedDict()
         self._coalesced_key_by_token: dict[int, object] = {}
+        # Compatibility for legacy put_nowait/put_front items. The Paper
+        # gateway hot path never uses these unkeyed inserts for ticker frames.
+        self._legacy_unindexed_tokens: set[int] = set()
         self.stats = QueueStats(capacity=capacity)
 
     def _index(self, item: T, item_key: object) -> None:
@@ -151,6 +158,10 @@ class BoundedMarketQueue(Generic[T]):
         indexed = self._coalesced_by_key.get(item_key)
         if indexed is not None and indexed[1] == token and indexed[0] is item:
             self._coalesced_by_key.pop(item_key, None)
+
+    def _forget_legacy(self, token: int | None) -> None:
+        if token is not None:
+            self._legacy_unindexed_tokens.discard(token)
 
     def _put_latest_item(
         self,
@@ -188,6 +199,7 @@ class BoundedMarketQueue(Generic[T]):
                 self.stats.depth = self._queue.qsize()
                 return False
             self._unindex(victim, victim_token)
+            self._forget_legacy(victim_token)
             self._queue.task_done()
             self.stats.dropped += 1
             self.stats.replaced_oldest += 1
@@ -210,6 +222,9 @@ class BoundedMarketQueue(Generic[T]):
             self.stats.dropped += 1
             self.stats.depth = self._queue.qsize()
             return False
+        token = self._queue._queue.last_added_token
+        if token is not None:
+            self._legacy_unindexed_tokens.add(token)
         self.stats.accepted += 1
         self.stats.depth = self._queue.qsize()
         return True
@@ -252,10 +267,26 @@ class BoundedMarketQueue(Generic[T]):
         hash(item_key)  # Fail clearly for unsupported, unhashable coalescing keys.
         replaceable = can_replace or (lambda _queued: True)
         existing = self._coalesced_by_key.get(item_key)
+        if existing is None and self._legacy_unindexed_tokens:
+            # Preserve the previous generic queue contract for callers that
+            # inserted a candidate through put_nowait/put_front. This fallback
+            # is never entered by the indexed Paper ticker hot path.
+            existing_item = next(
+                (
+                    queued
+                    for queued in self._queue._queue
+                    if replaceable(queued) and key(queued) == item_key
+                ),
+                None,
+            )
+            if existing_item is not None:
+                existing_token = self._queue._queue.token_for(existing_item)
+                existing = (existing_item, existing_token)
         if existing is not None and replaceable(existing[0]):
             existing_item, existing_token = existing
             self._queue._queue.remove_token(existing_token)
             self._unindex(existing_item, existing_token)
+            self._forget_legacy(existing_token)
             self._queue.task_done()
             self.stats.dropped += 1
             self.stats.coalesced += 1
@@ -283,19 +314,26 @@ class BoundedMarketQueue(Generic[T]):
         # put_nowait accounts for unfinished tasks and wakes any waiter; move
         # only the just-appended item to the head while still on the event loop.
         self._queue._queue.appendleft(self._queue._queue.pop())
+        token = self._queue._queue.last_added_token
+        if token is not None:
+            self._legacy_unindexed_tokens.add(token)
         self.stats.accepted += 1
         self.stats.depth = self._queue.qsize()
         return True
 
     def get_nowait(self) -> T:
         item = self._queue.get_nowait()
-        self._unindex(item, self._queue._queue.last_removed_token)
+        token = self._queue._queue.last_removed_token
+        self._unindex(item, token)
+        self._forget_legacy(token)
         self.stats.depth = self._queue.qsize()
         return item
 
     async def get(self) -> T:
         item = await self._queue.get()
-        self._unindex(item, self._queue._queue.last_removed_token)
+        token = self._queue._queue.last_removed_token
+        self._unindex(item, token)
+        self._forget_legacy(token)
         self.stats.depth = self._queue.qsize()
         return item
 
