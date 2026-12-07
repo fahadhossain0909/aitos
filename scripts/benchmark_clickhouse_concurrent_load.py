@@ -253,7 +253,6 @@ def _run_concurrent(
         }
 
 
-
 def _distribution(values: list[float]) -> dict[str, Any]:
     ordered = sorted(float(value) for value in values)
     if not ordered:
@@ -332,11 +331,7 @@ def _resource_summary(samples: list[dict[str, Any]]) -> dict[str, Any]:
             series["client_memory_available_bytes"].append(
                 float(memory["MemAvailable"])
             )
-    return {
-        name: _distribution(values)
-        for name, values in series.items()
-        if values
-    }
+    return {name: _distribution(values) for name, values in series.items() if values}
 
 
 def _compact_resource_sample(sample: dict[str, Any]) -> dict[str, Any]:
@@ -350,9 +345,7 @@ def _compact_resource_sample(sample: dict[str, Any]) -> dict[str, Any]:
         "server_cpu_cores_used": sample.get("server_cpu_cores_used"),
         "server_disk_io_rates": sample.get("server_disk_io_rates", {}),
         "server_memory_tracking_bytes": metrics.get("MemoryTracking"),
-        "server_async_insert_queue_size": metrics.get(
-            "AsynchronousInsertQueueSize"
-        ),
+        "server_async_insert_queue_size": metrics.get("AsynchronousInsertQueueSize"),
         "server_pending_async_insert": metrics.get("PendingAsyncInsert"),
         "server_active_merge_count": len(sample.get("server_active_merges", ())),
         "server_parts_active": metrics.get("PartsActive"),
