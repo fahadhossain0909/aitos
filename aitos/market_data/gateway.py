@@ -235,7 +235,11 @@ class MarketDataGateway:
                 can_replace=can_replace,
             )
         else:
-            accepted = self.queue.put_latest_nowait(event, can_replace=can_replace)
+            accepted = self.queue.put_latest_nowait(
+                event,
+                can_replace=can_replace,
+                indexed_only=True,
+            )
         if accepted:
             self.health.record_accept()
             symbol = self._data_flow_symbol(event)
