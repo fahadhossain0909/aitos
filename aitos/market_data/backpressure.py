@@ -158,6 +158,7 @@ class BoundedMarketQueue(Generic[T]):
         *,
         can_replace: Callable[[T], bool] | None = None,
         coalesce_key: object = _MISSING,
+        indexed_only: bool = False,
     ) -> bool:
         try:
             self._queue.put_nowait(item)
@@ -174,7 +175,7 @@ class BoundedMarketQueue(Generic[T]):
                     victim_token = token
                     self._queue._queue.remove_token(token)
                     break
-            if victim is None:
+            if victim is None and not indexed_only:
                 queue_items = self._queue._queue
                 victim = next(
                     (queued for queued in queue_items if replaceable(queued)),
@@ -218,6 +219,7 @@ class BoundedMarketQueue(Generic[T]):
         item: T,
         *,
         can_replace: Callable[[T], bool] | None = None,
+        indexed_only: bool = False,
     ) -> bool:
         """Enqueue immediately, replacing the oldest eligible item when full.
 
@@ -226,7 +228,11 @@ class BoundedMarketQueue(Generic[T]):
         If every queued item is protected, reject the incoming item explicitly.
         This operation never waits for a slow downstream consumer.
         """
-        return self._put_latest_item(item, can_replace=can_replace)
+        return self._put_latest_item(
+            item,
+            can_replace=can_replace,
+            indexed_only=indexed_only,
+        )
 
     def put_coalesced_nowait(
         self,
@@ -256,11 +262,13 @@ class BoundedMarketQueue(Generic[T]):
                 item,
                 can_replace=replaceable,
                 coalesce_key=item_key,
+                indexed_only=True,
             )
         return self._put_latest_item(
             item,
             can_replace=replaceable,
             coalesce_key=item_key,
+            indexed_only=True,
         )
 
     def put_front_nowait(self, item: T) -> bool:
