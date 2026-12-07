@@ -179,16 +179,9 @@ class BoundedMarketQueue(Generic[T]):
         except asyncio.QueueFull:
             victim: T | None = None
             victim_token: int | None = None
-            # All eligible events have an insertion-ordered token index. This
-            # covers tickers and replaceable trades, while book snapshots/deltas
-            # are deliberately excluded by the gateway's predicate.
-            for token, queued in self._replaceable_by_token.items():
-                if replaceable(queued):
-                    victim = queued
-                    victim_token = token
-                    self._queue._queue.remove_token(token)
-                    break
-            if victim is None and not indexed_only:
+            if not indexed_only:
+                # Preserve generic queue FIFO semantics for callers that mix
+                # put_nowait and put_latest_nowait.
                 queue_items = self._queue._queue
                 victim = next(
                     (queued for queued in queue_items if replaceable(queued)),
@@ -196,6 +189,16 @@ class BoundedMarketQueue(Generic[T]):
                 )
                 if victim is not None:
                     victim_token = queue_items.remove(victim)
+            else:
+                # The Paper gateway indexes every replaceable ticker/trade.
+                # Its hot path can evict the oldest eligible event without
+                # scanning protected book snapshots/deltas or the full queue.
+                for token, queued in self._replaceable_by_token.items():
+                    if replaceable(queued):
+                        victim = queued
+                        victim_token = token
+                        self._queue._queue.remove_token(token)
+                        break
             if victim is None or victim_token is None:
                 self.stats.dropped += 1
                 self.stats.depth = self._queue.qsize()
