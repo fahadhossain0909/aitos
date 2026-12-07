@@ -13,8 +13,8 @@ def test_queue_is_bounded_and_reports_drops() -> None:
 
 def test_queue_coalesces_latest_value_by_key_without_dropping_other_items() -> None:
     queue = BoundedMarketQueue[tuple[str, int]](3)
-    assert queue.put_coalesced_nowait(("BTCUSDT", 1), key=lambda item: item[0])
-    assert queue.put_coalesced_nowait(("ETHUSDT", 1), key=lambda item: item[0])
+    assert queue.put_nowait(("BTCUSDT", 1))
+    assert queue.put_nowait(("ETHUSDT", 1))
     assert queue.put_coalesced_nowait(("BTCUSDT", 2), key=lambda item: item[0])
 
     assert [queue.get_nowait(), queue.get_nowait()] == [
