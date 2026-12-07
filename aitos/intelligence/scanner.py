@@ -652,9 +652,7 @@ class OpportunityScanner(AITOSModule):
         # Decision diagnostics are durable secondary work, not synchronous
         # scanner-stage dependencies. A separate ordered queue prevents a
         # slow SQLite ledger from serializing feature calculation.
-        self._funnel_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(
-            maxsize=4096
-        )
+        self._funnel_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=4096)
         self._funnel_worker_task: asyncio.Task | None = None
         self._funnel_enqueued = 0
         self._funnel_persisted = 0
@@ -882,9 +880,7 @@ class OpportunityScanner(AITOSModule):
                     self._live_trade_analytics_queue.join(),
                     self._funnel_queue.join(),
                 )
-            tasks = [
-                task for task in (analytics_task, funnel_task) if task is not None
-            ]
+            tasks = [task for task in (analytics_task, funnel_task) if task is not None]
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -918,9 +914,7 @@ class OpportunityScanner(AITOSModule):
         while True:
             work_item = await self._live_trade_analytics_queue.get()
             try:
-                await asyncio.to_thread(
-                    self._process_live_trade_analytics, work_item
-                )
+                await asyncio.to_thread(self._process_live_trade_analytics, work_item)
                 self._live_trade_analytics_processed += 1
             except asyncio.CancelledError:
                 raise
@@ -1040,9 +1034,7 @@ class OpportunityScanner(AITOSModule):
             details = dict(event.get("details") or {})
             candidate_id = details.get("candidate_id")
             attribution_id = str(
-                candidate_id
-                or trace_id
-                or f"scan:{event['symbol']}:{time.time_ns()}"
+                candidate_id or trace_id or f"scan:{event['symbol']}:{time.time_ns()}"
             )
             self._decision_outcome_ledger.record_decision(
                 (
