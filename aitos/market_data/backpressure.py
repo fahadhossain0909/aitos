@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Generic, TypeVar
 
 T = TypeVar("T")
+_MISSING = object()
 
 
 @dataclass(slots=True)
@@ -22,26 +23,63 @@ class QueueStats:
 
 
 class _IndexedDeque(Generic[T]):
-    """Deque-compatible raw-item storage with O(1) removal by object identity."""
+    """Deque-compatible raw-item storage with O(1) removal of a known node."""
 
     def __init__(self) -> None:
         self._items: OrderedDict[int, T] = OrderedDict()
+        self._tokens_by_identity: dict[int, OrderedDict[int, None]] = {}
+        self._next_token = 0
+        self.last_added_token: int | None = None
+        self.last_removed_token: int | None = None
+
+    def _append(self, item: T, *, first: bool) -> None:
+        self._next_token += 1
+        token = self._next_token
+        self._items[token] = item
+        if first:
+            self._items.move_to_end(token, last=False)
+        self._tokens_by_identity.setdefault(id(item), OrderedDict())[token] = None
+        self.last_added_token = token
+
+    def _forget(self, token: int, item: T) -> None:
+        tokens = self._tokens_by_identity.get(id(item))
+        if tokens is not None:
+            tokens.pop(token, None)
+            if not tokens:
+                self._tokens_by_identity.pop(id(item), None)
+        self.last_removed_token = token
 
     def append(self, item: T) -> None:
-        self._items[id(item)] = item
+        self._append(item, first=False)
 
     def appendleft(self, item: T) -> None:
-        self._items[id(item)] = item
-        self._items.move_to_end(id(item), last=False)
+        self._append(item, first=True)
 
     def popleft(self) -> T:
-        return self._items.popitem(last=False)[1]
+        token, item = self._items.popitem(last=False)
+        self._forget(token, item)
+        return item
 
     def pop(self) -> T:
-        return self._items.popitem(last=True)[1]
+        token, item = self._items.popitem(last=True)
+        self._forget(token, item)
+        return item
 
-    def remove(self, item: T) -> None:
-        del self._items[id(item)]
+    def remove(self, item: T) -> int:
+        """Remove the newest queued occurrence of this object and return its token."""
+        tokens = self._tokens_by_identity[id(item)]
+        token = next(reversed(tokens))
+        del tokens[token]
+        if not tokens:
+            self._tokens_by_identity.pop(id(item), None)
+        del self._items[token]
+        self.last_removed_token = token
+        return token
+
+    def remove_token(self, token: int) -> T:
+        item = self._items.pop(token)
+        self._forget(token, item)
+        return item
 
     def __iter__(self):
         return iter(self._items.values())
@@ -61,20 +99,28 @@ class BoundedMarketQueue(Generic[T]):
             raise ValueError("capacity must be positive")
         self._queue: asyncio.Queue[T] = asyncio.Queue(maxsize=capacity)
         # asyncio.Queue only requires append/popleft/len/iteration from its
-        # backing store. OrderedDict adds O(1) removal of a known item while
-        # keeping the queue's public/internal iteration values as raw T objects.
+        # backing store. OrderedDict adds O(1) removal of a known node while
+        # keeping the queue's internal iteration values as raw T objects.
         self._queue._queue = _IndexedDeque()
-        self._coalesced_by_key: dict[object, T] = {}
-        self._coalesced_key_by_item_id: dict[int, object] = {}
+        self._coalesced_by_key: dict[object, tuple[T, int]] = {}
+        self._coalesced_key_by_token: dict[int, object] = {}
         self.stats = QueueStats(capacity=capacity)
 
     def _index(self, item: T, item_key: object) -> None:
-        self._coalesced_by_key[item_key] = item
-        self._coalesced_key_by_item_id[id(item)] = item_key
+        token = self._queue._queue.last_added_token
+        if token is None:
+            raise RuntimeError("queue did not expose the token for the appended item")
+        self._coalesced_by_key[item_key] = (item, token)
+        self._coalesced_key_by_token[token] = item_key
 
-    def _unindex(self, item: T) -> None:
-        item_key = self._coalesced_key_by_item_id.pop(id(item), _MISSING)
-        if item_key is not _MISSING and self._coalesced_by_key.get(item_key) is item:
+    def _unindex(self, item: T, token: int | None) -> None:
+        if token is None:
+            return
+        item_key = self._coalesced_key_by_token.pop(token, _MISSING)
+        if item_key is _MISSING:
+            return
+        indexed = self._coalesced_by_key.get(item_key)
+        if indexed is not None and indexed[1] == token and indexed[0] is item:
             self._coalesced_by_key.pop(item_key, None)
 
     def _put_latest_item(
@@ -97,8 +143,8 @@ class BoundedMarketQueue(Generic[T]):
                 self.stats.dropped += 1
                 self.stats.depth = self._queue.qsize()
                 return False
-            queue_items.remove(victim)
-            self._unindex(victim)
+            victim_token = queue_items.remove(victim)
+            self._unindex(victim, victim_token)
             self._queue.task_done()
             self.stats.dropped += 1
             self.stats.replaced_oldest += 1
@@ -149,17 +195,18 @@ class BoundedMarketQueue(Generic[T]):
     ) -> bool:
         """Move a same-key latest value to the FIFO tail in O(1).
 
-        The indexed backing store removes the prior item by identity in O(1).
-        The deque is scanned only when a *new* key arrives while the queue is
-        full and an overflow victim must be selected.
+        The indexed backing store removes the previous node by its token in O(1).
+        A deque scan is needed only when a new key arrives to a full queue and
+        an overflow victim must be selected.
         """
         item_key = key(item)
         hash(item_key)  # Fail clearly for unsupported, unhashable coalescing keys.
         replaceable = can_replace or (lambda _queued: True)
         existing = self._coalesced_by_key.get(item_key)
-        if existing is not None and replaceable(existing):
-            self._queue._queue.remove(existing)
-            self._unindex(existing)
+        if existing is not None and replaceable(existing[0]):
+            existing_item, existing_token = existing
+            self._queue._queue.remove_token(existing_token)
+            self._unindex(existing_item, existing_token)
             self._queue.task_done()
             self.stats.dropped += 1
             self.stats.coalesced += 1
@@ -191,13 +238,13 @@ class BoundedMarketQueue(Generic[T]):
 
     def get_nowait(self) -> T:
         item = self._queue.get_nowait()
-        self._unindex(item)
+        self._unindex(item, self._queue._queue.last_removed_token)
         self.stats.depth = self._queue.qsize()
         return item
 
     async def get(self) -> T:
         item = await self._queue.get()
-        self._unindex(item)
+        self._unindex(item, self._queue._queue.last_removed_token)
         self.stats.depth = self._queue.qsize()
         return item
 
@@ -220,6 +267,3 @@ class BoundedMarketQueue(Generic[T]):
             "replaced_oldest": self.stats.replaced_oldest,
             "coalesced": self.stats.coalesced,
         }
-
-
-_MISSING = object()
