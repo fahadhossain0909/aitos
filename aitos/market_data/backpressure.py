@@ -44,10 +44,7 @@ class BoundedMarketQueue(Generic[T]):
             self._coalesced_by_key[entry.coalesce_key] = entry
 
     def _unindex(self, entry: _QueueEntry[T]) -> None:
-        if (
-            entry.indexed
-            and self._coalesced_by_key.get(entry.coalesce_key) is entry
-        ):
+        if entry.indexed and self._coalesced_by_key.get(entry.coalesce_key) is entry:
             self._coalesced_by_key.pop(entry.coalesce_key, None)
 
     def _put_latest_entry(
@@ -62,11 +59,7 @@ class BoundedMarketQueue(Generic[T]):
             replaceable = can_replace or (lambda _queued: True)
             queue_items = self._queue._queue
             victim = next(
-                (
-                    queued
-                    for queued in queue_items
-                    if replaceable(queued.item)
-                ),
+                (queued for queued in queue_items if replaceable(queued.item)),
                 None,
             )
             if victim is None:
