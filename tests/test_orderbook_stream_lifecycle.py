@@ -82,3 +82,52 @@ def test_reseed_clears_old_levels():
     result = book.apply(DepthUpdate(601, 602, 600, (), (), 1100))
     assert result.last_update_id == 602
     assert all(price != 98.0 for price, _ in result.bids)
+
+
+@pytest.mark.asyncio
+async def test_websocket_reconnect_invalidates_pre_disconnect_book_state():
+    import asyncio
+
+    from aitos.exchange.managed_streams import ManagedOrderBookStream
+
+    class ReconnectThenBlock:
+        def __init__(self):
+            self.calls = 0
+            self.block = asyncio.Event()
+
+        async def __anext__(self):
+            self.calls += 1
+            if self.calls == 1:
+                return None, "__reconnect__"
+            await self.block.wait()
+            raise StopAsyncIteration
+
+    stream = ManagedOrderBookStream.__new__(ManagedOrderBookStream)
+    stream._adapter = object()
+    stream._levels = 20
+    stream._symbols = ["BTCUSDT"]
+    stream._books = {"BTCUSDT": LocalOrderBook("BTCUSDT")}
+    stream._books["BTCUSDT"].seed(snap(700))
+    stream._bootstrap_retry_at = {"BTCUSDT": 0.0}
+    stream._bootstrap_backoff = {"BTCUSDT": 2.0}
+    stream._last_frame_timing = {}
+    stream._reconnect_started_at_by_symbol = {}
+    stream._reconnect_recovery_by_symbol = {}
+    stream._reconnect_count = 0
+    stream._lock = asyncio.Lock()
+    stream._stream_set = ReconnectThenBlock()
+
+    task = asyncio.create_task(stream.__anext__())
+    try:
+        for _ in range(50):
+            if stream._reconnect_count:
+                break
+            await asyncio.sleep(0.01)
+        assert stream._reconnect_count == 1
+        assert stream._books == {}
+        assert stream._bootstrap_retry_at == {}
+        assert stream._bootstrap_backoff == {}
+        assert "BTCUSDT" in stream._reconnect_started_at_by_symbol
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
