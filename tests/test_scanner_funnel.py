@@ -102,6 +102,7 @@ async def test_funnel_persistence_is_queued_off_scanner_decision_path():
     import asyncio
     import threading
     import time
+    from collections import deque
 
     instance = object.__new__(OpportunityScanner)
     instance._funnel_queue = asyncio.Queue(maxsize=2)
@@ -111,7 +112,7 @@ async def test_funnel_persistence_is_queued_off_scanner_decision_path():
     instance._funnel_enqueued = 0
     instance._funnel_persisted = 0
     instance._funnel_errors = 0
-    instance._funnel_queue_wait_ms = __import__("collections").deque(maxlen=2048)
+    instance._funnel_queue_wait_ms = deque(maxlen=2048)
     instance._funnel_processing_ms = __import__("collections").deque(maxlen=2048)
     persisted = threading.Event()
     ledger_events = []
