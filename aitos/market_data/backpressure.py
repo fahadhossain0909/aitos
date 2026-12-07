@@ -21,41 +21,30 @@ class QueueStats:
     coalesced: int = 0
 
 
-@dataclass(slots=True, eq=False)
-class _QueueEntry(Generic[T]):
-    """Mutable queue node so keyed latest-value updates do not scan the deque."""
-
-    item: T
-    coalesce_key: object | None = None
-    indexed: bool = False
-
-
-
-
 class _IndexedDeque(Generic[T]):
-    """Deque-compatible storage with O(1) removal of a known queue node."""
+    """Deque-compatible raw-item storage with O(1) removal by object identity."""
 
     def __init__(self) -> None:
-        self._items: OrderedDict[T, None] = OrderedDict()
+        self._items: OrderedDict[int, T] = OrderedDict()
 
     def append(self, item: T) -> None:
-        self._items[item] = None
+        self._items[id(item)] = item
 
     def appendleft(self, item: T) -> None:
-        self._items[item] = None
-        self._items.move_to_end(item, last=False)
+        self._items[id(item)] = item
+        self._items.move_to_end(id(item), last=False)
 
     def popleft(self) -> T:
-        return self._items.popitem(last=False)[0]
+        return self._items.popitem(last=False)[1]
 
     def pop(self) -> T:
-        return self._items.popitem(last=True)[0]
+        return self._items.popitem(last=True)[1]
 
     def remove(self, item: T) -> None:
-        del self._items[item]
+        del self._items[id(item)]
 
     def __iter__(self):
-        return iter(self._items)
+        return iter(self._items.values())
 
     def __len__(self) -> int:
         return len(self._items)
@@ -70,35 +59,38 @@ class BoundedMarketQueue(Generic[T]):
     def __init__(self, capacity: int) -> None:
         if capacity <= 0:
             raise ValueError("capacity must be positive")
-        self._queue: asyncio.Queue[_QueueEntry[T]] = asyncio.Queue(maxsize=capacity)
+        self._queue: asyncio.Queue[T] = asyncio.Queue(maxsize=capacity)
         # asyncio.Queue only requires append/popleft/len/iteration from its
-        # backing store. OrderedDict adds O(1) removal of a known node so a
-        # coalesced update can move to the FIFO tail without scanning the deque.
+        # backing store. OrderedDict adds O(1) removal of a known item while
+        # keeping the queue's public/internal iteration values as raw T objects.
         self._queue._queue = _IndexedDeque()
-        self._coalesced_by_key: dict[object, _QueueEntry[T]] = {}
+        self._coalesced_by_key: dict[object, T] = {}
+        self._coalesced_key_by_item_id: dict[int, object] = {}
         self.stats = QueueStats(capacity=capacity)
 
-    def _index(self, entry: _QueueEntry[T]) -> None:
-        if entry.indexed:
-            self._coalesced_by_key[entry.coalesce_key] = entry
+    def _index(self, item: T, item_key: object) -> None:
+        self._coalesced_by_key[item_key] = item
+        self._coalesced_key_by_item_id[id(item)] = item_key
 
-    def _unindex(self, entry: _QueueEntry[T]) -> None:
-        if entry.indexed and self._coalesced_by_key.get(entry.coalesce_key) is entry:
-            self._coalesced_by_key.pop(entry.coalesce_key, None)
+    def _unindex(self, item: T) -> None:
+        item_key = self._coalesced_key_by_item_id.pop(id(item), _MISSING)
+        if item_key is not _MISSING and self._coalesced_by_key.get(item_key) is item:
+            self._coalesced_by_key.pop(item_key, None)
 
-    def _put_latest_entry(
+    def _put_latest_item(
         self,
-        entry: _QueueEntry[T],
+        item: T,
         *,
         can_replace: Callable[[T], bool] | None = None,
+        coalesce_key: object = _MISSING,
     ) -> bool:
         try:
-            self._queue.put_nowait(entry)
+            self._queue.put_nowait(item)
         except asyncio.QueueFull:
             replaceable = can_replace or (lambda _queued: True)
             queue_items = self._queue._queue
             victim = next(
-                (queued for queued in queue_items if replaceable(queued.item)),
+                (queued for queued in queue_items if replaceable(queued)),
                 None,
             )
             if victim is None:
@@ -111,11 +103,12 @@ class BoundedMarketQueue(Generic[T]):
             self.stats.dropped += 1
             self.stats.replaced_oldest += 1
             try:
-                self._queue.put_nowait(entry)
+                self._queue.put_nowait(item)
             except asyncio.QueueFull:
                 self.stats.depth = self._queue.qsize()
                 return False
-        self._index(entry)
+        if coalesce_key is not _MISSING:
+            self._index(item, coalesce_key)
         self.stats.accepted += 1
         self.stats.depth = self._queue.qsize()
         return True
@@ -123,7 +116,7 @@ class BoundedMarketQueue(Generic[T]):
     def put_nowait(self, item: T) -> bool:
         """Enqueue without blocking; reject when full for compatibility."""
         try:
-            self._queue.put_nowait(_QueueEntry(item))
+            self._queue.put_nowait(item)
         except asyncio.QueueFull:
             self.stats.dropped += 1
             self.stats.depth = self._queue.qsize()
@@ -145,7 +138,7 @@ class BoundedMarketQueue(Generic[T]):
         If every queued item is protected, reject the incoming item explicitly.
         This operation never waits for a slow downstream consumer.
         """
-        return self._put_latest_entry(_QueueEntry(item), can_replace=can_replace)
+        return self._put_latest_item(item, can_replace=can_replace)
 
     def put_coalesced_nowait(
         self,
@@ -154,41 +147,37 @@ class BoundedMarketQueue(Generic[T]):
         key: Callable[[T], object],
         can_replace: Callable[[T], bool] | None = None,
     ) -> bool:
-        """Replace an existing same-key item in O(1), preserving its FIFO slot.
+        """Move a same-key latest value to the FIFO tail in O(1).
 
-        The deque is scanned only for a new item that arrives when the queue is
-        full and needs overflow replacement. Normal ticker updates use the
-        keyed index and mutate the existing queue node in place.
+        The indexed backing store removes the prior item by identity in O(1).
+        The deque is scanned only when a *new* key arrives while the queue is
+        full and an overflow victim must be selected.
         """
         item_key = key(item)
         hash(item_key)  # Fail clearly for unsupported, unhashable coalescing keys.
         replaceable = can_replace or (lambda _queued: True)
         existing = self._coalesced_by_key.get(item_key)
-        if existing is not None and replaceable(existing.item):
-            # Remove/reinsert in O(1) to preserve the original FIFO semantics:
-            # the newest value takes the newest event's position relative to
-            # trades and other symbols, without a linear deque search.
+        if existing is not None and replaceable(existing):
             self._queue._queue.remove(existing)
             self._unindex(existing)
             self._queue.task_done()
-            entry = _QueueEntry(item, coalesce_key=item_key, indexed=True)
-            self._queue.put_nowait(entry)
-            self._index(entry)
             self.stats.dropped += 1
             self.stats.coalesced += 1
-            self.stats.accepted += 1
-            self.stats.depth = self._queue.qsize()
-            return True
-        return self._put_latest_entry(
-            _QueueEntry(item, coalesce_key=item_key, indexed=True),
+            return self._put_latest_item(
+                item,
+                can_replace=replaceable,
+                coalesce_key=item_key,
+            )
+        return self._put_latest_item(
+            item,
             can_replace=replaceable,
+            coalesce_key=item_key,
         )
 
     def put_front_nowait(self, item: T) -> bool:
         """Requeue a failed publish ahead of newer market events without waiting."""
-        entry = _QueueEntry(item)
         try:
-            self._queue.put_nowait(entry)
+            self._queue.put_nowait(item)
         except asyncio.QueueFull:
             self.stats.dropped += 1
             self.stats.depth = self._queue.qsize()
@@ -201,16 +190,16 @@ class BoundedMarketQueue(Generic[T]):
         return True
 
     def get_nowait(self) -> T:
-        entry = self._queue.get_nowait()
-        self._unindex(entry)
+        item = self._queue.get_nowait()
+        self._unindex(item)
         self.stats.depth = self._queue.qsize()
-        return entry.item
+        return item
 
     async def get(self) -> T:
-        entry = await self._queue.get()
-        self._unindex(entry)
+        item = await self._queue.get()
+        self._unindex(item)
         self.stats.depth = self._queue.qsize()
-        return entry.item
+        return item
 
     def task_done(self) -> None:
         self._queue.task_done()
@@ -231,3 +220,6 @@ class BoundedMarketQueue(Generic[T]):
             "replaced_oldest": self.stats.replaced_oldest,
             "coalesced": self.stats.coalesced,
         }
+
+
+_MISSING = object()
