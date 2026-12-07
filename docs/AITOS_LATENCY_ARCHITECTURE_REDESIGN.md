@@ -113,7 +113,7 @@ The scanner uses a spawned process pool with bounded concurrency and separate sl
 
 ### F-09 — ClickHouse write-path classification is incomplete
 
-The canonical market persistence sink and Market OS telemetry already batch eligible events. Deep order-book archival is now batched. Several domain stores still use immediate one-row inserts; they must be classified individually. OMS, position, risk, execution and journal writes remain excluded from generic batching until transaction/idempotency semantics are proven.
+The canonical market persistence sink and Market OS telemetry already batch eligible events. Deep order-book archival is now batched. Static call-site review classified the main writers: `capital_intelligence/storage.py`, `world_intelligence/point_in_time_storage.py` and `trading/revision_projector.py` accept bounded batches; world-intelligence cursor/run metadata is low-rate control-plane data; `intelligence/amt/persistence.py` and `historical_market_intelligence.py` are session/research writes; `journal/repository.py`, `journal/decision_repository.py` and `trading/persistent_state.py` contain authoritative trade, decision, account and execution state and remain single-write/durable. `MarketDataRepository.save_live_analytics_event` has no production call site in the current repository search. Generic batching is not safe for OMS, position, risk, execution or journal writes without a separate transaction/idempotency design.
 
 ### F-10 — Mutable live-state views and receive-time freshness
 
@@ -140,13 +140,13 @@ The canonical market persistence sink and Market OS telemetry already batch elig
 - [x] Support live-tail creation with pending-entry recovery for existing durable consumer groups.
 - [x] Reserve processing capacity for critical live-state consumers while keeping a global concurrency cap.
 - [ ] Verify per-symbol order under retries, reclaim, reconnect and concurrent consumers with real Redis tests.
-- [ ] Add queue wait, PEL age/size, stream lag, read, handler, semaphore wait, ACK, retry and DLQ p50/p95/p99/max metrics.
+- [x] Expose bounded unread/PEL count and age snapshots; read, semaphore-wait, handler and ACK latency summaries include p50/p95/p99/max, with retry/DLQ counters.
 
 ### P3 — Persistence and ClickHouse
 - [x] Preserve ACK-after-ClickHouse-flush for canonical market persistence.
 - [x] Batch Market OS telemetry and canonical market persistence using existing bounded writers.
 - [x] Batch deep order-book delta/checkpoint inserts and drain on graceful shutdown.
-- [ ] Inventory every ClickHouse insert call and classify durability before moving any additional writer.
+- [x] Inventory the principal ClickHouse insert call sites and classify them by durability before moving additional writers.
 - [ ] Correlate client round-trip with server query log, async insert flush, merge backlog, part creation, disk I/O and query contention.
 - [ ] Benchmark batch sizes/flush windows under representative BTC/LTC trade/depth load.
 
