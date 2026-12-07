@@ -464,8 +464,9 @@ jobs:
                     exit 1
                   fi
                 done
-                curl -fsS http://127.0.0.1:8092/health >/dev/null
-                echo "paper_health=ok"
+                SOAK_HEALTH_BODY="$(mktemp)"
+                SOAK_HEALTH_HTTP="$(curl --silent --show-error --max-time 5 -o "$SOAK_HEALTH_BODY" -w '%{http_code}' http://127.0.0.1:8092/health 2>/dev/null || echo 000)"
+                echo "paper_health_http=$SOAK_HEALTH_HTTP"
                 curl -fsS --max-time 5 http://127.0.0.1:8090/metrics | grep -E '^(process_cpu_seconds_total|process_resident_memory_bytes|python_gc_objects_collected_total)' | head -n 12 || true
                 echo "--- host resource usage ---"
                 uptime
@@ -475,9 +476,9 @@ jobs:
                 echo "--- container resource usage ---"
                 docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}'
                 echo "--- market-data, event-loop and persistence acceptance telemetry ---"
-                if ! curl -fsS http://127.0.0.1:8092/health | REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c '
+                if ! AITOS_HEALTH_HTTP_STATUS="$SOAK_HEALTH_HTTP" AITOS_HEALTH_BODY="$SOAK_HEALTH_BODY" REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c '
                 import json, os, subprocess, sys
-                data = json.load(sys.stdin)
+                data = json.load(open(os.environ["AITOS_HEALTH_BODY"], encoding="utf-8"))
                 modules = {item.get("module_id"): item.get("details", {}) for item in data.get("modules", [])}
                 ingestion = modules.get("data-ingestion-service", {})
                 canonical = ingestion.get("canonical_market_data", {})
@@ -493,6 +494,13 @@ jobs:
                 publisher = event_details.get("publisher", {}).get("redis_execute_latency", {})
                 batch_write = persistence.get("batch_write", {})
                 checks = []
+                health_http_status = os.environ.get("AITOS_HEALTH_HTTP_STATUS", "000")
+                if health_http_status != "200":
+                    checks.append(f"health endpoint HTTP status is {health_http_status}, expected 200")
+                if data.get("status") != "healthy":
+                    checks.append(
+                        f"health endpoint reports {data.get('status', 'missing')!r}, expected healthy"
+                    )
                 redis_password = os.environ.get("REDIS_PASSWORD", "")
                 persistence_streams = (
                     "stream:market.book.snapshot",
