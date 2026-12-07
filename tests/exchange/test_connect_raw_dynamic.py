@@ -408,6 +408,7 @@ async def test_lifecycle_rotation_only_on_planned_lifetime_expiry(monkeypatch):
     await wait_state(adapter, "lifecycle_rotation", timeout=5.0)
 
     assert adapter._ws_transport["state"] == "lifecycle_rotation"
+    assert adapter._ws_transport["lifecycle_rotation_count"] == 1
 
     task.cancel()
     try:
