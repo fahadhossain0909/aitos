@@ -68,3 +68,14 @@ def test_audit_shell_helpers_pass_bash_syntax_check():
         "scripts/clickhouse_runtime_forensics.sh",
     ):
         subprocess.run([bash, "-n", str(ROOT / relative)], check=True)
+
+
+def test_staging_deploy_requires_sustained_soak_profile():
+    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+        encoding="utf-8"
+    )
+    gate = workflow.split("case "${DEPLOYMENT_MODE:-}" in", 1)[1]
+    deploy = gate.split("deploy)", 1)[1].split(";;", 1)[0]
+    assert "standard|extended" in deploy
+    assert "5-minute smoke profile" in deploy
+    assert "TEST_PROFILE" in workflow
