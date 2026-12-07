@@ -760,7 +760,13 @@ class OpportunityScanner(AITOSModule):
     ) -> dict[str, float | int | None]:
         ordered = sorted(samples)
         if not ordered:
-            return {"count": 0, "p50_ms": None, "p95_ms": None, "max_ms": None}
+            return {
+                "count": 0,
+                "p50_ms": None,
+                "p95_ms": None,
+                "p99_ms": None,
+                "max_ms": None,
+            }
 
         def percentile(fraction: float) -> float:
             index = min(
@@ -773,6 +779,7 @@ class OpportunityScanner(AITOSModule):
             "count": len(ordered),
             "p50_ms": percentile(0.50),
             "p95_ms": percentile(0.95),
+            "p99_ms": percentile(0.99),
             "max_ms": round(ordered[-1], 3),
         }
 
