@@ -67,9 +67,21 @@ class LocalOrderBook:
             "sequence_errors": 0,
             "stale_updates": 0,
             "last_apply_seconds": 0.0,
+            "last_apply_thread_cpu_seconds": 0.0,
+            "last_depth_event_seconds": 0.0,
+            "last_depth_event_thread_cpu_seconds": 0.0,
+            "last_bid_update_seconds": 0.0,
+            "last_bid_update_thread_cpu_seconds": 0.0,
+            "last_ask_update_seconds": 0.0,
+            "last_ask_update_thread_cpu_seconds": 0.0,
+            "last_snapshot_call_seconds": 0.0,
+            "last_snapshot_call_thread_cpu_seconds": 0.0,
             "last_snapshot_seconds": 0.0,
+            "last_snapshot_thread_cpu_seconds": 0.0,
             "last_bid_sort_seconds": 0.0,
+            "last_bid_sort_thread_cpu_seconds": 0.0,
             "last_ask_sort_seconds": 0.0,
+            "last_ask_sort_thread_cpu_seconds": 0.0,
             "last_bids_size": 0,
             "last_asks_size": 0,
             "max_bids_size": 0,
@@ -150,6 +162,7 @@ class LocalOrderBook:
 
     def apply(self, update: DepthUpdate) -> OrderBookSnapshot | None:
         started = time.perf_counter()
+        thread_cpu_started = time.thread_time()
         self._forensics["apply_count"] = int(self._forensics["apply_count"]) + 1
         self._forensics["last_first_update_id"] = update.first_update_id
         self._forensics["last_final_update_id"] = update.final_update_id
@@ -174,7 +187,7 @@ class LocalOrderBook:
         # Skip stale updates silently — they pre-date our local book.
         if update.final_update_id <= self.last_update_id:
             self._forensics["stale_updates"] = int(self._forensics["stale_updates"]) + 1
-            self._record_apply_duration(started, update)
+            self._record_apply_duration(started, thread_cpu_started, update)
             return None
 
         # The first newer websocket diff must bridge the REST snapshot. A gap
@@ -246,17 +259,57 @@ class LocalOrderBook:
                 f"depth chain break for {self.symbol}: pu={update.previous_update_id}, local={self.last_update_id}"
             )
 
+        stage_started = time.perf_counter()
+        stage_cpu_started = time.thread_time()
         depth_event = self._calculate_depth_event(update)
+        self._forensics["last_depth_event_seconds"] = (
+            time.perf_counter() - stage_started
+        )
+        self._forensics["last_depth_event_thread_cpu_seconds"] = (
+            time.thread_time() - stage_cpu_started
+        )
+
+        stage_started = time.perf_counter()
+        stage_cpu_started = time.thread_time()
         self._apply_side_levels("bid", update.bids)
+        self._forensics["last_bid_update_seconds"] = (
+            time.perf_counter() - stage_started
+        )
+        self._forensics["last_bid_update_thread_cpu_seconds"] = (
+            time.thread_time() - stage_cpu_started
+        )
+
+        stage_started = time.perf_counter()
+        stage_cpu_started = time.thread_time()
         self._apply_side_levels("ask", update.asks)
+        self._forensics["last_ask_update_seconds"] = (
+            time.perf_counter() - stage_started
+        )
+        self._forensics["last_ask_update_thread_cpu_seconds"] = (
+            time.thread_time() - stage_cpu_started
+        )
+
         self.last_update_id = update.final_update_id
+        stage_started = time.perf_counter()
+        stage_cpu_started = time.thread_time()
         result = self.snapshot(update.event_time_ms, depth_event=depth_event)
-        self._record_apply_duration(started, update)
+        self._forensics["last_snapshot_call_seconds"] = (
+            time.perf_counter() - stage_started
+        )
+        self._forensics["last_snapshot_call_thread_cpu_seconds"] = (
+            time.thread_time() - stage_cpu_started
+        )
+        self._record_apply_duration(started, thread_cpu_started, update)
         return result
 
-    def _record_apply_duration(self, started: float, update: DepthUpdate) -> None:
+    def _record_apply_duration(
+        self, started: float, thread_cpu_started: float, update: DepthUpdate
+    ) -> None:
         elapsed = time.perf_counter() - started
         self._forensics["last_apply_seconds"] = elapsed
+        self._forensics["last_apply_thread_cpu_seconds"] = (
+            time.thread_time() - thread_cpu_started
+        )
         self._forensics["last_bids_size"] = len(self._bids)
         self._forensics["last_asks_size"] = len(self._asks)
         self._forensics["max_bids_size"] = max(
@@ -482,7 +535,9 @@ class LocalOrderBook:
         self, event_time_ms: int = 0, *, depth_event: dict[str, Any] | None = None
     ) -> OrderBookSnapshot:
         started = time.perf_counter()
+        thread_cpu_started = time.thread_time()
         sort_started = time.perf_counter()
+        bid_sort_cpu_started = time.thread_time()
         # Keep the complete book for correctness, but only select the requested
         # top-N levels. Sorting the entire dictionary on every 100ms update was
         # an avoidable O(N log N) event-loop hotspot when the book grew large.
@@ -490,16 +545,23 @@ class LocalOrderBook:
             heapq.nlargest(self.max_levels, self._bids.items(), key=lambda x: x[0])
         )
         bid_sort = time.perf_counter() - sort_started
+        bid_sort_thread_cpu = time.thread_time() - bid_sort_cpu_started
         sort_started = time.perf_counter()
+        ask_sort_cpu_started = time.thread_time()
         asks = tuple(
             heapq.nsmallest(self.max_levels, self._asks.items(), key=lambda x: x[0])
         )
         ask_sort = time.perf_counter() - sort_started
+        ask_sort_thread_cpu = time.thread_time() - ask_sort_cpu_started
         elapsed = time.perf_counter() - started
+        snapshot_thread_cpu = time.thread_time() - thread_cpu_started
         self._forensics["snapshot_count"] = int(self._forensics["snapshot_count"]) + 1
         self._forensics["last_snapshot_seconds"] = elapsed
+        self._forensics["last_snapshot_thread_cpu_seconds"] = snapshot_thread_cpu
         self._forensics["last_bid_sort_seconds"] = bid_sort
+        self._forensics["last_bid_sort_thread_cpu_seconds"] = bid_sort_thread_cpu
         self._forensics["last_ask_sort_seconds"] = ask_sort
+        self._forensics["last_ask_sort_thread_cpu_seconds"] = ask_sort_thread_cpu
         self._forensics["last_bids_size"] = len(self._bids)
         self._forensics["last_asks_size"] = len(self._asks)
         self._forensics["max_bids_size"] = max(
