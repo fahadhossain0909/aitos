@@ -245,6 +245,54 @@ async def test_serial_consumer_retry_preserves_stream_order(isolated_redis):
         await bus.shutdown()
 
 
+async def test_serial_consumer_ack_retry_does_not_requeue_or_overtake(
+    isolated_redis, monkeypatch
+):
+    client = isolated_redis.client
+    bus = EventBus(client)
+    received = []
+    first_ack_failure = True
+    stream = "stream:audit.ack-order"
+
+    async def handler(event):
+        received.append(event.payload["sequence"])
+
+    original_ack = bus._ack_with_telemetry
+
+    async def flaky_ack(stream_key, group, entry_id):
+        nonlocal first_ack_failure
+        if first_ack_failure:
+            first_ack_failure = False
+            raise OSError("injected transient ACK failure")
+        return await original_ack(stream_key, group, entry_id)
+
+    monkeypatch.setattr(bus, "_ack_with_telemetry", flaky_ack)
+
+    await bus.initialize({})
+    try:
+        await bus.subscribe(
+            "audit.ack-order", handler, group="ack-order", max_in_flight=1
+        )
+        for sequence in (1, 2):
+            await bus.publish(
+                Event(topic="audit.ack-order", payload={"sequence": sequence})
+            )
+
+        async def complete():
+            return received == [1, 2] and await no_pending(
+                client, stream, "ack-order"
+            )
+
+        await wait_until(complete)
+        assert received == [1, 2]
+        assert await client.xlen(stream) == 2
+        assert bus._acked_events == 2
+        assert bus._handler_failures == 0
+        assert bus._retry_events == 0
+    finally:
+        await bus.shutdown()
+
+
 async def test_poison_event_reaches_dlq_without_pending_loss(isolated_redis):
     client = isolated_redis.client
     bus = EventBus(client)
