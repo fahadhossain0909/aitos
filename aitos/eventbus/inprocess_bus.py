@@ -179,6 +179,8 @@ class InProcessBus(AITOSModule):
         recover_pending: bool = False,
         concurrency_class: str = "default",
     ) -> InProcessSubscription:
+        if concurrency_class not in {"default", "critical"}:
+            raise ValueError("concurrency_class must be 'default' or 'critical'")
         self._require_initialized()
         if (
             isinstance(max_in_flight, bool)
