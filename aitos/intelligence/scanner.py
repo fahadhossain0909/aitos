@@ -1009,9 +1009,7 @@ class OpportunityScanner(AITOSModule):
         collector = getattr(self, "_aitos_symbol_telemetry_collector", None)
         if collector is not None:
             try:
-                depth = len(getattr(book, "bids", ())) + len(
-                    getattr(book, "asks", ())
-                )
+                depth = len(getattr(book, "bids", ())) + len(getattr(book, "asks", ()))
                 collector.record_book_depth(book.symbol, depth)
             except (AttributeError, TypeError, ValueError):
                 logger.debug(
@@ -1177,8 +1175,7 @@ class OpportunityScanner(AITOSModule):
         book_fresh = (
             book_source_at is not None
             and state.order_book is not None
-            and (now - book_source_at).total_seconds()
-            <= self._live_state_stale_seconds
+            and (now - book_source_at).total_seconds() <= self._live_state_stale_seconds
         )
         return (
             list(state.trades) if trade_fresh else [],
