@@ -604,7 +604,9 @@ class OpportunityScanner(AITOSModule):
         self._last_amt_context = {}
         # Cache only immutable, coherent WebSocket snapshots. REST fallback
         # inputs are deliberately never cached as live market state.
-        self._feature_bundle_cache: dict[str, tuple[tuple[Any, ...], tuple[Any, ...]]] = {}
+        self._feature_bundle_cache: dict[
+            str, tuple[tuple[Any, ...], tuple[Any, ...]]
+        ] = {}
         self._feature_bundle_locks: dict[str, asyncio.Lock] = {}
         self._feature_bundle_cache_hits = 0
         self._feature_bundle_cache_misses = 0
@@ -648,9 +650,9 @@ class OpportunityScanner(AITOSModule):
         # Secondary learning/markout writes must not execute inline with the
         # market-data callback. One ordered worker preserves per-scanner event
         # order; a bounded queue makes overload visible through backpressure.
-        self._live_trade_analytics_queue: asyncio.Queue[tuple[tuple[Any, ...], float]] = (
-            asyncio.Queue(maxsize=4096)
-        )
+        self._live_trade_analytics_queue: asyncio.Queue[
+            tuple[tuple[Any, ...], float]
+        ] = asyncio.Queue(maxsize=4096)
         self._live_trade_analytics_task: asyncio.Task | None = None
         self._live_trade_analytics_enqueued = 0
         self._live_trade_analytics_processed = 0
