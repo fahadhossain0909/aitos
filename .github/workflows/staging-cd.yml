@@ -668,6 +668,7 @@ jobs:
                   ACCEPTANCE_STATUS=1
                   echo "SOAK acceptance failed; continuing read-only diagnostics before returning failure."
                 fi
+                rm -f "$SOAK_HEALTH_BODY"
                 echo "--- Redis persistence and market streams ---"
                 docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli INFO memory | grep -E '^(used_memory_human|maxmemory_human|mem_fragmentation_ratio):' || true
                 echo "--- Redis server-side command latency (separate from client execute RTT) ---"
