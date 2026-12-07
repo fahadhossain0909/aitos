@@ -137,3 +137,41 @@ def test_resource_counter_deltas_are_calculated_per_elapsed_second():
         "file_read_bytes_per_second": 3000.0,
         "file_write_bytes_per_second": 4000.0,
     }
+
+
+def test_resource_report_summarizes_metrics_and_caps_timeline_points():
+    samples = []
+    for index in range(60):
+        samples.append(
+            {
+                "elapsed_seconds": float(index),
+                "server_cpu_cores_used": index / 10,
+                "server_disk_io_rates": {
+                    "os_write_bytes_per_second": index * 100.0,
+                    "file_write_bytes_per_second": index * 200.0,
+                },
+                "server_system_metrics": {
+                    "MemoryTracking": index * 1000,
+                    "AsynchronousInsertQueueSize": index % 3,
+                    "PendingAsyncInsert": index % 2,
+                    "PartsActive": 10 + index,
+                },
+                "server_active_merges": [{"table": "benchmark"}] if index % 10 == 0 else [],
+                "server_disks": [{"free_bytes": 100000 - index * 100}],
+                "client_host": {
+                    "client_loadavg": [str(index), "0", "0"],
+                    "client_memory_bytes": {"MemAvailable": 8000000 - index * 1000},
+                },
+            }
+        )
+
+    summary = _resource_summary(samples)
+    reported = _reported_resource_samples(samples)
+
+    assert len(reported) <= 24
+    assert reported[0]["elapsed_seconds"] == 0.0
+    assert reported[-1]["elapsed_seconds"] == 59.0
+    assert summary["server_cpu_cores_used"]["max"] == 5.9
+    assert summary["server_disk_free_bytes"]["min"] == 94100.0
+    assert summary["server_active_merge_count"]["max"] == 1.0
+    assert _compact_resource_sample(samples[-1])["server_parts_active"] == 69
