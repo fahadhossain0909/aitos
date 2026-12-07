@@ -283,3 +283,21 @@ async def test_empty_blocking_read_does_not_add_a_second_poll_delay(monkeypatch)
     # Several 10ms Redis BLOCK reads should fit in 80ms. The former extra
     # 500ms application sleep would leave only one read in this interval.
     assert bus._redis.read_calls >= 3
+
+
+@pytest.mark.asyncio
+async def test_critical_consumer_budget_is_reserved_from_bulk_consumers(monkeypatch):
+    from aitos.eventbus.consumer_concurrency import _process_consumer_semaphores
+
+    monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "8")
+    default_budget, global_budget = _process_consumer_semaphores("default")
+    critical_budget, same_global_budget = _process_consumer_semaphores("critical")
+
+    assert default_budget is not critical_budget
+    assert default_budget._value == 6
+    assert critical_budget._value == 2
+    assert global_budget is same_global_budget
+    assert global_budget._value == 8
+
+    with pytest.raises(ValueError, match="concurrency_class"):
+        _process_consumer_semaphores("unknown")
