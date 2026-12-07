@@ -329,3 +329,58 @@ def test_scanner_cpu_worker_budget_honors_staging_environment_override(monkeypat
     monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "0")
     with pytest.raises(ValueError, match="between 1 and 4"):
         _scanner_cpu_worker_count()
+
+
+@pytest.mark.asyncio
+async def test_scanner_feature_cache_matches_reference_bundle(monkeypatch):
+    from aitos.intelligence import scanner as scanner_module
+    from aitos.intelligence.scanner import OpportunityScanner
+
+    async def inline_cpu(function, *args):
+        return function(*args)
+
+    monkeypatch.setattr(scanner_module, "run_scanner_cpu", inline_cpu)
+    scanner = OpportunityScanner(
+        event_bus=None,
+        exchange=None,
+        symbols=["BTCUSDT"],
+        footprint_tick_sizes={"BTCUSDT": 0.1},
+    )
+    klines, trades = _klines(), _trades()
+    max_trades = max(100, scanner._trade_lookback)
+    expected = compute_scanner_feature_bundle(
+        klines,
+        trades,
+        max_trades,
+        None,
+        None,
+        0.1,
+        scanner._amt_value_area_pct,
+        scanner._amt_ib_minutes,
+        scanner._footprint_signal_engine.imbalance_threshold,
+        scanner._footprint_signal_engine.min_level_volume,
+        None,
+    )
+
+    actual = await scanner._compute_feature_bundle(
+        "BTCUSDT",
+        klines,
+        trades,
+        None,
+        0.1,
+        None,
+        "websocket_live_state",
+    )
+    cached = await scanner._compute_feature_bundle(
+        "BTCUSDT",
+        klines,
+        trades,
+        None,
+        0.1,
+        None,
+        "websocket_live_state",
+    )
+
+    assert actual == expected
+    assert cached == expected
+    assert scanner._scan_runtime_snapshot()["feature_bundle_cache"]["hits"] == 1
