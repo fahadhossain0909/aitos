@@ -357,7 +357,14 @@ jobs:
                 docker logs --tail 300 --timestamps aitos-paper 2>&1 | tee -a "$REPORT" || true
                 exit 1
               fi
-              if [ "$PAPER_HEALTH" = healthy ]; then PAPER_READY=true; break; fi
+              if [ "$PAPER_HEALTH" = healthy ]; then
+                if curl -fsS --max-time 5 \
+                    http://127.0.0.1:8092/ready?compact=market-data \
+                    | python3 -c 'import json,sys; raise SystemExit(0 if json.load(sys.stdin).get("status") == "healthy" else 1)'; then
+                  PAPER_READY=true
+                  break
+                fi
+              fi
               if [ "$PAPER_HEALTH" = unhealthy ]; then
                 echo "Paper container healthcheck is unhealthy; collecting startup logs." | tee -a "$REPORT"
                 docker inspect aitos-paper >> "$REPORT" 2>&1 || true

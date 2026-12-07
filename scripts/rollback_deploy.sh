@@ -79,6 +79,7 @@ done
 echo "Rollback image identity restored: $TAG ($expected_id)"
 
 deadline=$((SECONDS + 300))
+process_live=false
 while (( SECONDS < deadline )); do
   redis_health="$(docker inspect --format '{{.State.Health.Status}}' aitos-redis 2>/dev/null || true)"
   clickhouse_health="$(docker inspect --format '{{.State.Health.Status}}' aitos-clickhouse 2>/dev/null || true)"
@@ -88,13 +89,14 @@ while (( SECONDS < deadline )); do
   maintenance_state="$(docker inspect --format '{{.State.Status}}' aitos-storage-maintenance 2>/dev/null || true)"
   archive_state="$(docker inspect --format '{{.State.Status}}' aitos-redis-stream-archive 2>/dev/null || true)"
   if [[ "$redis_health" == healthy && "$clickhouse_health" == healthy && "$neo4j_health" == healthy && "$paper_health" == healthy && "$learning_health" == healthy && "$maintenance_state" == running && "$archive_state" == running ]]; then
+    process_live=true
     echo "Rollback image identity and process liveness restored."
     break
   fi
   sleep 10
 done
 
-if (( SECONDS >= deadline )); then
+if [[ "$process_live" != true ]]; then
   echo "Rollback image identity was restored, but process liveness did not recover." >&2
   docker compose ps --all
   docker compose logs --tail 150 aitos-paper aitos-learning aitos-storage-maintenance redis-stream-archive

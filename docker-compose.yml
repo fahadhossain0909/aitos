@@ -132,9 +132,8 @@ services:
     depends_on: {redis: {condition: service_healthy}, clickhouse-init: {condition: service_completed_successfully}, neo4j: {condition: service_healthy}}
     # Container liveness must not depend on Binance/Redis/ClickHouse readiness.
     # Strict market-data readiness remains a separate staging acceptance gate.
-    # Accept soft degradation for container health; strict readiness is a separate gate.
-    # /health is backward-compatible with the previous immutable rollback image.
-    healthcheck: {test: ["CMD", "python3", "-c", "import http.client,json; c=http.client.HTTPConnection('localhost',8092,timeout=5); c.request('GET','/health?compact=market-data'); r=c.getresponse(); p=json.loads(r.read()); raise SystemExit(0 if r.status == 200 and p.get('status') in ('healthy','degraded') else 1)"], interval: 30s, timeout: 10s, retries: 5, start_period: 30s}
+    # Process liveness is separate from dependency readiness and works on rollback images.
+    healthcheck: {test: ["CMD", "python3", "-c", "import os,sys; cmd=open('/proc/1/cmdline','rb').read(); os.kill(1,0); sys.exit(0 if b'run_paper_trading.py' in cmd else 1)"], interval: 30s, timeout: 10s, retries: 5, start_period: 30s}
     restart: unless-stopped
 
   aitos-learning:
