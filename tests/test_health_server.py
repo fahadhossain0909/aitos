@@ -362,7 +362,6 @@ async def test_independent_probe_listener_serves_compact_market_data_health():
     assert "directional_funnel" not in payload["modules"][0]["details"]
 
 
-
 @pytest.mark.asyncio
 async def test_liveness_endpoint_stays_alive_when_a_module_is_unhealthy():
     server = HealthServer([FakeModule("redis", ModuleStatus.UNHEALTHY)])

@@ -24,7 +24,7 @@ def test_staging_rollback_preflight_requires_a_healthy_current_image():
     assert 'docker image inspect "$previous_image"' in workflow
     assert '[[ "$health" == healthy ]]' in workflow
     assert "Refusing deployment." in workflow
-    assert 'http://127.0.0.1:8092/ready?compact=market-data' in workflow
+    assert "http://127.0.0.1:8092/ready?compact=market-data" in workflow
 
 
 def test_rollback_skips_when_preflight_failed_before_runtime_mutation():
@@ -43,7 +43,7 @@ def test_rollback_verifies_immutable_image_before_health_wait():
     assert identity_check < health_wait
     assert "Rollback image identity and process liveness restored." in script
     assert "strict application readiness did not recover" in script
-    assert 'http://127.0.0.1:8092/ready?compact=market-data' in script
+    assert "http://127.0.0.1:8092/ready?compact=market-data" in script
     assert "aitos-storage-maintenance redis-stream-archive" in script
 
 
