@@ -601,8 +601,10 @@ async def test_gateway_drops_retry_batch_when_original_event_age_expires():
 
 
 @pytest.mark.asyncio
-async def test_ticker_ingress_does_not_scan_queue_on_every_frame(monkeypatch):
-    """Ticker ingress must stay O(1) while the bounded queue has capacity."""
+async def test_ticker_ingress_coalesces_without_iterating_the_queue(monkeypatch):
+    """Repeated ticker updates use the keyed index, not a linear deque scan."""
+    from collections import deque
+
     gateway = MarketDataGateway(
         "binance",
         "usd_m_futures",
@@ -611,8 +613,14 @@ async def test_ticker_ingress_does_not_scan_queue_on_every_frame(monkeypatch):
     )
     gateway.begin_connect()
     gateway.mark_connected()
+
+    class NoIterationDeque(deque):
+        def __iter__(self):
+            raise AssertionError("ticker coalescing must not iterate the queue")
+
+    gateway.queue._queue._queue = NoIterationDeque()
     for sequence in range(5_000):
-        assert gateway.queue.put_nowait(
+        assert gateway.accept(
             _event(
                 MarketSource.WEBSOCKET,
                 sequence=sequence,
@@ -621,17 +629,11 @@ async def test_ticker_ingress_does_not_scan_queue_on_every_frame(monkeypatch):
             )
         )
 
-    def unexpected_coalescing(*_args, **_kwargs):
-        raise AssertionError("ticker hot path must not linearly scan the queue")
-
-    monkeypatch.setattr(gateway.queue, "put_coalesced_nowait", unexpected_coalescing)
-    assert gateway.accept(
-        _event(
-            MarketSource.WEBSOCKET,
-            sequence=5_000,
-            event_type=MarketEventType.TICKER,
-            symbol="BTCUSDT",
-        )
-    )
-    assert gateway.queue.qsize() == 5_001
-    assert gateway.queue.stats.coalesced == 0
+    assert gateway.queue.qsize() == 100
+    assert gateway.queue.stats.accepted == 5_000
+    assert gateway.queue.stats.coalesced == 4_900
+    latest = [gateway.queue.get_nowait() for _ in range(100)]
+    assert {event.symbol for event in latest} == {
+        f"COIN{index}USDT" for index in range(100)
+    }
+    assert {event.sequence for event in latest} == set(range(4_900, 5_000))
