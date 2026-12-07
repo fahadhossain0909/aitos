@@ -66,6 +66,11 @@ def _process_consumer_semaphores(
     return semaphores[concurrency_class], semaphores["global"]
 
 
+def _process_consumer_semaphore() -> asyncio.Semaphore:
+    """Backward-compatible access to the process-wide consumer cap."""
+    return _process_consumer_semaphores("default")[1]
+
+
 def consumer_concurrency() -> int:
     """Resolve concurrency from central tuning, preserving the legacy override."""
     raw = os.getenv("REDIS_CONSUMER_CONCURRENCY")
