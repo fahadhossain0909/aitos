@@ -535,6 +535,7 @@ class EventBus(AITOSModule):
         group: str = "default",
         start_id: str = "0",
         max_in_flight: int = 1,
+        recover_pending: bool = False,
     ) -> Subscription:
         """Subscribe to a Redis Stream.
 
@@ -553,7 +554,9 @@ class EventBus(AITOSModule):
                 f"max_in_flight must be between 1 and {MAX_EVENTBUS_IN_FLIGHT}"
             )
         consumer_name = f"{group}-{id(handler)}"
-        live_only = start_id == "$"
+        # New groups can start at the live tail while existing groups still
+        # reclaim their pending entries after restart.
+        live_only = start_id == "$" and not recover_pending
         if "*" in topic:
             resolved_topics = [
                 t for t in self._known_topics if fnmatch.fnmatch(t, topic)
