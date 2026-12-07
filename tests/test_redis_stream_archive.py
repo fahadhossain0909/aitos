@@ -60,7 +60,7 @@ async def test_empty_stream_trim_is_rate_limited_and_does_not_repeat_drain():
 
     redis_client = FakeRedis()
     last_trim_at = {}
-    writer = ArchiveWriter()
+    writer = object()
 
     assert not await archive.archive_stream(
         redis_client, writer, "stream:test", {}, last_trim_at
