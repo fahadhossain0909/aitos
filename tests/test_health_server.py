@@ -12,6 +12,16 @@ from aitos.core.contracts import (
 from aitos.health_server import HealthServer
 
 
+async def wait_for_health_snapshot(server):
+    if not server._startup_ready:
+        return
+    for _ in range(50):
+        if server._health_snapshot is not None:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("health snapshot was not refreshed")
+
+
 class FakeModule(AITOSModule):
     def __init__(self, module_id: str, status: ModuleStatus, details=None):
         self._id = module_id
@@ -60,6 +70,7 @@ async def test_health_endpoint_returns_200_when_all_healthy():
     server = HealthServer(modules)
     client = TestClient(TestServer(server._build_app()))
     await client.start_server()
+    await wait_for_health_snapshot(server)
 
     resp = await client.get("/health")
     body = await resp.json()
