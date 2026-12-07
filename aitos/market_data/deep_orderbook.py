@@ -97,6 +97,11 @@ class DeepOrderBookStore:
         """Insert a bounded event batch with one round-trip per event type."""
         if not events:
             return
+        event_types = {event.event_type for event in events}
+        if len(event_types) > 1:
+            raise ValueError(
+                "persist_many requires a homogeneous event-type batch"
+            )
         client = getattr(self._repository, "_client", None)
         if client is None:
             raise RuntimeError("repository ClickHouse client is not initialized")
