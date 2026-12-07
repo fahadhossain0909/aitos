@@ -667,9 +667,10 @@ class EventBus(AITOSModule):
     ) -> Subscription:
         """Subscribe to a Redis Stream.
 
-        start_id='0' preserves replay/durable semantics. start_id='
-        if concurrency_class not in {"default", "critical"}:
-            raise ValueError("concurrency_class must be 'default' or 'critical'")
+        A start_id of 0 preserves replay semantics. A live-tail start creates
+        new groups at the current end; recover_pending preserves an existing
+        group cursor and reclaims pending entries after restart.
+        """
         self._require_initialized()
         if (
             isinstance(max_in_flight, bool)
