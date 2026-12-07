@@ -553,9 +553,7 @@ def main() -> int:
             f"health endpoint reports {health_status!r}; strict readiness requires 'healthy'"
         )
     if str(args.http_status) != "200":
-        blockers.append(
-            f"health endpoint HTTP status {args.http_status}; expected 200"
-        )
+        blockers.append(f"health endpoint HTTP status {args.http_status}; expected 200")
     if redis_error:
         blockers.append(f"Redis consumer-group telemetry unavailable: {redis_error}")
     print("=== Market-data runtime acceptance gate ===")
