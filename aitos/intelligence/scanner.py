@@ -1549,7 +1549,11 @@ class OpportunityScanner(AITOSModule):
             or not live_book_fresh
             or live_book is None
         )
-        if needs_rest_fallback and not self._rest_fallback_cooldown.allow(symbol):
+        if (
+            needs_rest_fallback
+            and not self._rest_fallback_cooldown.allow(symbol)
+            and not self._rest_recovery.has_inflight(symbol)
+        ):
             _record_scanner_stage(
                 "scanner_rest_fallback_suppressed",
                 symbol,
