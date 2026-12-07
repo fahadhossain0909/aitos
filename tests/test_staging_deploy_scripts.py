@@ -68,7 +68,7 @@ def test_staging_paper_startup_waits_for_strict_readiness_after_process_liveness
     )
 
     assert 'if [ "$PAPER_HEALTH" = healthy ]; then' in script
-    assert 'http://127.0.0.1:8092/ready?compact=market-data' in script
+    assert "http://127.0.0.1:8092/ready?compact=market-data" in script
     assert "PAPER_READY=true" in script
 
 
