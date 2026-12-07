@@ -927,3 +927,23 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
         "hits": 1,
         "misses": 4,
     }
+
+
+@pytest.mark.asyncio
+async def test_scanner_initializes_durable_financial_ml_consumer(event_bus):
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+        footprint_tick_sizes={"BTCUSDT": 0.01},
+    )
+    await scanner.initialize({})
+
+    subscription = scanner._financial_ml_subscription
+    assert subscription is not None
+    assert subscription.group == "scanner-financial-ml-v1"
+    assert scanner.background_work_snapshot()["financial_ml_consumer"]["active"]
+
+    await scanner.shutdown()
+    assert scanner._financial_ml_subscription is None
