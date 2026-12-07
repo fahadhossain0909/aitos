@@ -56,8 +56,24 @@ def _record_live_state_latency(
         pass
 
 
+@dataclass(frozen=True, slots=True)
+class LiveMarketSnapshot:
+    """Immutable, versioned view of one symbol's canonical live state."""
+
+    symbol: str
+    version: int
+    trades: tuple[TradeTick, ...]
+    order_book: OrderBookSnapshot | None
+    last_trade_at: datetime | None
+    last_book_at: datetime | None
+    last_trade_source_at: datetime | None
+    last_book_source_at: datetime | None
+    order_flow: object | None
+
+
 @dataclass
 class LiveSymbolCache:
+    version: int = 0
     trades: deque = field(default_factory=deque)
     last_trade_at: datetime | None = None
     last_book_at: datetime | None = None
@@ -139,6 +155,29 @@ class LiveScannerCache:
 
     def snapshot(self, symbol: str) -> LiveSymbolCache | None:
         return self._state.get(symbol.upper())
+
+    def snapshot_immutable(self, symbol: str) -> LiveMarketSnapshot | None:
+        """Capture one non-mutable, versioned view without yielding the loop."""
+        normalized = symbol.upper()
+        state = self._state.get(normalized)
+        if state is None:
+            return None
+        flow = (
+            state.order_flow.snapshot()
+            if getattr(state, "order_flow", None) is not None
+            else None
+        )
+        return LiveMarketSnapshot(
+            symbol=normalized,
+            version=state.version,
+            trades=tuple(state.trades),
+            order_book=state.order_book,
+            last_trade_at=state.last_trade_at,
+            last_book_at=state.last_book_at,
+            last_trade_source_at=state.last_trade_source_at,
+            last_book_source_at=state.last_book_source_at,
+            order_flow=flow,
+        )
 
     def _source_age_seconds(
         self, timestamp: datetime | None, now: datetime | None = None
@@ -324,6 +363,7 @@ class LiveScannerCache:
         state.last_trade_at = received_at
         state.last_trade_source_at = trade.timestamp
         state.last_trade_received_at = received_at
+        state.version += 1
         try:
             from aitos.forensics.data_flow_hooks import record_input, record_output
             from aitos.forensics.data_flow_schema import PipelineStage
@@ -401,6 +441,7 @@ class LiveScannerCache:
         state.last_book_at = received_at
         state.last_book_source_at = book.timestamp
         state.last_book_received_at = received_at
+        state.version += 1
         try:
             from aitos.forensics.data_flow_hooks import record_input, record_output
             from aitos.forensics.data_flow_schema import PipelineStage
@@ -483,6 +524,7 @@ class LiveScannerCache:
         state.last_trade_trace_id = getattr(event, "trace_id", None)
         state.last_trade_event_id = getattr(event, "event_id", None)
         state.remember_event(event_id)
+        state.version += 1
         try:
             from aitos.forensics.data_flow_hooks import (
                 note_trace,
@@ -598,6 +640,7 @@ class LiveScannerCache:
         state.last_book_trace_id = getattr(event, "trace_id", None)
         state.last_book_event_id = getattr(event, "event_id", None)
         state.remember_event(event_id)
+        state.version += 1
         try:
             from aitos.forensics.data_flow_hooks import (
                 note_trace,
