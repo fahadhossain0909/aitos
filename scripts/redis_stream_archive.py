@@ -232,8 +232,9 @@ async def archive_forever(
                 stream_keys = []
                 async for raw_key in r.scan_iter(match="stream:*", count=200):
                     stream_keys.append(decode(raw_key))
+                stream_keys.sort()
                 last_scan_at = time.monotonic()
-            for key in sorted(stream_keys):
+            for key in stream_keys:
                 for _ in range(20):
                     if not await archive_stream(r, writer, key, cursors, last_trim_at):
                         break
