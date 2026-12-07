@@ -173,10 +173,10 @@ class BoundedMarketQueue(Generic[T]):
         coalesce_key: object = _MISSING,
         indexed_only: bool = False,
     ) -> bool:
+        replaceable = can_replace or (lambda _queued: True)
         try:
             self._queue.put_nowait(item)
         except asyncio.QueueFull:
-            replaceable = can_replace or (lambda _queued: True)
             victim: T | None = None
             victim_token: int | None = None
             # All eligible events have an insertion-ordered token index. This
