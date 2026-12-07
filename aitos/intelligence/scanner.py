@@ -782,6 +782,7 @@ class OpportunityScanner(AITOSModule):
                 "last_candidate_count": self._last_candidate_count,
                 "last_candidate_symbols": list(self._last_candidate_symbols),
                 "scan_runtime": self._scan_runtime_snapshot(),
+                "live_trade_analytics": self.live_trade_analytics_snapshot(),
                 "symbols_tracked": len(self._symbols),
                 "footprint_tick_sizes_loaded": len(self._footprint_tick_sizes),
                 "amt_symbols": len(self._amt_engines),
