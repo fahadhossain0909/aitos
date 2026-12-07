@@ -82,7 +82,7 @@ class DataFlowRegistry:
             list
         )
         self._queue_age_versions: dict[tuple[str, str], int] = defaultdict(int)
-        self._queue_age_active_counts: dict[str, int] = defaultdict(int)
+        self._queue_age_values: dict[str, dict[str, float]] = defaultdict(dict)
         self._rate_window = float(rate_window_seconds)
         self._recent_traces: deque[dict[str, Any]] = deque(maxlen=200)
 
@@ -192,20 +192,11 @@ class DataFlowRegistry:
 
         # Lazy invalidation is O(1) per update. Periodically compact stale
         # entries so a busy symbol cannot grow the heap without bound.
-        active_count = self._queue_age_active_counts[stage_key]
-        if len(heap) > max(64, active_count * 4):
+        active_ages = self._queue_age_values[stage_key]
+        if len(heap) > max(64, len(active_ages) * 4):
             compacted = [
-                (
-                    -bucket.oldest_event_age_ms,
-                    self._queue_age_versions[(bucket_stage, symbol)],
-                    symbol,
-                )
-                for (bucket_stage, symbol), bucket in self._buckets.items()
-                if (
-                    bucket_stage == stage_key
-                    and symbol
-                    and bucket.oldest_event_age_ms is not None
-                )
+                (-age, self._queue_age_versions[(stage_key, symbol)], symbol)
+                for symbol, age in active_ages.items()
             ]
             heapq.heapify(compacted)
             self._queue_age_heaps[stage_key] = compacted
@@ -231,9 +222,8 @@ class DataFlowRegistry:
             if oldest_event_age_ms is not None:
                 age = max(0.0, float(oldest_event_age_ms))
                 if symbol_key:
-                    if b.oldest_event_age_ms is None:
-                        self._queue_age_active_counts[stage_key] += 1
                     b.oldest_event_age_ms = age
+                    self._queue_age_values[stage_key][symbol_key] = age
                     key = (stage_key, symbol_key)
                     version = self._queue_age_versions[key] + 1
                     self._queue_age_versions[key] = version
@@ -245,9 +235,7 @@ class DataFlowRegistry:
                     b.oldest_event_age_ms = age
             elif b.queue_depth == 0:
                 if symbol_key and b.oldest_event_age_ms is not None:
-                    self._queue_age_active_counts[stage_key] = max(
-                        0, self._queue_age_active_counts[stage_key] - 1
-                    )
+                    self._queue_age_values[stage_key].pop(symbol_key, None)
                     key = (stage_key, symbol_key)
                     self._queue_age_versions[key] += 1
                 b.oldest_event_age_ms = None
