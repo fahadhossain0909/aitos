@@ -91,9 +91,7 @@ def _sample_server_resources(
             except Exception as exc:
                 sample["server_events_error"] = str(exc)[:240]
             samples.append(sample)
-            remaining = max(
-                0.0, interval - (time.monotonic() - sampled_monotonic)
-            )
+            remaining = max(0.0, interval - (time.monotonic() - sampled_monotonic))
             stop.wait(remaining)
     except Exception as exc:
         samples.append(
@@ -166,9 +164,7 @@ def main() -> int:
     if not args.allow_ddl:
         parser.error("refusing to create benchmark tables without --allow-ddl")
     if min(args.rows, args.batch_size, args.workers_per_mode, args.rounds) < 1:
-        parser.error(
-            "rows, batch-size, workers-per-mode and rounds must be positive"
-        )
+        parser.error("rows, batch-size, workers-per-mode and rounds must be positive")
     if args.sample_interval <= 0:
         parser.error("--sample-interval must be positive")
     if args.batch_size * args.rounds < args.rows:
@@ -205,9 +201,7 @@ def main() -> int:
     try:
         for table in tables:
             client.command(create_sql.format(table=table))
-        rounds = max(
-            args.rounds, (args.rows + args.batch_size - 1) // args.batch_size
-        )
+        rounds = max(args.rounds, (args.rows + args.batch_size - 1) // args.batch_size)
         workload_started = time.monotonic()
         sampler.start()
         results = _run_concurrent(
