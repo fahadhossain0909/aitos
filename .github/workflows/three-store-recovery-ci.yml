@@ -65,7 +65,7 @@ jobs:
         env:
           PYTHONPATH: .
         run: |
-          pytest -q --timeout=120 \
+          pytest -vv --timeout=120 \
             tests/test_protection_child_lifecycle.py \
             tests/test_protection_child_reconciliation.py \
             tests/test_protection_reconciliation.py \
