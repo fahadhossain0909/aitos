@@ -25,7 +25,13 @@ def _scanner_cpu_worker_count() -> int:
         raise ValueError("AITOS_SCANNER_CPU_WORKERS must be an integer") from exc
     if not 1 <= requested <= 4:
         raise ValueError("AITOS_SCANNER_CPU_WORKERS must be between 1 and 4")
-    return min(requested, max(1, os.cpu_count() or requested))
+    # Reserve at least one logical CPU for the Paper event loop, websocket
+    # callbacks, Redis consumers and persistence coordination. On a 2-vCPU
+    # VPS this caps CPU-heavy scanner work at one spawned process even when
+    # the operator asks for a larger pool.
+    available_cpus = max(1, os.cpu_count() or requested)
+    scanner_budget = max(1, available_cpus - 1)
+    return min(requested, scanner_budget)
 
 
 _SCANNER_CPU_WORKERS = _scanner_cpu_worker_count()
