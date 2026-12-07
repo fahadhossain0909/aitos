@@ -301,3 +301,33 @@ async def test_subscription_updates_do_not_cancel_the_market_receive():
         await task
     await generator.aclose()
     assert recv_cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_recv_timeout_is_not_misreported_as_planned_lifecycle_rotation():
+    ws = AsyncMock()
+    ws.recv.side_effect = asyncio.TimeoutError("recv deadline elapsed")
+    adapter = _adapter(ws)
+    generator = connect_raw_dynamic(
+        adapter,
+        get_streams=lambda: ["btcusdt@aggTrade"],
+        changed=asyncio.Event(),
+        emit_reconnect=False,
+        label="trades",
+    )
+
+    task = asyncio.create_task(generator.asend(None))
+    await _wait_for_state(adapter, "reconnecting")
+    await asyncio.sleep(0)
+
+    transport = adapter._ws_transport
+    assert transport["last_disconnect_class"] == "recv_timeout"
+    assert transport["recv_timeout_count"] == 1
+    assert transport["lifecycle_rotation_count"] == 0
+    assert transport["abnormal_close_count"] == 1
+    assert transport["managed_connections"]["trades"]["recv_timeout_count"] == 1
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await generator.aclose()
