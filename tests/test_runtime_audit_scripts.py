@@ -78,7 +78,8 @@ def test_staging_deploy_requires_sustained_soak_profile():
     gate = workflow.split('case "${DEPLOYMENT_MODE:-}" in', 1)[1]
     deploy = gate.split("deploy)", 1)[1].split(";;", 1)[0]
     assert "standard|extended" in deploy
-    assert "5-minute smoke profile" in deploy
+    assert "smoke)" in gate
+    assert "5-minute smoke profile" in gate
     assert "TEST_PROFILE" in workflow
 
 
