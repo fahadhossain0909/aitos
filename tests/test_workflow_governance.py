@@ -43,6 +43,10 @@ def test_staging_validation_is_opt_in_with_short_default_and_bounded_profiles():
     assert "workflow_dispatch:" in source
     assert "deployment_mode:" in source
     assert "default: publish_only" in source
+    assert "allow_degraded_previous_paper:" in source
+    assert "type: boolean" in source
+    assert "default: false" in source
+    assert "ALLOW_DEGRADED_PREVIOUS_PAPER" in source
     assert "- publish_only" in source
     assert "- deploy" in source
     assert "confirm_deploy:" not in source
