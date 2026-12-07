@@ -142,3 +142,41 @@ async def test_queue_lag_seconds_returns_unknown_for_missing_consumer_group():
     ]
 
     assert await bus.queue_lag_seconds() is None
+
+
+@pytest.mark.asyncio
+async def test_queue_pressure_snapshot_reports_unread_and_pending_counts():
+    class PressureRedis(PendingRedis):
+        async def xinfo_groups(self, stream):
+            return [
+                {
+                    "name": "scanner",
+                    "lag": 4,
+                    "last-delivered-id": "1000-0",
+                }
+            ]
+
+        async def xpending(self, stream, group):
+            return {"pending": 7}
+
+        async def xrange(self, stream, *, min, max, count):
+            return [(f"{1_799_999_996_500}-0", {b"payload": b"unread"})]
+
+    redis = PressureRedis(idle_ms=12_500)
+    bus = EventBus(redis)
+    bus._known_topics.add("market.trade.BTCUSDT")
+    bus._subscriptions = [
+        SimpleNamespace(topic_pattern="market.trade.*", group="scanner")
+    ]
+
+    pressure = await bus.queue_pressure_snapshot()
+
+    assert pressure == {
+        "groups_observed": 1,
+        "unread_count": 4,
+        "pending_count": 7,
+        "pending_count_exact": True,
+        "oldest_unread_age_seconds": 3.5,
+        "oldest_pending_idle_seconds": 12.5,
+        "max_age_seconds": 12.5,
+    }
