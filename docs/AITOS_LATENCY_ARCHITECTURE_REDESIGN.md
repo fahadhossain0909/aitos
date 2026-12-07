@@ -66,11 +66,11 @@ Redis remains the cross-process transport and durable replay boundary. It is not
 
 ### F-03: Scanner decision path awaits diagnostic persistence
 
-`_record_funnel` performs sequential `asyncio.to_thread` calls to the directional-funnel SQLite store and decision-outcome ledger. Multiple call sites await it before returning/continuing the scan. This protects the event loop from synchronous SQLite calls but still couples decision latency to thread-pool scheduling and database contention. Move optional directional-funnel projection to a bounded lifecycle-managed queue, but keep the authoritative decision-outcome ledger awaited before the scan returns unless a durable Redis outbox is introduced.
+Before redesign, `_record_funnel` performed sequential thread-pool/SQLite writes to both the directional-funnel projection and authoritative decision-outcome ledger. The new path keeps the decision-outcome ledger awaited before the scan returns, while the optional directional-funnel projection uses a bounded lifecycle-managed queue. This preserves durable decision attribution while removing one optional SQLite write from the decision path.
 
 ### F-04: Live trade acceptance awaits multiple analytics writes
 
-`OpportunityScanner.accept_live_trade` awaits separate thread-pool operations for FinancialML ingestion, price observation, label reconciliation, and candidate markout reconciliation. This is a market-data callback path and can add per-trade queueing to the callback. Move secondary learning/markout work to a dedicated Redis Stream consumer group with tail-start on first creation and pending-entry recovery on restart. ACK only after the SQLite/model work completes; preserve idempotency and per-stream order.
+Before redesign, `OpportunityScanner.accept_live_trade` awaited separate thread-pool operations for FinancialML ingestion, price observation, label reconciliation, and candidate markout reconciliation. The callback now only updates canonical live state. Research work runs in a dedicated Redis Stream consumer group, created at the live tail on first use with pending-entry recovery on restart; the consumer ACK follows successful SQLite/model processing. Event IDs make FinancialML ingestion idempotent, and per-stream event order is preserved.
 
 ### F-05: ClickHouse analytics writes include singleton insert paths
 
@@ -84,8 +84,8 @@ Redis remains the cross-process transport and durable replay boundary. It is not
 ### Implemented in the current redesign branch
 
 - The Redis consumer no longer adds a second application sleep after an empty `XREADGROUP BLOCK` response; the finite Redis block remains the idle wait, and Redis error backoff remains unchanged.
-- `OpportunityScanner.accept_live_trade` now updates canonical live state first and queues secondary FinancialML/price/markout work on a bounded 4,096-item queue. One worker preserves callback arrival order and runs the grouped SQLite/model operations in one thread-pool round trip. Queue saturation applies bounded backpressure rather than dropping accepted work. Shutdown drains accepted work before closing the SQLite stores.
-- Scanner funnel and decision-attribution writes now use a separate bounded 4,096-item queue and one ordered worker. Each event's two SQLite writes are grouped into one thread-pool round trip. Shutdown drains both queues before closing stores; queue depth, capacity, enqueued, persisted, queue-wait p50/p95/max, processing p50/p95/max, and error counters are exposed in scanner health.
+- `OpportunityScanner.accept_live_trade` now updates canonical live state only. FinancialML ingestion, price observation, label reconciliation, and candidate markouts run through the dedicated `scanner-financial-ml-v1` Redis consumer group. The group starts at the stream tail when first created, but `recover_pending=True` preserves pending-entry replay on restart; handler completion (including SQLite/model work) precedes Redis ACK. Shutdown cancels and awaits the consumer before closing its stores.
+- Optional directional-funnel projection now uses a separate bounded, ordered queue with queue-wait and processing p50/p95/max telemetry. The authoritative decision-outcome ledger remains awaited before the scanner returns. Shutdown drains the projection queue before closing its store; queue depth, capacity, enqueued, persisted, and error counters are exposed in scanner health.
 - Regression tests cover the blocking-read delay, live-trade callback decoupling, and funnel persistence decoupling. These changes do not alter feature values, market-state update ordering, freshness gates, risk checks, or durable Redis ACK behavior.
 - When both WebSocket trades and book are unavailable in paper-mode fallback, the independent REST trades and REST order-book requests now execute concurrently. Single-feed fallback remains a single request; live-mode stale-data rejection and the one-second per-symbol fallback cooldown are unchanged. This reduces serialized network wait but does not yet replace scanner-triggered fallback with a shared recovery coordinator.
 - Scanner feature bundles are now memoized by the full bounded candle/trade/book snapshot signature plus flow and feature parameters, with a per-symbol lock to coalesce concurrent identical scans. Cache hits are allowed only for `websocket_live_state`; REST fallback results always recompute and never become live-state cache entries. The cache is one entry per configured symbol and exposes hit/miss counts. Differential tests still need to establish full numeric equivalence across recorded production replay fixtures.
@@ -161,8 +161,8 @@ Redis remains the cross-process transport and durable replay boundary. It is not
 - [x] Create a clean redesign branch from the main merge commit.
 - [x] Remove the redundant post-blocking-read consumer sleep.
 - [ ] Complete call-graph and I/O dependency inventory.
-- [ ] Move optional directional-funnel diagnostics behind a bounded queue while retaining synchronous durable decision-ledger writes.
-- [ ] Move per-trade learning/markout work to a durable Redis consumer group with ACK-after-commit.
+- [x] Move optional directional-funnel diagnostics behind a bounded queue while retaining synchronous durable decision-ledger writes.
+- [x] Move per-trade learning/markout work to a durable Redis consumer group with ACK-after-commit.
 - [ ] Centralize REST recovery and immutable market snapshots.
 - [ ] Audit and batch eligible ClickHouse analytics writes.
 - [ ] Complete gateway/state queue and ordering audit.
