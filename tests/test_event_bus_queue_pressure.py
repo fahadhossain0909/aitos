@@ -145,7 +145,11 @@ async def test_queue_lag_seconds_returns_unknown_for_missing_consumer_group():
 
 
 @pytest.mark.asyncio
-async def test_queue_pressure_snapshot_reports_unread_and_pending_counts():
+async def test_queue_pressure_snapshot_reports_unread_and_pending_counts(monkeypatch):
+    from aitos.eventbus import redis_bus
+
+    monkeypatch.setattr(redis_bus.time, "time", lambda: 1_800_000_000.0)
+
     class PressureRedis(PendingRedis):
         async def xinfo_groups(self, stream):
             return [
