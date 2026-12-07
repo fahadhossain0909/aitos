@@ -68,4 +68,5 @@ def test_runtime_audit_preserves_http_503_body_for_fail_closed_diagnostics():
         SCRIPT.parents[1] / "scripts" / "paper_runtime_acceptance.py"
     ).read_text(encoding="utf-8")
     assert 'parser.add_argument("--http-status", default="200")' in evaluator
-    assert 'health_status != "healthy"' in evaluator
+    assert 'health.get("status") != "healthy"' in evaluator
+    assert 'str(http_status) != "200"' in evaluator
