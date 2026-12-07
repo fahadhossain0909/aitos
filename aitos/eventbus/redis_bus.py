@@ -357,6 +357,143 @@ class EventBus(AITOSModule):
                 return None
         return max(0, max_age_ms) / 1000.0 if observed_groups else None
 
+    async def queue_pressure_snapshot(self, *, max_groups: int = 8) -> dict[str, Any] | None:
+        """Sample bounded unread lag and PEL pressure for subscribed groups."""
+        if (
+            isinstance(max_groups, bool)
+            or not isinstance(max_groups, int)
+            or max_groups < 1
+        ):
+            raise ValueError("max_groups must be a positive integer")
+        pairs: set[tuple[str, str]] = set()
+        for subscription in self._subscriptions:
+            for topic in self._known_topics:
+                if fnmatch.fnmatch(topic, subscription.topic_pattern):
+                    pairs.add((_stream_key(topic), subscription.group))
+                    if len(pairs) >= max_groups:
+                        break
+            if len(pairs) >= max_groups:
+                break
+        if not pairs:
+            return None
+
+        now_ms = int(time.time() * 1000)
+        groups_observed = 0
+        unread_count = 0
+        unread_count_exact = True
+        pending_count = 0
+        pending_count_exact = True
+        oldest_unread_ms = 0
+        oldest_pending_idle_ms = 0
+        for stream_key, group in pairs:
+            try:
+                groups = await self._redis.xinfo_groups(stream_key)
+                group_info = next(
+                    (
+                        item
+                        for item in groups
+                        if item.get("name", item.get(b"name"))
+                        in (group, group.encode())
+                    ),
+                    None,
+                )
+                if group_info is None:
+                    continue
+                groups_observed += 1
+                lag = group_info.get("lag", group_info.get(b"lag"))
+                if lag is None:
+                    unread_count_exact = False
+                else:
+                    unread_count += max(0, int(lag))
+                last_id = group_info.get(
+                    "last-delivered-id", group_info.get(b"last-delivered-id")
+                )
+                if lag is not None and int(lag) > 0 and last_id is not None:
+                    last_id_text = (
+                        last_id.decode() if isinstance(last_id, bytes) else str(last_id)
+                    )
+                    unread = await self._redis.xrange(
+                        stream_key, min=f"({last_id_text}", max="+", count=1
+                    )
+                    if unread:
+                        entry_id = unread[0][0]
+                        entry_id_text = (
+                            entry_id.decode()
+                            if isinstance(entry_id, bytes)
+                            else str(entry_id)
+                        )
+                        oldest_unread_ms = max(
+                            oldest_unread_ms,
+                            now_ms - int(entry_id_text.split("-", 1)[0]),
+                        )
+
+                summary_fn = getattr(self._redis, "xpending", None)
+                if callable(summary_fn):
+                    summary = await summary_fn(stream_key, group)
+                    count = summary.get("pending", summary.get(b"pending"))
+                    if count is None:
+                        pending_count_exact = False
+                    else:
+                        pending_count += max(0, int(count))
+                else:
+                    pending_count_exact = False
+
+                pending = await self._redis.xpending_range(
+                    stream_key, group, min="-", max="+", count=100
+                )
+                if not callable(summary_fn):
+                    pending_count += len(pending or ())
+                for entry in pending or ():
+                    idle_ms = entry.get(
+                        "time_since_delivered", entry.get(b"time_since_delivered")
+                    )
+                    if idle_ms is not None:
+                        oldest_pending_idle_ms = max(
+                            oldest_pending_idle_ms, int(idle_ms)
+                        )
+            except (AttributeError, NotImplementedError):
+                return None
+            except (TypeError, ValueError, OverflowError, KeyError, IndexError) as exc:
+                self._last_error = str(exc)[:500]
+                logger.debug(
+                    "queue pressure sample unavailable",
+                    extra={
+                        "aitos_extra": {
+                            "stream": stream_key,
+                            "group": group,
+                            "error": str(exc),
+                        }
+                    },
+                )
+                return None
+            except Exception as exc:
+                self._last_error = str(exc)[:500]
+                logger.debug(
+                    "queue pressure sample unavailable",
+                    extra={
+                        "aitos_extra": {
+                            "stream": stream_key,
+                            "group": group,
+                            "error": str(exc),
+                        }
+                    },
+                )
+                return None
+        if not groups_observed:
+            return None
+        max_age_ms = max(oldest_unread_ms, oldest_pending_idle_ms)
+        return {
+            "groups_observed": groups_observed,
+            "unread_count": unread_count if unread_count_exact else None,
+            "pending_count": pending_count,
+            "pending_count_exact": pending_count_exact,
+            "oldest_unread_age_seconds": round(oldest_unread_ms / 1000.0, 3),
+            "oldest_pending_idle_seconds": round(
+                oldest_pending_idle_ms / 1000.0, 3
+            ),
+            "max_age_seconds": round(max_age_ms / 1000.0, 3),
+        }
+
     async def shutdown(self, grace_period_seconds: float = 30.0) -> None:
         for sub in self._subscriptions:
             sub.cancel()
