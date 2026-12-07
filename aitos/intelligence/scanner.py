@@ -1432,20 +1432,33 @@ class OpportunityScanner(AITOSModule):
                 )
                 market_source = "websocket_trades_rest_book"
         else:
-            trades = await _timed_scanner_await(
-                "scanner_rest_trades",
-                symbol,
-                self._exchange.fetch_recent_trades(symbol, limit=self._trade_lookback),
-            )
             if live_book_fresh and live_book is not None:
+                trades = await _timed_scanner_await(
+                    "scanner_rest_trades",
+                    symbol,
+                    self._exchange.fetch_recent_trades(
+                        symbol, limit=self._trade_lookback
+                    ),
+                )
                 order_book = live_book
                 market_source = "rest_trades_websocket_book"
             else:
-                order_book = await _timed_scanner_await(
-                    "scanner_rest_order_book",
-                    symbol,
-                    self._exchange.fetch_order_book(symbol, limit=20),
-                    extra={"market_source": "rest_fallback"},
+                # The two REST fallbacks are independent. Fetch them together
+                # rather than serializing their network latency on the scan path.
+                trades, order_book = await asyncio.gather(
+                    _timed_scanner_await(
+                        "scanner_rest_trades",
+                        symbol,
+                        self._exchange.fetch_recent_trades(
+                            symbol, limit=self._trade_lookback
+                        ),
+                    ),
+                    _timed_scanner_await(
+                        "scanner_rest_order_book",
+                        symbol,
+                        self._exchange.fetch_order_book(symbol, limit=20),
+                        extra={"market_source": "rest_fallback"},
+                    ),
                 )
                 market_source = "rest_fallback"
         # Per-symbol TTL caches coalesce concurrent scans and remove repeated REST I/O.
