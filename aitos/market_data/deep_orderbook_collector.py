@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import deque
+from typing import Any
 
 from .contracts import MarketEvent
 from .deep_orderbook import DEEP_SYMBOLS, DeepOrderBookStore
@@ -197,7 +198,7 @@ class DeepOrderBookCollector:
                     self._queue.task_done()
                 raise
 
-    def snapshot(self) -> dict[str, int | bool | list[str]]:
+    def snapshot(self) -> dict[str, Any]:
         deep = self._store.snapshot()
         return {
             "running": self._running,
