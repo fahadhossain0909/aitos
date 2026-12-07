@@ -69,6 +69,7 @@ class LiveMarketSnapshot:
     last_trade_source_at: datetime | None
     last_book_source_at: datetime | None
     order_flow: object | None
+    depth_event_history: tuple[Any, ...]
 
 
 @dataclass
@@ -177,6 +178,7 @@ class LiveScannerCache:
             last_trade_source_at=state.last_trade_source_at,
             last_book_source_at=state.last_book_source_at,
             order_flow=flow,
+            depth_event_history=tuple(state.depth_event_history),
         )
 
     def _source_age_seconds(
