@@ -410,7 +410,6 @@ async def test_independent_probe_listener_liveness_ignores_degraded_readiness():
     assert payload == {"status": "alive"}
 
 
-
 @pytest.mark.asyncio
 async def test_health_server_starts_probe_without_waiting_for_slow_module_health():
     import asyncio
@@ -459,9 +458,7 @@ async def test_health_server_registers_late_modules_and_keeps_readiness_fail_clo
     readiness = await client.get("/ready")
     assert readiness.status == 503
 
-    server.register_modules(
-        [FakeModule("market-os-persistence", ModuleStatus.HEALTHY)]
-    )
+    server.register_modules([FakeModule("market-os-persistence", ModuleStatus.HEALTHY)])
     await server._refresh_health_snapshot()
     server.set_startup_ready(True)
 

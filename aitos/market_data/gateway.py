@@ -443,9 +443,7 @@ class MarketDataGateway:
             except asyncio.CancelledError:
                 self._remember_publish_retry_batch(events)
                 raise
-            batch_fill_ms = max(
-                0.0, time.perf_counter() - batch_fill_started
-            ) * 1000.0
+            batch_fill_ms = max(0.0, time.perf_counter() - batch_fill_started) * 1000.0
             self._batch_fill_samples_ms.append(batch_fill_ms)
             self._record_drain_stage("batch_fill", batch_fill_started)
             try:
@@ -552,9 +550,7 @@ class MarketDataGateway:
             else:
                 self._publish_retry_batch.clear()
             finally:
-                publisher_latency_ms = (
-                    time.perf_counter() - publish_started
-                ) * 1000.0
+                publisher_latency_ms = (time.perf_counter() - publish_started) * 1000.0
                 self._publisher_latency_samples_ms.append(publisher_latency_ms)
                 if publisher_latency_ms > 100.0:
                     self._publisher_slow_operations += 1

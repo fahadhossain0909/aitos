@@ -54,7 +54,6 @@ def test_paper_compose_liveness_probe_is_independent_of_market_data_readiness():
     assert "os.kill(1,0)" in compose
 
 
-
 def test_staging_paper_startup_waits_for_strict_readiness_after_process_liveness():
     workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
         encoding="utf-8"
