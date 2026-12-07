@@ -183,7 +183,11 @@ async def test_gateway_never_evicts_queued_orderbook_delta_for_trade_burst() -> 
 
 
 @pytest.mark.asyncio
-async def test_gateway_admits_book_delta_by_evicting_replaceable_trade() -> None:
+async def test_gateway_admits_book_delta_by_evicting_replaceable_trade(
+    monkeypatch,
+) -> None:
+    from aitos.market_data.backpressure import _IndexedDeque
+
     gateway = MarketDataGateway(
         "binance",
         "usd_m_futures",
@@ -200,6 +204,11 @@ async def test_gateway_admits_book_delta_by_evicting_replaceable_trade() -> None
     )
 
     assert gateway.accept(trade) is True
+
+    def unexpected_iteration(_queue):
+        raise AssertionError("indexed replaceable-event eviction must not scan")
+
+    monkeypatch.setattr(_IndexedDeque, "__iter__", unexpected_iteration)
     assert gateway.accept(delta) is True
     assert gateway.queue._queue._queue[0] is delta
     assert gateway.queue.stats.replaced_oldest == 1
