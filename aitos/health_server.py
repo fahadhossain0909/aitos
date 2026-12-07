@@ -71,6 +71,10 @@ class HealthServer:
         self._health_snapshot: list[dict[str, Any]] | None = None
         self._health_snapshot_at = 0.0
         self._startup_ready = bool(initially_ready)
+        self._module_registry_revision = 0
+        self._health_refresh_requested = asyncio.Event()
+        if self._startup_ready:
+            self._health_refresh_requested.set()
         self._rate_limiter_snapshot: dict[str, Any] = {}
         self._health_refresh_task: asyncio.Task | None = None
 
@@ -79,27 +83,41 @@ class HealthServer:
         self._rate_limiter = rate_limiter
 
     def register_modules(self, modules: Iterable[AITOSModule]) -> None:
-        """Add modules to the cached health snapshot without restarting the server."""
-        known = {
-            getattr(module, "module_id", module.__class__.__name__)
-            for module in self._modules
-        }
-        added = False
-        for module in modules:
-            module_id = getattr(module, "module_id", module.__class__.__name__)
-            if module_id in known:
-                continue
-            self._modules.append(module)
-            known.add(module_id)
-            added = True
-        if added:
-            with self._snapshot_lock:
+        """Add modules and invalidate any in-flight health snapshot."""
+        should_refresh = False
+        with self._snapshot_lock:
+            known = {
+                getattr(module, "module_id", module.__class__.__name__)
+                for module in self._modules
+            }
+            added = False
+            for module in modules:
+                module_id = getattr(module, "module_id", module.__class__.__name__)
+                if module_id in known:
+                    continue
+                self._modules.append(module)
+                known.add(module_id)
+                added = True
+            if added:
+                self._module_registry_revision += 1
                 self._health_snapshot = None
                 self._health_snapshot_at = 0.0
+                should_refresh = self._startup_ready
+        if should_refresh:
+            self._health_refresh_requested.set()
 
     def set_startup_ready(self, ready: bool) -> None:
-        """Allow strict readiness only after startup recovery has completed."""
-        self._startup_ready = bool(ready)
+        """Open readiness only after startup, then require a fresh health sample."""
+        ready = bool(ready)
+        with self._snapshot_lock:
+            if self._startup_ready == ready:
+                return
+            self._startup_ready = ready
+            self._module_registry_revision += 1
+            self._health_snapshot = None
+            self._health_snapshot_at = 0.0
+        if ready:
+            self._health_refresh_requested.set()
 
     async def _get_rate_limiter_status(self) -> dict[str, Any]:
         if self._rate_limiter is None:
@@ -524,12 +542,23 @@ class HealthServer:
     async def _health_refresh_loop(self) -> None:
         while True:
             try:
+                try:
+                    await asyncio.wait_for(
+                        self._health_refresh_requested.wait(),
+                        timeout=HEALTH_REFRESH_INTERVAL_SECONDS,
+                    )
+                except asyncio.TimeoutError:
+                    pass
+                self._health_refresh_requested.clear()
+                with self._snapshot_lock:
+                    startup_ready = self._startup_ready
+                if not startup_ready:
+                    continue
                 await self._refresh_health_snapshot()
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("background health snapshot refresh failed")
-            await asyncio.sleep(HEALTH_REFRESH_INTERVAL_SECONDS)
 
     async def _sample_module_health(self, module: AITOSModule) -> dict[str, Any]:
         module_id = getattr(module, "module_id", module.__class__.__name__)
@@ -588,11 +617,21 @@ class HealthServer:
             }
 
     async def _refresh_health_snapshot(self) -> None:
+        with self._snapshot_lock:
+            if not self._startup_ready:
+                return
+            modules = tuple(self._modules)
+            registry_revision = self._module_registry_revision
         results = await asyncio.gather(
-            *(self._sample_module_health(module) for module in self._modules)
+            *(self._sample_module_health(module) for module in modules)
         )
         rate_limiter_snapshot = await self._get_rate_limiter_status()
         with self._snapshot_lock:
+            if (
+                not self._startup_ready
+                or registry_revision != self._module_registry_revision
+            ):
+                return
             self._rate_limiter_snapshot = rate_limiter_snapshot
             self._health_snapshot = list(results)
             self._health_snapshot_at = time.monotonic()

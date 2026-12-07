@@ -453,19 +453,25 @@ async def test_health_server_starts_probe_without_waiting_for_slow_module_health
 
 @pytest.mark.asyncio
 async def test_health_server_registers_late_modules_and_keeps_readiness_fail_closed():
-    server = HealthServer(
-        [FakeModule("core", ModuleStatus.HEALTHY)], initially_ready=False
+    core_module = FakeModule("core", ModuleStatus.HEALTHY)
+    persistence_module = FakeModule(
+        "market-os-persistence", ModuleStatus.HEALTHY
     )
+    server = HealthServer([core_module], initially_ready=False)
     client = TestClient(TestServer(server._build_app()))
     await client.start_server()
-    await server._refresh_health_snapshot()
+    await asyncio.sleep(0.02)
+    assert core_module.health_checks == 0
 
     readiness = await client.get("/ready")
     assert readiness.status == 503
 
-    server.register_modules([FakeModule("market-os-persistence", ModuleStatus.HEALTHY)])
-    await server._refresh_health_snapshot()
+    server.register_modules([persistence_module])
     server.set_startup_ready(True)
+    for _ in range(20):
+        if server._health_snapshot is not None:
+            break
+        await asyncio.sleep(0.01)
 
     health = await client.get("/health")
     payload = await health.json()
@@ -479,3 +485,33 @@ async def test_health_server_registers_late_modules_and_keeps_readiness_fail_clo
     }
 
     await client.close()
+
+
+
+@pytest.mark.asyncio
+async def test_health_snapshot_is_discarded_when_module_registry_changes_mid_refresh():
+    refresh_started = asyncio.Event()
+    release_refresh = asyncio.Event()
+    core_module = FakeModule("core", ModuleStatus.HEALTHY)
+    original_health_check = core_module.health_check
+
+    async def delayed_health_check():
+        refresh_started.set()
+        await release_refresh.wait()
+        return await original_health_check()
+
+    core_module.health_check = delayed_health_check
+    server = HealthServer([core_module])
+    refresh_task = asyncio.create_task(server._refresh_health_snapshot())
+    await refresh_started.wait()
+
+    late_module = FakeModule("late-module", ModuleStatus.HEALTHY)
+    server.register_modules([late_module])
+    release_refresh.set()
+    await refresh_task
+
+    assert server._health_snapshot is None
+    await server._refresh_health_snapshot()
+    assert {
+        item["module_id"] for item in server._health_snapshot or []
+    } == {"core", "late-module"}
