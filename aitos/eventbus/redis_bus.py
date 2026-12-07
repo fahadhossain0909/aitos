@@ -357,7 +357,9 @@ class EventBus(AITOSModule):
                 return None
         return max(0, max_age_ms) / 1000.0 if observed_groups else None
 
-    async def queue_pressure_snapshot(self, *, max_groups: int = 8) -> dict[str, Any] | None:
+    async def queue_pressure_snapshot(
+        self, *, max_groups: int = 8
+    ) -> dict[str, Any] | None:
         """Sample bounded unread lag and PEL pressure for subscribed groups."""
         if (
             isinstance(max_groups, bool)
