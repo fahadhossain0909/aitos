@@ -22,7 +22,7 @@ POLL = max(0.1, float(os.getenv("REDIS_ARCHIVE_POLL_SECONDS", "1")))
 RETRY = max(0.5, float(os.getenv("REDIS_ARCHIVE_RETRY_SECONDS", "2")))
 BATCH = max(1, int(os.getenv("REDIS_ARCHIVE_BATCH_SIZE", "1000")))
 TRIM_INTERVAL_SECONDS = max(
-    1.0, float(os.getenv("REDIS_STREAM_TRIM_INTERVAL_SECONDS", "60"))
+    1.0, float(os.getenv("REDIS_STREAM_TRIM_INTERVAL_SECONDS", "30"))
 )
 STREAM_SCAN_INTERVAL_SECONDS = max(
     POLL, float(os.getenv("REDIS_ARCHIVE_SCAN_INTERVAL_SECONDS", "5"))
