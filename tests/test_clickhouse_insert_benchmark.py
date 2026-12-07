@@ -74,7 +74,6 @@ def test_client_host_resource_snapshot_is_explicitly_optional():
     assert all(key.startswith("client_") for key in snapshot)
 
 
-
 def test_resource_counter_deltas_are_calculated_per_elapsed_second():
     samples = [
         {
