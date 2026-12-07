@@ -648,21 +648,27 @@ class OpportunityScanner(AITOSModule):
         # Secondary learning/markout writes must not execute inline with the
         # market-data callback. One ordered worker preserves per-scanner event
         # order; a bounded queue makes overload visible through backpressure.
-        self._live_trade_analytics_queue: asyncio.Queue[tuple[Any, ...]] = (
+        self._live_trade_analytics_queue: asyncio.Queue[tuple[tuple[Any, ...], float]] = (
             asyncio.Queue(maxsize=4096)
         )
         self._live_trade_analytics_task: asyncio.Task | None = None
         self._live_trade_analytics_enqueued = 0
         self._live_trade_analytics_processed = 0
         self._live_trade_analytics_errors = 0
+        self._live_trade_analytics_queue_wait_ms: deque[float] = deque(maxlen=2048)
+        self._live_trade_analytics_processing_ms: deque[float] = deque(maxlen=2048)
         # Decision diagnostics are durable secondary work, not synchronous
         # scanner-stage dependencies. A separate ordered queue prevents a
         # slow SQLite ledger from serializing feature calculation.
-        self._funnel_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=4096)
+        self._funnel_queue: asyncio.Queue[tuple[dict[str, Any], float]] = asyncio.Queue(
+            maxsize=4096
+        )
         self._funnel_worker_task: asyncio.Task | None = None
         self._funnel_enqueued = 0
         self._funnel_persisted = 0
         self._funnel_errors = 0
+        self._funnel_queue_wait_ms: deque[float] = deque(maxlen=2048)
+        self._funnel_processing_ms: deque[float] = deque(maxlen=2048)
 
     def apply_tuning_settings(self, settings: TuningSettings) -> None:
         """Apply runtime-safe scanner budgets; universe changes require restart."""
@@ -923,7 +929,12 @@ class OpportunityScanner(AITOSModule):
     async def _run_live_trade_analytics(self) -> None:
         """Consume accepted trades serially so per-symbol learning order is stable."""
         while True:
-            work_item = await self._live_trade_analytics_queue.get()
+            work_item, enqueued_at = await self._live_trade_analytics_queue.get()
+            loop = asyncio.get_running_loop()
+            started = time.perf_counter()
+            self._live_trade_analytics_queue_wait_ms.append(
+                max(0.0, loop.time() - enqueued_at) * 1000.0
+            )
             try:
                 await asyncio.to_thread(self._process_live_trade_analytics, work_item)
                 self._live_trade_analytics_processed += 1
@@ -942,9 +953,12 @@ class OpportunityScanner(AITOSModule):
                     },
                 )
             finally:
+                self._live_trade_analytics_processing_ms.append(
+                    max(0.0, time.perf_counter() - started) * 1000.0
+                )
                 self._live_trade_analytics_queue.task_done()
 
-    def live_trade_analytics_snapshot(self) -> dict[str, int]:
+    def live_trade_analytics_snapshot(self) -> dict[str, Any]:
         """Expose bounded background-work pressure and completion counters."""
         return {
             "queue_depth": self._live_trade_analytics_queue.qsize(),
@@ -952,6 +966,12 @@ class OpportunityScanner(AITOSModule):
             "enqueued": self._live_trade_analytics_enqueued,
             "processed": self._live_trade_analytics_processed,
             "errors": self._live_trade_analytics_errors,
+            "queue_wait": self._scan_latency_summary(
+                self._live_trade_analytics_queue_wait_ms
+            ),
+            "processing": self._scan_latency_summary(
+                self._live_trade_analytics_processing_ms
+            ),
         }
 
     async def accept_live_trade(self, trade):
@@ -1010,7 +1030,9 @@ class OpportunityScanner(AITOSModule):
                 else:
                     # Backpressure only when the bounded queue is saturated;
                     # normal market-data callbacks do not wait for SQLite.
-                    await self._live_trade_analytics_queue.put(work_item)
+                    await self._live_trade_analytics_queue.put(
+                        (work_item, asyncio.get_running_loop().time())
+                    )
                     self._live_trade_analytics_enqueued += 1
             except Exception:
                 logger.exception(
@@ -1071,7 +1093,12 @@ class OpportunityScanner(AITOSModule):
     async def _run_funnel_persistence(self) -> None:
         """Serialize SQLite diagnostics away from scanner decision execution."""
         while True:
-            event = await self._funnel_queue.get()
+            event, enqueued_at = await self._funnel_queue.get()
+            loop = asyncio.get_running_loop()
+            started = time.perf_counter()
+            self._funnel_queue_wait_ms.append(
+                max(0.0, loop.time() - enqueued_at) * 1000.0
+            )
             try:
                 await asyncio.to_thread(self._persist_funnel_event, event)
                 self._funnel_persisted += 1
@@ -1091,6 +1118,9 @@ class OpportunityScanner(AITOSModule):
                     },
                 )
             finally:
+                self._funnel_processing_ms.append(
+                    max(0.0, time.perf_counter() - started) * 1000.0
+                )
                 self._funnel_queue.task_done()
 
     async def _record_funnel(self, **event: Any) -> None:
@@ -1118,7 +1148,7 @@ class OpportunityScanner(AITOSModule):
                     },
                 )
             return
-        await queue.put(dict(event))
+        await queue.put((dict(event), asyncio.get_running_loop().time()))
         self._funnel_enqueued += 1
 
     def background_work_snapshot(self) -> dict[str, Any]:
@@ -1131,6 +1161,8 @@ class OpportunityScanner(AITOSModule):
                 "enqueued": self._funnel_enqueued,
                 "persisted": self._funnel_persisted,
                 "errors": self._funnel_errors,
+                "queue_wait": self._scan_latency_summary(self._funnel_queue_wait_ms),
+                "processing": self._scan_latency_summary(self._funnel_processing_ms),
             },
         }
 
