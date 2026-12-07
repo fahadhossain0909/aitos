@@ -536,6 +536,7 @@ class EventBus(AITOSModule):
         start_id: str = "0",
         max_in_flight: int = 1,
         recover_pending: bool = False,
+        concurrency_class: str = "default",
     ) -> Subscription:
         """Subscribe to a Redis Stream.
 
@@ -596,6 +597,7 @@ class EventBus(AITOSModule):
                 live_only=live_only,
                 start_id=start_id,
                 max_in_flight=max_in_flight,
+                concurrency_class=concurrency_class,
             ),
             name=f"eventbus-{group}-{topic}",
         )
