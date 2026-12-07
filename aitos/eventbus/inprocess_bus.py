@@ -177,6 +177,7 @@ class InProcessBus(AITOSModule):
         start_id: str = "0",
         max_in_flight: int = 1,
         recover_pending: bool = False,
+        concurrency_class: str = "default",
     ) -> InProcessSubscription:
         self._require_initialized()
         if (
