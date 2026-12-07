@@ -219,6 +219,7 @@ async def archive_stream(
     # must not keep the 20-batch drain loop spinning on an empty stream.
     return False
 
+
 async def archive_forever(
     r: redis.Redis, writer: ArchiveWriter, cursors: dict[str, dict[str, Any]]
 ) -> None:
