@@ -131,3 +131,66 @@ async def test_deep_orderbook_collector_batches_and_drains_on_stop():
     assert snapshot["queue_wait"]["count"] == 3
     assert snapshot["batch_size_samples"]["count"] == 1
     assert snapshot["persist_round_trip"]["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_collector_retries_failed_table_batch_without_replaying_committed_table():
+    delta = _event(MarketEventType.BOOK_DELTA, 10)
+    checkpoint = _event(MarketEventType.BOOK_SNAPSHOT, 10)
+
+    class Adapter:
+        async def stream_order_book_deltas(self, _symbols):
+            yield delta
+            yield checkpoint
+            await asyncio.Event().wait()
+
+    class Store:
+        def __init__(self):
+            self.calls = []
+            self.checkpoint_failures = 1
+
+        async def initialize(self):
+            return None
+
+        async def persist_many(self, batch):
+            event_type = batch[0].event_type
+            self.calls.append(event_type)
+            if (
+                event_type is MarketEventType.BOOK_SNAPSHOT
+                and self.checkpoint_failures
+            ):
+                self.checkpoint_failures -= 1
+                raise RuntimeError("temporary checkpoint insert failure")
+
+        def snapshot(self):
+            return {
+                "deltas_persisted": 1,
+                "checkpoints_persisted": 1,
+                "rejected_symbols": 0,
+            }
+
+    store = Store()
+    collector = DeepOrderBookCollector(
+        Adapter(),
+        store,
+        batch_size=10,
+        batch_wait_seconds=0.02,
+        retry_delay_seconds=0.01,
+        shutdown_timeout_seconds=1.0,
+    )
+    await collector.start()
+
+    for _ in range(50):
+        if collector._received == 2:
+            break
+        await asyncio.sleep(0.01)
+
+    await collector.stop()
+
+    assert store.calls == [
+        MarketEventType.BOOK_DELTA,
+        MarketEventType.BOOK_SNAPSHOT,
+        MarketEventType.BOOK_SNAPSHOT,
+    ]
+    assert collector.snapshot()["persist_errors"] == 1
+    assert collector.snapshot()["shutdown_dropped"] == 0
