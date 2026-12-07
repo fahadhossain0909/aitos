@@ -83,6 +83,10 @@ def test_resource_counter_deltas_are_calculated_per_elapsed_second():
                 "DiskWriteBytes": 200,
                 "UserTimeMicroseconds": 10000,
                 "SystemTimeMicroseconds": 5000,
+                "OSReadBytes": 1000,
+                "OSWriteBytes": 2000,
+                "ReadBufferFromFileDescriptorReadBytes": 3000,
+                "WriteBufferFromFileDescriptorWriteBytes": 4000,
             },
         },
         {
@@ -92,6 +96,10 @@ def test_resource_counter_deltas_are_calculated_per_elapsed_second():
                 "DiskWriteBytes": 600,
                 "UserTimeMicroseconds": 30000,
                 "SystemTimeMicroseconds": 15000,
+                "OSReadBytes": 3000,
+                "OSWriteBytes": 6000,
+                "ReadBufferFromFileDescriptorReadBytes": 9000,
+                "WriteBufferFromFileDescriptorWriteBytes": 12000,
             },
         },
         {
@@ -101,6 +109,10 @@ def test_resource_counter_deltas_are_calculated_per_elapsed_second():
                 "DiskWriteBytes": 1000,
                 "UserTimeMicroseconds": 50000,
                 "SystemTimeMicroseconds": 25000,
+                "OSReadBytes": 5000,
+                "OSWriteBytes": 10000,
+                "ReadBufferFromFileDescriptorReadBytes": 15000,
+                "WriteBufferFromFileDescriptorWriteBytes": 20000,
             },
         },
     ]
@@ -120,4 +132,8 @@ def test_resource_counter_deltas_are_calculated_per_elapsed_second():
     assert samples[1]["server_disk_io_rates"] == {
         "read_bytes_per_second": 200.0,
         "write_bytes_per_second": 200.0,
+        "os_read_bytes_per_second": 1000.0,
+        "os_write_bytes_per_second": 2000.0,
+        "file_read_bytes_per_second": 3000.0,
+        "file_write_bytes_per_second": 4000.0,
     }
