@@ -126,3 +126,20 @@ async def test_cache_reports_coalesced_concurrent_miss():
     assert [value for value, _ in values] == [34, 34]
     assert statuses.count("miss") == 1
     assert statuses.count("coalesced") == 1
+
+
+def test_cache_snapshot_reports_age_and_expired_context_entries():
+    import time
+
+    cache = AsyncTTLCache[str, int](ttl_seconds=1.0)
+    now = time.monotonic()
+    cache._values["BTCUSDT"] = (now + 0.5, 1)
+    cache._values["ETHUSDT"] = (now - 0.2, 2)
+
+    snapshot = cache.snapshot()
+
+    assert snapshot["entries"] == 2
+    assert snapshot["in_flight"] == 0
+    assert snapshot["expired_entries"] == 1
+    assert snapshot["p95_age_seconds"] == pytest.approx(0.5, abs=0.01)
+    assert snapshot["oldest_age_seconds"] == pytest.approx(1.2, abs=0.01)
