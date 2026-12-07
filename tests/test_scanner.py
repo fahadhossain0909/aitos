@@ -683,27 +683,66 @@ async def test_iter_candidate_batches_records_timeout_and_queue_latency(event_bu
 
 
 @pytest.mark.asyncio
-async def test_live_trade_analytics_runs_off_market_callback(event_bus):
+async def test_financial_ml_consumer_waits_for_durable_work_before_return():
     import threading
     import time
+    from types import SimpleNamespace
 
+    from aitos.intelligence import scanner as scanner_module
+    from aitos.market_data.contracts import MarketSource
+
+    scanner = object.__new__(OpportunityScanner)
+    scanner._symbols = {"BTCUSDT"}
+    scanner._financial_ml_events_processed = 0
+    scanner._financial_ml_event_errors = 0
+    processed = threading.Event()
+
+    def slow_analytics(_work_item):
+        time.sleep(0.1)
+        processed.set()
+
+    scanner._process_live_trade_analytics = slow_analytics
+    event = SimpleNamespace(
+        market_type="futures",
+        source=MarketSource.WEBSOCKET,
+        symbol="BTCUSDT",
+        event_time=NOW,
+        event_id="BTCUSDT:1",
+        payload={
+            "trade_id": 1,
+            "price": 100.0,
+            "quantity": 0.5,
+            "side": "BUY",
+            "is_buyer_maker": False,
+        },
+    )
+
+    started = time.perf_counter()
+    await scanner._handle_financial_ml_market_event(event)
+    elapsed = time.perf_counter() - started
+
+    assert elapsed >= 0.09
+    assert processed.is_set()
+    assert scanner._financial_ml_events_processed == 1
+    assert scanner._financial_ml_event_errors == 0
+
+
+@pytest.mark.asyncio
+async def test_direct_live_trade_callback_does_not_run_research_persistence():
     from aitos.models.market import TradeTick
 
     scanner = OpportunityScanner(
-        event_bus=event_bus,
+        event_bus=None,
         exchange=FakeScannerExchange(),
         symbols=["BTCUSDT"],
         reference_symbol="",
         footprint_tick_sizes={"BTCUSDT": 0.01},
     )
-    await scanner.initialize({})
-    analytics_started = threading.Event()
 
-    def slow_analytics(_work_item):
-        time.sleep(0.1)
-        analytics_started.set()
+    def forbidden_analytics(_work_item):
+        raise AssertionError("research persistence must use the durable consumer")
 
-    scanner._process_live_trade_analytics = slow_analytics
+    scanner._process_live_trade_analytics = forbidden_analytics
     trade = TradeTick(
         symbol="BTCUSDT",
         trade_id=1,
@@ -713,19 +752,11 @@ async def test_live_trade_analytics_runs_off_market_callback(event_bus):
         is_buyer_maker=False,
         timestamp=datetime.now(timezone.utc),
     )
-
-    started = time.perf_counter()
     await scanner.accept_live_trade(trade)
-    callback_elapsed = time.perf_counter() - started
 
-    assert callback_elapsed < 0.05
-    await asyncio.wait_for(scanner._live_trade_analytics_queue.join(), timeout=1.0)
-    assert analytics_started.is_set()
-    analytics_snapshot = scanner.live_trade_analytics_snapshot()
-    assert analytics_snapshot["processed"] == 1
-    assert analytics_snapshot["queue_wait"]["count"] == 1
-    assert analytics_snapshot["processing"]["count"] == 1
-    await scanner.shutdown()
+    state = scanner._live_cache.snapshot("BTCUSDT")
+    assert state is not None
+    assert state.trades[-1] == trade
 
 
 @pytest.mark.asyncio
