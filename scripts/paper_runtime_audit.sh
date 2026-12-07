@@ -329,7 +329,8 @@ echo '--- Fail-closed market-data runtime acceptance ---'
 acceptance_health="$(mktemp)"
 acceptance_diagnostics="$(mktemp)"
 acceptance_runtime="$(mktemp)"
-acceptance_http_code="$(curl --silent --show-error --max-time 10 -o "$acceptance_health" -w '%{http_code}' "$HEALTH_URL" 2>/dev/null || echo 000)"
+acceptance_http_code="$(curl --silent --show-error --max-time 10 -o "$acceptance_health" -w '%{http_code}' "$HEALTH_URL" 2>/dev/null || true)"
+acceptance_http_code="${acceptance_http_code:-000}"
 echo "Market-data acceptance health HTTP status: $acceptance_http_code"
 if [ -s "$acceptance_health" ]; then
   # Preserve the response body even for HTTP 503. The acceptance evaluator
