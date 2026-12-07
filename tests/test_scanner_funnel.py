@@ -111,6 +111,8 @@ async def test_funnel_persistence_is_queued_off_scanner_decision_path():
     instance._funnel_enqueued = 0
     instance._funnel_persisted = 0
     instance._funnel_errors = 0
+    instance._funnel_queue_wait_ms = __import__("collections").deque(maxlen=2048)
+    instance._funnel_processing_ms = __import__("collections").deque(maxlen=2048)
     persisted = threading.Event()
     ledger_events = []
 
@@ -142,6 +144,8 @@ async def test_funnel_persistence_is_queued_off_scanner_decision_path():
     assert persisted.is_set()
     assert len(ledger_events) == 1
     assert instance._funnel_persisted == 1
+    assert len(instance._funnel_queue_wait_ms) == 1
+    assert len(instance._funnel_processing_ms) == 1
 
     instance._funnel_worker_task.cancel()
     await asyncio.gather(instance._funnel_worker_task, return_exceptions=True)
