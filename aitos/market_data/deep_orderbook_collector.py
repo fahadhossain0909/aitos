@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import time
+from collections import deque
 
 from .contracts import MarketEvent
 from .deep_orderbook import DEEP_SYMBOLS, DeepOrderBookStore
@@ -26,7 +28,9 @@ class DeepOrderBookCollector:
         self._adapter = adapter
         self._store = store
         self._symbols = tuple(s.upper() for s in symbols if s.upper() in DEEP_SYMBOLS)
-        self._queue: asyncio.Queue[MarketEvent] = asyncio.Queue(maxsize=queue_capacity)
+        self._queue: asyncio.Queue[tuple[MarketEvent, float]] = asyncio.Queue(
+            maxsize=queue_capacity
+        )
         self._retry_delay = max(0.1, retry_delay_seconds)
         self._batch_size = max(1, batch_size)
         self._batch_wait = max(0.0, batch_wait_seconds)
@@ -39,6 +43,10 @@ class DeepOrderBookCollector:
         self._persist_errors = 0
         self._persisted_batches = 0
         self._shutdown_dropped = 0
+        self._queue_wait_samples_ms: deque[float] = deque(maxlen=2048)
+        self._batch_fill_samples_ms: deque[float] = deque(maxlen=2048)
+        self._persist_samples_ms: deque[float] = deque(maxlen=2048)
+        self._batch_sizes: deque[int] = deque(maxlen=2048)
 
     async def start(self) -> None:
         if self._running or not self._symbols:
@@ -78,12 +86,24 @@ class DeepOrderBookCollector:
                     if not self._running:
                         return
                     self._received += 1
-                    await self._queue.put(event)
+                    await self._queue.put((event, time.perf_counter()))
                     self._queued += 1
             except asyncio.CancelledError:
                 raise
             except Exception:
                 await asyncio.sleep(self._retry_delay)
+
+    @staticmethod
+    def _summary(samples: deque[float]) -> dict[str, float | int]:
+        ordered = sorted(samples)
+        if not ordered:
+            return {"count": 0, "p50_ms": 0.0, "p95_ms": 0.0, "max_ms": 0.0}
+        return {
+            "count": len(ordered),
+            "p50_ms": round(ordered[int((len(ordered) - 1) * 0.50)], 3),
+            "p95_ms": round(ordered[int((len(ordered) - 1) * 0.95)], 3),
+            "max_ms": round(ordered[-1], 3),
+        }
 
     async def _write(self) -> None:
         while self._running or not self._queue.empty():
@@ -94,8 +114,9 @@ class DeepOrderBookCollector:
             except asyncio.TimeoutError:
                 continue
             batch = [first]
-            pending_groups: list[list[MarketEvent]] = []
+            pending_groups: list[list[tuple[MarketEvent, float]]] = []
             try:
+                batch_started = time.perf_counter()
                 deadline = asyncio.get_running_loop().time() + self._batch_wait
                 while len(batch) < self._batch_size:
                     try:
@@ -114,22 +135,37 @@ class DeepOrderBookCollector:
                     except asyncio.TimeoutError:
                         break
 
-                for event in batch:
+                dequeued_at = time.perf_counter()
+                self._batch_sizes.append(len(batch))
+                self._batch_fill_samples_ms.append(
+                    max(0.0, dequeued_at - batch_started) * 1000.0
+                )
+                for _, enqueued_at in batch:
+                    self._queue_wait_samples_ms.append(
+                        max(0.0, dequeued_at - enqueued_at) * 1000.0
+                    )
+
+                for item in batch:
                     for group in pending_groups:
-                        if group[0].event_type is event.event_type:
-                            group.append(event)
+                        if group[0][0].event_type is item[0].event_type:
+                            group.append(item)
                             break
                     else:
-                        pending_groups.append([event])
+                        pending_groups.append([item])
 
                 while pending_groups:
                     group = pending_groups[0]
+                    events = [event for event, _ in group]
                     while True:
+                        persist_started = time.perf_counter()
                         try:
                             # Keep each insert batch homogeneous. If a second
                             # table write fails, a successful first table write
                             # is not replayed as part of the retry.
-                            await self._store.persist_many(group)
+                            await self._store.persist_many(events)
+                            self._persist_samples_ms.append(
+                                (time.perf_counter() - persist_started) * 1000.0
+                            )
                             self._persisted_batches += 1
                             pending_groups.pop(0)
                             for _ in group:
@@ -138,11 +174,14 @@ class DeepOrderBookCollector:
                         except asyncio.CancelledError:
                             raise
                         except Exception:
+                            self._persist_samples_ms.append(
+                                (time.perf_counter() - persist_started) * 1000.0
+                            )
                             self._persist_errors += 1
                             await asyncio.sleep(self._retry_delay)
             except asyncio.CancelledError:
                 uncompleted = (
-                    [event for group in pending_groups for event in group]
+                    [item for group in pending_groups for item in group]
                     if pending_groups
                     else batch
                 )
@@ -164,5 +203,11 @@ class DeepOrderBookCollector:
             "persisted_batches": self._persisted_batches,
             "batch_size": self._batch_size,
             "shutdown_dropped": self._shutdown_dropped,
+            "queue_wait": self._summary(self._queue_wait_samples_ms),
+            "batch_fill": self._summary(self._batch_fill_samples_ms),
+            "persist_round_trip": self._summary(self._persist_samples_ms),
+            "batch_size_samples": self._summary(
+                deque(float(size) for size in self._batch_sizes)
+            ),
             **deep,
         }
