@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Generic, TypeVar
@@ -20,13 +21,47 @@ class QueueStats:
     coalesced: int = 0
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, eq=False)
 class _QueueEntry(Generic[T]):
     """Mutable queue node so keyed latest-value updates do not scan the deque."""
 
     item: T
     coalesce_key: object | None = None
     indexed: bool = False
+
+
+
+
+class _IndexedDeque(Generic[T]):
+    """Deque-compatible storage with O(1) removal of a known queue node."""
+
+    def __init__(self) -> None:
+        self._items: OrderedDict[T, None] = OrderedDict()
+
+    def append(self, item: T) -> None:
+        self._items[item] = None
+
+    def appendleft(self, item: T) -> None:
+        self._items[item] = None
+        self._items.move_to_end(item, last=False)
+
+    def popleft(self) -> T:
+        return self._items.popitem(last=False)[0]
+
+    def pop(self) -> T:
+        return self._items.popitem(last=True)[0]
+
+    def remove(self, item: T) -> None:
+        del self._items[item]
+
+    def __iter__(self):
+        return iter(self._items)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __bool__(self) -> bool:
+        return bool(self._items)
 
 
 class BoundedMarketQueue(Generic[T]):
@@ -36,6 +71,10 @@ class BoundedMarketQueue(Generic[T]):
         if capacity <= 0:
             raise ValueError("capacity must be positive")
         self._queue: asyncio.Queue[_QueueEntry[T]] = asyncio.Queue(maxsize=capacity)
+        # asyncio.Queue only requires append/popleft/len/iteration from its
+        # backing store. OrderedDict adds O(1) removal of a known node so a
+        # coalesced update can move to the FIFO tail without scanning the deque.
+        self._queue._queue = _IndexedDeque()
         self._coalesced_by_key: dict[object, _QueueEntry[T]] = {}
         self.stats = QueueStats(capacity=capacity)
 
@@ -126,7 +165,15 @@ class BoundedMarketQueue(Generic[T]):
         replaceable = can_replace or (lambda _queued: True)
         existing = self._coalesced_by_key.get(item_key)
         if existing is not None and replaceable(existing.item):
-            existing.item = item
+            # Remove/reinsert in O(1) to preserve the original FIFO semantics:
+            # the newest value takes the newest event's position relative to
+            # trades and other symbols, without a linear deque search.
+            self._queue._queue.remove(existing)
+            self._unindex(existing)
+            self._queue.task_done()
+            entry = _QueueEntry(item, coalesce_key=item_key, indexed=True)
+            self._queue.put_nowait(entry)
+            self._index(entry)
             self.stats.dropped += 1
             self.stats.coalesced += 1
             self.stats.accepted += 1
