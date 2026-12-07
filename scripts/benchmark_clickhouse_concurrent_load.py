@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import statistics
 import threading
 import time
 import uuid
@@ -21,6 +23,7 @@ from typing import Any
 from scripts.benchmark_clickhouse_insert_modes import (
     _client_config,
     _new_client,
+    _percentile,
     _run_mode,
 )
 
@@ -250,6 +253,135 @@ def _run_concurrent(
         }
 
 
+
+def _distribution(values: list[float]) -> dict[str, Any]:
+    ordered = sorted(float(value) for value in values)
+    if not ordered:
+        return {"samples": 0}
+    return {
+        "samples": len(ordered),
+        "min": round(ordered[0], 3),
+        "p50": round(_percentile(ordered, 0.50), 3),
+        "p95": round(_percentile(ordered, 0.95), 3),
+        "p99": round(_percentile(ordered, 0.99), 3),
+        "max": round(ordered[-1], 3),
+        "mean": round(statistics.fmean(ordered), 3),
+    }
+
+
+def _resource_summary(samples: list[dict[str, Any]]) -> dict[str, Any]:
+    series: dict[str, list[float]] = {
+        "server_cpu_cores_used": [],
+        "server_os_read_bytes_per_second": [],
+        "server_os_write_bytes_per_second": [],
+        "server_file_read_bytes_per_second": [],
+        "server_file_write_bytes_per_second": [],
+        "server_read_elapsed_us_per_second": [],
+        "server_write_elapsed_us_per_second": [],
+        "server_memory_tracking_bytes": [],
+        "server_async_insert_queue_size": [],
+        "server_pending_async_insert": [],
+        "server_active_merge_count": [],
+        "server_parts_active": [],
+        "server_disk_free_bytes": [],
+        "client_loadavg_1m": [],
+        "client_memory_available_bytes": [],
+    }
+    for sample in samples:
+        if sample.get("server_cpu_cores_used") is not None:
+            series["server_cpu_cores_used"].append(
+                float(sample["server_cpu_cores_used"])
+            )
+        rates = sample.get("server_disk_io_rates", {})
+        for source, target in (
+            ("os_read_bytes_per_second", "server_os_read_bytes_per_second"),
+            ("os_write_bytes_per_second", "server_os_write_bytes_per_second"),
+            ("file_read_bytes_per_second", "server_file_read_bytes_per_second"),
+            ("file_write_bytes_per_second", "server_file_write_bytes_per_second"),
+            ("read_elapsed_us_per_second", "server_read_elapsed_us_per_second"),
+            ("write_elapsed_us_per_second", "server_write_elapsed_us_per_second"),
+        ):
+            if rates.get(source) is not None:
+                series[target].append(float(rates[source]))
+        metrics = sample.get("server_system_metrics", {})
+        for source, target in (
+            ("MemoryTracking", "server_memory_tracking_bytes"),
+            ("AsynchronousInsertQueueSize", "server_async_insert_queue_size"),
+            ("PendingAsyncInsert", "server_pending_async_insert"),
+            ("PartsActive", "server_parts_active"),
+        ):
+            if metrics.get(source) is not None:
+                series[target].append(float(metrics[source]))
+        series["server_active_merge_count"].append(
+            float(len(sample.get("server_active_merges", ())))
+        )
+        disks = sample.get("server_disks", ())
+        if disks:
+            series["server_disk_free_bytes"].append(
+                float(min(disk["free_bytes"] for disk in disks))
+            )
+        client = sample.get("client_host", {})
+        loadavg = client.get("client_loadavg", ())
+        if loadavg:
+            try:
+                series["client_loadavg_1m"].append(float(loadavg[0]))
+            except (TypeError, ValueError):
+                pass
+        memory = client.get("client_memory_bytes", {})
+        if memory.get("MemAvailable") is not None:
+            series["client_memory_available_bytes"].append(
+                float(memory["MemAvailable"])
+            )
+    return {
+        name: _distribution(values)
+        for name, values in series.items()
+        if values
+    }
+
+
+def _compact_resource_sample(sample: dict[str, Any]) -> dict[str, Any]:
+    metrics = sample.get("server_system_metrics", {})
+    disks = sample.get("server_disks", ())
+    client = sample.get("client_host", {})
+    loadavg = client.get("client_loadavg", ())
+    memory = client.get("client_memory_bytes", {})
+    compact = {
+        "elapsed_seconds": sample.get("elapsed_seconds"),
+        "server_cpu_cores_used": sample.get("server_cpu_cores_used"),
+        "server_disk_io_rates": sample.get("server_disk_io_rates", {}),
+        "server_memory_tracking_bytes": metrics.get("MemoryTracking"),
+        "server_async_insert_queue_size": metrics.get(
+            "AsynchronousInsertQueueSize"
+        ),
+        "server_pending_async_insert": metrics.get("PendingAsyncInsert"),
+        "server_active_merge_count": len(sample.get("server_active_merges", ())),
+        "server_parts_active": metrics.get("PartsActive"),
+        "server_disk_free_bytes": (
+            min(disk["free_bytes"] for disk in disks) if disks else None
+        ),
+        "client_loadavg_1m": loadavg[0] if loadavg else None,
+        "client_memory_available_bytes": memory.get("MemAvailable"),
+    }
+    return {
+        key: value
+        for key, value in compact.items()
+        if value is not None and value != {}
+    }
+
+
+def _reported_resource_samples(
+    samples: list[dict[str, Any]], *, max_points: int = 24
+) -> list[dict[str, Any]]:
+    if len(samples) <= max_points:
+        selected = samples
+    else:
+        stride = max(1, math.ceil((len(samples) - 1) / (max_points - 1)))
+        selected = samples[::stride]
+        if selected[-1] is not samples[-1]:
+            selected.append(samples[-1])
+    return [_compact_resource_sample(sample) for sample in selected]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--allow-ddl", action="store_true")
@@ -260,6 +392,11 @@ def main() -> int:
     parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--sample-interval", type=float, default=1.0)
+    parser.add_argument(
+        "--include-raw-samples",
+        action="store_true",
+        help="include every unfiltered resource sample in the JSON report",
+    )
     args = parser.parse_args()
 
     if not args.allow_ddl:
@@ -345,7 +482,18 @@ def main() -> int:
             "resource_sampling": {
                 "interval_seconds": args.sample_interval,
                 "sample_count": len(samples),
-                "samples": samples,
+                "reported_sample_count": (
+                    len(samples)
+                    if args.include_raw_samples
+                    else len(_reported_resource_samples(samples))
+                ),
+                "summary": _resource_summary(samples),
+                "samples": (
+                    samples
+                    if args.include_raw_samples
+                    else _reported_resource_samples(samples)
+                ),
+                "raw_samples_included": args.include_raw_samples,
                 "correlation_note": (
                     "Samples share the concurrent workload time window. "
                     "system.metrics are ClickHouse-server gauges; system.events "
