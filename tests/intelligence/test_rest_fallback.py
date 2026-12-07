@@ -99,4 +99,5 @@ async def test_rest_recovery_reports_inflight_symbol():
     assert coordinator.has_inflight("btcusdt")
     release.set()
     await task
+    await asyncio.sleep(0)
     assert not coordinator.has_inflight("BTCUSDT")
