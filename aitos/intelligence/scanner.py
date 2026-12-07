@@ -1117,14 +1117,12 @@ class OpportunityScanner(AITOSModule):
         self._funnel_enqueued += 1
 
     def background_work_snapshot(self) -> dict[str, Any]:
-        """Expose queue pressure and completion/error counters for async work."""
+        """Expose durable research-consumer state and diagnostic queue pressure."""
+        consumer_task = getattr(self._financial_ml_subscription, "_task", None)
         return {
             "financial_ml_consumer": {
                 "active": bool(
-                    self._financial_ml_subscription is not None
-                    and not getattr(
-                        self._financial_ml_subscription, "_task", None
-                    ).done()
+                    consumer_task is not None and not consumer_task.done()
                 ),
                 "group": FINANCIAL_ML_CONSUMER_GROUP,
                 "events_processed": self._financial_ml_events_processed,
