@@ -447,6 +447,7 @@ def evaluate(
         "Redis publisher",
         publisher.get("total_latency"),
         max_redis_publish_p95,
+        metric="p95",
     )
     _check_latency(
         blockers,
@@ -454,6 +455,7 @@ def evaluate(
         "Redis execute",
         publisher.get("redis_execute_latency"),
         max_redis_execute_p95,
+        metric="p95",
     )
 
     consumer = event_bus.get("consumer", {})
@@ -465,6 +467,7 @@ def evaluate(
         "EventBus consumer read",
         consumer.get("read_latency"),
         float(os.getenv("AITOS_ACCEPTANCE_MAX_CONSUMER_READ_P95_MS", "500")),
+        metric="p95",
     )
     _check_latency(
         blockers,
@@ -472,6 +475,7 @@ def evaluate(
         "EventBus handler",
         consumer.get("handler_latency"),
         float(os.getenv("AITOS_ACCEPTANCE_MAX_CONSUMER_HANDLER_P95_MS", "1000")),
+        metric="p95",
     )
     _check_latency(
         blockers,
@@ -479,6 +483,7 @@ def evaluate(
         "EventBus durable ACK",
         consumer.get("ack_latency"),
         float(os.getenv("AITOS_ACCEPTANCE_MAX_CONSUMER_ACK_P95_MS", "500")),
+        metric="p95",
     )
     consumed_events = event_bus.get("consumed_events")
     acked_events = event_bus.get("acked_events")
