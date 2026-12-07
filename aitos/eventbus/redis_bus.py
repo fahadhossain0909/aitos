@@ -1020,13 +1020,37 @@ class EventBus(AITOSModule):
                     _, _, fields = entry
                     self._consumed_events += 1
                     self._last_consumed_at = datetime.now(timezone.utc).isoformat()
+                    failures = 0
                     try:
                         event = Event.from_wire(fields)
-                        response = await handler(event)
-                        error = None
                     except Exception as exc:
-                        event, response, error = None, None, exc
-                    return event, response, error
+                        if max_in_flight == 1:
+                            fields["_delivery_attempts"] = MAX_DELIVERY_ATTEMPTS - 1
+                        return None, None, exc, 1
+
+                    response = None
+                    error = None
+                    attempts = MAX_DELIVERY_ATTEMPTS if max_in_flight == 1 else 1
+                    for attempt in range(attempts):
+                        try:
+                            response = await handler(event)
+                            error = None
+                            break
+                        except Exception as exc:
+                            failures += 1
+                            error = exc
+                            if max_in_flight != 1 or attempt + 1 >= attempts:
+                                break
+                            # Stateful consumers retry the same pending entry
+                            # before reading later entries, preserving stream order.
+                            self._retry_events += 1
+                            await asyncio.sleep(POLL_INTERVAL_SECONDS)
+
+                    if error is not None and max_in_flight == 1:
+                        # Exhausted in-place retries: route this poison entry to
+                        # the DLQ without appending it behind newer market events.
+                        fields["_delivery_attempts"] = MAX_DELIVERY_ATTEMPTS - 1
+                    return event, response, error, failures
 
                 for offset in range(0, len(batches), max_in_flight):
                     chunk = batches[offset : offset + max_in_flight]
@@ -1035,36 +1059,73 @@ class EventBus(AITOSModule):
                     )
                     for entry, outcome in zip(chunk, outcomes):
                         stream_key, entry_id, fields = entry
-                        event, response, error = outcome
-                        try:
-                            if error is not None:
-                                raise error
-                            ack_latency_ms = await self._ack_with_telemetry(
-                                stream_key, group, entry_id
-                            )
-                            self._consumer_ack_samples_ms.append(ack_latency_ms)
-                            self._acked_events += 1
-                            self._last_acked_at = datetime.now(timezone.utc).isoformat()
-                            if response is not None:
-                                await self._maybe_publish_response(event, response)
-                        except Exception as exc:
-                            self._handler_failures += 1
-                            self._last_error = str(exc)[:500]
+                        event, response, error, failures = outcome
+                        self._handler_failures += failures
+                        if error is not None:
+                            self._last_error = str(error)[:500]
                             logger.error(
                                 "event handler failed",
-                                exc_info=(type(exc), exc, exc.__traceback__),
+                                exc_info=(
+                                    type(error),
+                                    error,
+                                    error.__traceback__,
+                                ),
                                 extra={
                                     "aitos_extra": {
                                         "stream": stream_key,
                                         "group": group,
                                         "entry_id": entry_id,
-                                        "error": str(exc),
+                                        "error": str(error),
+                                        "handler_failures": failures,
+                                    }
+                                },
+                            )
+                            await self._handle_failed_event(
+                                stream_key, group, entry_id, fields, error
+                            )
+                            continue
+
+                        try:
+                            ack_latency_ms = await self._ack_with_telemetry(
+                                stream_key, group, entry_id
+                            )
+                        except Exception as exc:
+                            self._last_error = str(exc)[:500]
+                            logger.exception(
+                                "event acknowledgement failed; source remains pending",
+                                extra={
+                                    "aitos_extra": {
+                                        "stream": stream_key,
+                                        "group": group,
+                                        "entry_id": entry_id,
                                     }
                                 },
                             )
                             await self._handle_failed_event(
                                 stream_key, group, entry_id, fields, exc
                             )
+                            continue
+
+                        self._consumer_ack_samples_ms.append(ack_latency_ms)
+                        self._acked_events += 1
+                        self._last_acked_at = datetime.now(timezone.utc).isoformat()
+                        if response is not None:
+                            try:
+                                await self._maybe_publish_response(event, response)
+                            except Exception as exc:
+                                # The source is already acknowledged; a reply
+                                # failure must not requeue and reorder that source.
+                                self._last_error = str(exc)[:500]
+                                logger.exception(
+                                    "event response publication failed after source ACK",
+                                    extra={
+                                        "aitos_extra": {
+                                            "stream": stream_key,
+                                            "group": group,
+                                            "entry_id": entry_id,
+                                        }
+                                    },
+                                )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
