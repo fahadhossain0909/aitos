@@ -255,6 +255,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         wait_ms,
                         stream=stream_key,
                         group=group,
+                        concurrency_class=concurrency_class,
                     )
                     await self._process_message(
                         stream_key, entry_id, fields, group, handler
@@ -484,6 +485,7 @@ def _record_consumer_timing(
     event: Any | None = None,
     stream: str = "",
     group: str = "",
+    concurrency_class: str = "default",
 ) -> None:
     """Best-effort stage timing; never let diagnostics affect event handling."""
     try:
@@ -506,7 +508,11 @@ def _record_consumer_timing(
             stage=stage,
             symbol=symbol,
             latency_ms=max(0.0, latency_ms),
-            extra={"stream": stream, "group": group},
+            extra={
+                "stream": stream,
+                "group": group,
+                "concurrency_class": concurrency_class,
+            },
         )
     except Exception:
         pass
