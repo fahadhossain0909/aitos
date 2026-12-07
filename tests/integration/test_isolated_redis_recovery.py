@@ -210,6 +210,45 @@ async def test_failed_handler_retries_then_acknowledges(isolated_redis):
         await bus.shutdown()
 
 
+async def test_serial_consumer_retry_preserves_stream_order(isolated_redis):
+    client = isolated_redis.client
+    bus = EventBus(client)
+    received = []
+    first_failure = True
+    stream = "stream:audit.ordered"
+
+    async def handler(event):
+        nonlocal first_failure
+        sequence = event.payload["sequence"]
+        if sequence == 1 and first_failure:
+            first_failure = False
+            raise RuntimeError("injected transient failure")
+        received.append(sequence)
+
+    await bus.initialize({})
+    try:
+        await bus.subscribe(
+            "audit.ordered", handler, group="ordered", max_in_flight=1
+        )
+        for sequence in (1, 2, 3):
+            await bus.publish(
+                Event(topic="audit.ordered", payload={"sequence": sequence})
+            )
+
+        async def complete():
+            return received == [1, 2, 3] and await no_pending(
+                client, stream, "ordered"
+            )
+
+        await wait_until(complete)
+        assert received == [1, 2, 3]
+        assert bus._retry_events == 1
+        assert bus._handler_failures == 1
+        assert await client.xlen(stream) == 3
+    finally:
+        await bus.shutdown()
+
+
 async def test_poison_event_reaches_dlq_without_pending_loss(isolated_redis):
     client = isolated_redis.client
     bus = EventBus(client)
