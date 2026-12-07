@@ -331,3 +331,33 @@ async def test_recv_timeout_is_not_misreported_as_planned_lifecycle_rotation():
     with pytest.raises(asyncio.CancelledError):
         await task
     await generator.aclose()
+
+
+@pytest.mark.asyncio
+async def test_keepalive_ping_timeout_has_a_dedicated_counter():
+    ws = AsyncMock()
+    ws.recv.side_effect = ConnectionError(
+        "sent 1011 (internal error) keepalive ping timeout"
+    )
+    adapter = _adapter(ws)
+    generator = connect_raw_dynamic(
+        adapter,
+        get_streams=lambda: ["btcusdt@aggTrade"],
+        changed=asyncio.Event(),
+        emit_reconnect=False,
+        label="trades",
+    )
+
+    task = asyncio.create_task(generator.asend(None))
+    await _wait_for_state(adapter, "error")
+    await asyncio.sleep(0)
+
+    transport = adapter._ws_transport
+    assert transport["ping_timeout_count"] == 1
+    assert transport["last_disconnect_class"] == "abnormal_error"
+    assert transport["managed_connections"]["trades"]["ping_timeout_count"] == 1
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await generator.aclose()
