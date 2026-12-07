@@ -1974,7 +1974,7 @@ class OpportunityScanner(AITOSModule):
                     regime=str(regime),
                     score=float(structure_strength or 0.0),
                     reason=f"mtf_analysis_error:{type(exc).__name__}",
-                    market_snapshot_version=live_snapshot_version,
+                    market_snapshot_version=market_snapshot_version,
                 )
                 logger.warning(
                     "entry blocked: multi-timeframe confirmation unavailable: %s",
@@ -3215,6 +3215,7 @@ class OpportunityScanner(AITOSModule):
                         "composite_score": candidate.composite_score,
                         "regime": candidate.regime,
                         "candidate_id": candidate.candidate_id,
+                        "market_snapshot_version": candidate.market_snapshot_version,
                         **(
                             {
                                 "world_intelligence_shadow": dict(
