@@ -58,8 +58,11 @@ def test_staging_validation_is_opt_in_with_short_default_and_bounded_profiles():
     assert "'300'" in source
     assert "'1800'" in source
     assert "'5400'" in source
-    assert "DEADLINE=$((START + DURATION_SECONDS))" in source
-    assert "envs: SOAK_DURATION_SECONDS" in source
+    readiness = (ROOT / "scripts" / "staging_soak_readiness.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "DEADLINE=$((START + DURATION_SECONDS))" in readiness
+    assert "envs: SOAK_DURATION_SECONDS,SOAK_TEST_PROFILE" in source
     assert "pull_request:" not in source.split("permissions:", 1)[0]
     assert "push:" not in source.split("permissions:", 1)[0]
     assert "DEADLINE=$((START + 5400))" not in source
