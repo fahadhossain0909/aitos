@@ -319,8 +319,12 @@ def test_scanner_cpu_worker_budget_honors_staging_environment_override(monkeypat
     monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "1")
     assert _scanner_cpu_worker_count() == 1
 
+    # A 2-vCPU host reserves one CPU for the live Paper event loop.
     monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "4")
-    assert _scanner_cpu_worker_count() == 2
+    assert _scanner_cpu_worker_count() == 1
+
+    monkeypatch.setattr(os, "cpu_count", lambda: 6)
+    assert _scanner_cpu_worker_count() == 4
 
     monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "0")
     with pytest.raises(ValueError, match="between 1 and 4"):
