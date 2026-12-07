@@ -50,6 +50,26 @@ def test_rollback_verifies_immutable_image_before_health_wait():
 def test_paper_compose_liveness_probe_is_independent_of_market_data_readiness():
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
 
-    assert "c.request('GET','/health?compact=market-data')" in compose
-    assert "p.get('status') in ('healthy','degraded')" in compose
-    assert "/ready?compact=market-data" not in compose
+    assert "b'run_paper_trading.py' in cmd" in compose
+    assert "os.kill(1,0)" in compose
+
+
+
+def test_staging_paper_startup_waits_for_strict_readiness_after_process_liveness():
+    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'if [ "$PAPER_HEALTH" = healthy ]; then' in workflow
+    assert "http://127.0.0.1:8092/ready?compact=market-data" in workflow
+    assert "PAPER_READY=true" in workflow
+
+
+def test_paper_health_server_starts_before_durable_recovery_initialization():
+    source = (ROOT / "run_paper_trading.py").read_text(encoding="utf-8")
+
+    assert source.index("await health_server.start()") < source.index(
+        "await trade_state_persistence.initialize()"
+    )
+    assert "health_server.register_modules(agents)" in source
+    assert "health_server.set_startup_ready(position_recovery_ready)" in source
