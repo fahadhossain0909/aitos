@@ -12,11 +12,7 @@ from typing import Any
 
 from aitos.logging_setup import get_logger
 
-from .redis_bus import (
-    CONSUMER_BLOCK_MS,
-    PENDING_RECLAIM_BATCH_SIZE,
-    POLL_INTERVAL_SECONDS,
-)
+from .redis_bus import CONSUMER_BLOCK_MS, PENDING_RECLAIM_BATCH_SIZE
 
 logger = get_logger("aitos.eventbus")
 
@@ -350,7 +346,11 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     if not resp:
                         if batch_samples is not None:
                             batch_samples.append(0)
-                        await asyncio.sleep(POLL_INTERVAL_SECONDS)
+                        # XREADGROUP BLOCK already waited for new data and
+                        # returns immediately when an entry arrives. Sleeping
+                        # again here adds avoidable delivery latency after an
+                        # idle read; keep the finite Redis block as the poll
+                        # cadence and reserve backoff for actual Redis errors.
                         continue
                     if batch_samples is not None:
                         batch_samples.append(sum(len(messages) for _, messages in resp))
