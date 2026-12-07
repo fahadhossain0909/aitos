@@ -71,11 +71,13 @@ def register_console_routes(
     protection_observer=None,
     history_pages=None,
 ) -> None:
-    modules = list(modules)
+    modules_is_mutable = isinstance(modules, list)
+    modules = modules if modules_is_mutable else list(modules)
     if runtime_mode not in {"unknown", "paper", "live", "backtest"}:
         raise ValueError("invalid declared runtime mode")
     if (
         modules
+        or modules_is_mutable
         or state_store is not None
         or projection_observer is not None
         or account_observer is not None
