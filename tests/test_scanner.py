@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -15,7 +15,13 @@ from aitos.intelligence.scanner import (
     higher_timeframe_alignment,
     resolve_higher_timeframe,
 )
-from aitos.models.market import FundingRate, Kline, OpenInterest, OrderBookSnapshot
+from aitos.models.market import (
+    FundingRate,
+    Kline,
+    OpenInterest,
+    OrderBookSnapshot,
+    TradeTick,
+)
 from aitos.models.trade import TradeSide
 from aitos.risk.models import PortfolioState
 from aitos.trading.lifecycle import TradeLifecycle
@@ -993,3 +999,47 @@ async def test_scanner_initializes_durable_financial_ml_consumer(event_bus):
 
     await scanner.shutdown()
     assert scanner._financial_ml_subscription is None
+
+
+def test_live_market_data_uses_exchange_source_age_not_receive_time():
+    scanner = OpportunityScanner(
+        event_bus=None,
+        exchange=None,
+        symbols=["BTCUSDT"],
+        live_state_stale_seconds=1.0,
+    )
+    state = scanner._live_cache._cache("BTCUSDT")
+    received_at = datetime.now(timezone.utc)
+    stale_source_at = received_at - timedelta(seconds=5)
+    trade = TradeTick(
+        "BTCUSDT",
+        1,
+        100.0,
+        1.0,
+        TradeSide.BUY,
+        False,
+        stale_source_at,
+    )
+    book = OrderBookSnapshot(
+        "BTCUSDT",
+        ((99.0, 2.0),),
+        ((101.0, 2.0),),
+        7,
+        stale_source_at,
+    )
+    state.trades.append(trade)
+    state.order_book = book
+    state.last_trade_at = received_at
+    state.last_book_at = received_at
+    state.last_trade_source_at = stale_source_at
+    state.last_book_source_at = stale_source_at
+
+    trades, live_book, trade_fresh, book_fresh, flow = scanner._live_market_data(
+        "BTCUSDT"
+    )
+
+    assert trades == []
+    assert live_book is None
+    assert not trade_fresh
+    assert not book_fresh
+    assert flow is None
