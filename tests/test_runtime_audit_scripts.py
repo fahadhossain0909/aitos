@@ -74,7 +74,7 @@ def test_staging_deploy_requires_sustained_soak_profile():
     workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
         encoding="utf-8"
     )
-    gate = workflow.split("case "${DEPLOYMENT_MODE:-}" in", 1)[1]
+    gate = workflow.split('case "${DEPLOYMENT_MODE:-}" in', 1)[1]
     deploy = gate.split("deploy)", 1)[1].split(";;", 1)[0]
     assert "standard|extended" in deploy
     assert "5-minute smoke profile" in deploy
