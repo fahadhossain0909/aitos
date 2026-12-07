@@ -561,7 +561,6 @@ async def test_gateway_requeues_failed_batch_ahead_of_newer_events_without_dropp
     assert gateway.health.published_events == 3
 
 
-
 @pytest.mark.asyncio
 async def test_gateway_drops_retry_batch_when_original_event_age_expires():
     attempts = 0
