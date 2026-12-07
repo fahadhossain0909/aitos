@@ -188,6 +188,15 @@ class ArchiveWriter:
         return normalized
 
 
+async def _trim_stream_if_due(
+    r: redis.Redis, key: str, last_trim_at: dict[str, float]
+) -> None:
+    now = time.monotonic()
+    if now - last_trim_at.get(key, 0.0) >= TRIM_INTERVAL_SECONDS:
+        await r.xtrim(key, maxlen=maxlen_for(key), approximate=True)
+        last_trim_at[key] = now
+
+
 async def archive_stream(
     r: redis.Redis,
     writer: ArchiveWriter,
@@ -201,17 +210,14 @@ async def archive_stream(
     if response:
         _, entries = response[0]
         writer.append_and_checkpoint(key, entries, cursors)
+        await _trim_stream_if_due(r, key, last_trim_at)
         return True
     if state.get("legacy"):
         return False
-    now = time.monotonic()
-    if now - last_trim_at.get(key, 0.0) >= TRIM_INTERVAL_SECONDS:
-        await r.xtrim(key, maxlen=maxlen_for(key), approximate=True)
-        last_trim_at[key] = now
+    await _trim_stream_if_due(r, key, last_trim_at)
     # Return True only when an archive batch was written. A successful XTRIM
     # must not keep the 20-batch drain loop spinning on an empty stream.
     return False
-
 
 async def archive_forever(
     r: redis.Redis, writer: ArchiveWriter, cursors: dict[str, dict[str, Any]]
