@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import time
+import uuid
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 from typing import Any
 
@@ -179,6 +182,12 @@ class MarketDataRepository(AITOSModule):
         self._client = None
         self._initialized = False
         self._last_event_time: str | None = None
+        self._insert_latency_samples_ms: dict[str, deque[float]] = defaultdict(
+            lambda: deque(maxlen=512)
+        )
+        self._insert_correlation_ids: dict[str, deque[str]] = defaultdict(
+            lambda: deque(maxlen=16)
+        )
 
     @property
     def module_id(self) -> str:
@@ -231,17 +240,31 @@ class MarketDataRepository(AITOSModule):
     async def health_check(self) -> HealthStatus:
         start = time.monotonic()
         try:
-            await self._client.command("SELECT 1")
+            await asyncio.wait_for(
+                self._client.command("SELECT 1"), timeout=1.0
+            )
             status = ModuleStatus.HEALTHY
+            details = {
+                "probe": "bounded_select_1",
+                "probe_timeout_seconds": 1.0,
+                "insert_latency_by_table": self.insert_latency_snapshot(),
+            }
         except Exception as exc:
             logger.error("repository health check failed: %s", exc)
             status = ModuleStatus.UNHEALTHY
+            details = {
+                "error_type": type(exc).__name__,
+                "error": str(exc)[:300],
+                "probe": "bounded_select_1",
+                "probe_timeout_seconds": 1.0,
+                "insert_latency_by_table": self.insert_latency_snapshot(),
+            }
         return HealthStatus(
             module_id=self.module_id,
             status=status,
             latency_ms=(time.monotonic() - start) * 1000,
             last_event_time=self._last_event_time,
-            details={},
+            details=details,
         )
 
     async def shutdown(self, grace_period_seconds: float = 30.0) -> None:
@@ -744,24 +767,74 @@ class MarketDataRepository(AITOSModule):
     async def _insert_rows(
         self, table: str, rows: list[list[Any]], column_names: list[str]
     ) -> None:
-        """Insert bounded batches so historical writes cannot create huge payloads."""
+        """Insert bounded batches and measure the ClickHouse client round-trip."""
         self._require_initialized()
+        samples_by_table = getattr(self, "_insert_latency_samples_ms", None)
+        if samples_by_table is None:
+            samples_by_table = defaultdict(lambda: deque(maxlen=512))
+            self._insert_latency_samples_ms = samples_by_table
         for offset in range(0, len(rows), self._batch_size):
             batch = rows[offset : offset + self._batch_size]
             # Canonical persistence ACKs are issued only after ClickHouse has
-            # flushed the async insert. Never fall back to a fire-and-forget
-            # insert when the client rejects durability settings.
-            await self._client.insert(
-                table,
-                batch,
-                column_names=column_names,
-                settings={
-                    "async_insert": 1,
-                    "wait_for_async_insert": 1,
-                    "async_insert_use_adaptive_busy_timeout": 1,
-                    "async_insert_busy_timeout_ms": CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
-                },
+            # flushed the async insert. Never fall back to fire-and-forget.
+            # clickhouse-connect AsyncClient.insert() does not accept the
+            # query_id keyword (unlike some synchronous/query APIs). Keep a
+            # per-insert correlation token in ClickHouse's query log comment
+            # instead of passing an unsupported keyword and failing every batch.
+            correlation_id = f"aitos:{table}:{uuid.uuid4().hex}"
+            correlation_ids = getattr(self, "_insert_correlation_ids", None)
+            if correlation_ids is None:
+                correlation_ids = defaultdict(lambda: deque(maxlen=16))
+                self._insert_correlation_ids = correlation_ids
+            correlation_ids[table].append(correlation_id)
+            started = time.perf_counter()
+            try:
+                await self._client.insert(
+                    table,
+                    batch,
+                    column_names=column_names,
+                    settings={
+                        "async_insert": 1,
+                        "wait_for_async_insert": 1,
+                        "async_insert_use_adaptive_busy_timeout": 1,
+                        "async_insert_busy_timeout_ms": CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
+                        "log_comment": correlation_id,
+                    },
+                )
+            finally:
+                samples_by_table[table].append(
+                    (time.perf_counter() - started) * 1000.0
+                )
+
+    def insert_latency_snapshot(self) -> dict[str, dict[str, Any]]:
+        """Client round-trip latency to compare with server-side system.query_log."""
+        result = {}
+        for table, samples in getattr(self, "_insert_latency_samples_ms", {}).items():
+            ordered = sorted(samples)
+
+            def percentile(fraction: float) -> float | None:
+                if not ordered:
+                    return None
+                index = min(
+                    len(ordered) - 1,
+                    int((len(ordered) - 1) * fraction + 0.5),
+                )
+                return round(ordered[index], 3)
+
+            correlation_ids = getattr(self, "_insert_correlation_ids", {}).get(
+                table, ()
             )
+            result[table] = {
+                "count": len(ordered),
+                "p50_ms": percentile(0.50),
+                "p95_ms": percentile(0.95),
+                "max_ms": round(ordered[-1], 3) if ordered else None,
+                "last_correlation_id": (
+                    correlation_ids[-1] if correlation_ids else None
+                ),
+                "recent_correlation_ids": list(correlation_ids),
+            }
+        return result
 
     def _require_initialized(self) -> None:
         if not self._initialized:

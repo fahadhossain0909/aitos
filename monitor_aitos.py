@@ -29,7 +29,7 @@ PROJECT_DIR = Path(r"C:\aitos")
 REPORT_FILE = PROJECT_DIR / "monitoring_report.json"
 LOG_FILE = PROJECT_DIR / "monitoring.log"
 
-HEALTH_URL = "http://localhost:8090/health"
+HEALTH_URL = "http://localhost:8092/health"
 CLICKHOUSE_CONTAINER = "aitos-clickhouse"
 CLICKHOUSE_LOG = "/var/log/clickhouse-server/clickhouse-server.err.log"
 COMPOSE_PROFILES = ["--profile", "observability"]
@@ -389,8 +389,9 @@ def check_trading_summary():
             CLICKHOUSE_CONTAINER,
             "clickhouse-client",
             "--query",
-            "SELECT table, sum(rows) FROM system.parts WHERE active AND database='aitos' "
-            "GROUP BY table ORDER BY sum(rows) DESC",
+            "SELECT table, sum(toUInt64OrZero(toString(rows))) "
+            "FROM system.parts WHERE active AND database='aitos' "
+            "GROUP BY table ORDER BY sum(toUInt64OrZero(toString(rows))) DESC",
         ],
         timeout=90,
     )

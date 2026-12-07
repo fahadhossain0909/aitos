@@ -35,18 +35,24 @@ def _event(
     symbol: str,
     payload: dict[str, Any],
     event_time: datetime,
+    stage_timestamps: dict[str, float] | None = None,
 ) -> MarketEvent:
-    stage_timestamps: dict[str, float] = {}
+    frame_timestamps: dict[str, float] = {}
     if event_type not in {MarketEventType.OPEN_INTEREST, MarketEventType.INSTRUMENT}:
-        try:
-            from aitos.exchange.connect_raw_dynamic import current_ws_frame_timing
+        if stage_timestamps is not None:
+            frame_timestamps = dict(stage_timestamps)
+        else:
+            try:
+                from aitos.exchange.connect_raw_dynamic import current_ws_frame_timing
 
-            stage_timestamps = current_ws_frame_timing()
-        except Exception:
-            stage_timestamps = {}
-        if stage_timestamps:
-            stage_timestamps["event_normalized_monotonic"] = time.monotonic()
-            stage_timestamps["event_normalized_epoch_ms"] = time.time() * 1000.0
+                frame_timestamps = current_ws_frame_timing()
+            except Exception:
+                frame_timestamps = {}
+        if frame_timestamps:
+            frame_timestamps.setdefault("event_normalized_monotonic", time.monotonic())
+            frame_timestamps.setdefault(
+                "event_normalized_epoch_ms", time.time() * 1000.0
+            )
 
     return MarketEvent(
         event_type=event_type,
@@ -62,7 +68,7 @@ def _event(
             else MarketSource.REST
         ),
         correlation_id=f"binance:usd_m_futures:{symbol}:{event_type.value}:{event_time.timestamp()}",
-        stage_timestamps=stage_timestamps,
+        stage_timestamps=frame_timestamps,
     )
 
 
@@ -99,6 +105,7 @@ class _ManagedFundingEventStream:
     async def __anext__(self) -> MarketEvent:
         data, stream_name = await self._stream.__anext__()
         symbol = stream_name.split("@", 1)[0].upper()
+        frame_timing = data.get("_aitos_ws_frame_timing", {})
         payload = {
             "symbol": symbol,
             "funding_rate": float(data.get("r", 0.0)),
@@ -107,7 +114,13 @@ class _ManagedFundingEventStream:
             "next_funding_time": data.get("T"),
             "event_time": data.get("E"),
         }
-        return _event(MarketEventType.FUNDING, symbol, payload, _dt(data.get("E")))
+        return _event(
+            MarketEventType.FUNDING,
+            symbol,
+            payload,
+            _dt(data.get("E")),
+            stage_timestamps=frame_timing,
+        )
 
     async def update_symbols(self, symbols: list[str]) -> bool:
         if self._closed:

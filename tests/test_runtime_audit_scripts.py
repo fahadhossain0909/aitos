@@ -1,0 +1,109 @@
+"""Regression tests for staging runtime audit shell and Redis backlog gates."""
+
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_paper_runtime_audit_uses_valid_shell_continuations():
+    script = ROOT / "scripts" / "paper_runtime_audit.sh"
+    lines = script.read_text(encoding="utf-8").splitlines()
+
+    assignments = [
+        line
+        for line in lines
+        if "AITOS_DIAGNOSTIC_LOG_MINUTES=" in line
+        or "AITOS_CLICKHOUSE_CONTAINER=" in line
+    ]
+    assert len(assignments) == 2
+    assert all(line.endswith("\\") for line in assignments)
+    assert all(not line.endswith("\\\\") for line in assignments)
+
+
+def test_staging_soak_checks_live_universe_group_on_ticker_stream():
+    script = (ROOT / "scripts" / "staging_soak_observation.sh").read_text(
+        encoding="utf-8"
+    )
+    assert 'live_stream = "stream:market.ticker"' in script
+    assert "XINFO" in script
+    assert "hmie-universe-context-v1" in script
+
+
+def test_staging_soak_embedded_python_is_syntactically_valid():
+    import ast
+    import textwrap
+
+    script = (ROOT / "scripts" / "staging_soak_observation.sh").read_text(
+        encoding="utf-8"
+    )
+    command = (
+        'if ! AITOS_HEALTH_HTTP_STATUS="$SOAK_HEALTH_HTTP" '
+        'AITOS_HEALTH_BODY="$SOAK_HEALTH_BODY" '
+        'REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c \''
+    )
+    source = script.split(command, 1)[1].split("\n    '; then", 1)[0]
+    ast.parse(textwrap.dedent(source))
+
+
+def test_staging_soak_preserves_http_503_health_evidence():
+    script = (ROOT / "scripts" / "staging_soak_observation.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "SOAK_HEALTH_HTTP=" in script
+    assert 'health_http_status != "200"' in script
+    assert 'data.get("status") != "healthy"' in script
+    assert "SOAK_HEALTH_BODY" in script
+
+
+def test_audit_shell_helpers_pass_bash_syntax_check():
+    import shutil
+    import subprocess
+
+    bash = shutil.which("bash")
+    if bash is None:
+        return
+    for relative in (
+        "scripts/paper_runtime_audit.sh",
+        "scripts/redis_rtt_server_forensics.sh",
+        "scripts/clickhouse_runtime_forensics.sh",
+        "scripts/staging_soak_readiness.sh",
+        "scripts/staging_soak_observation.sh",
+    ):
+        subprocess.run([bash, "-n", str(ROOT / relative)], check=True)
+
+
+def test_staging_deploy_requires_sustained_soak_profile():
+    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+        encoding="utf-8"
+    )
+    gate = workflow.split('case "${DEPLOYMENT_MODE:-}" in', 1)[1]
+    deploy = gate.split("deploy)", 1)[1].split(";;", 1)[0]
+    assert "standard|extended" in deploy
+    assert "smoke)" in gate
+    assert "5-minute smoke profile" in gate
+    assert "TEST_PROFILE" in workflow
+
+
+def test_redis_forensics_measures_from_paper_container_and_reads_server_execution():
+    script = (ROOT / "scripts" / "redis_rtt_server_forensics.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "AITOS_REDIS_APP_CONTAINER" in script
+    assert 'docker exec -i -e REDIS_PASSWORD="$REDIS_PASSWORD"' in script
+    assert "redis.Redis(" in script
+    assert "INFO commandstats" in script
+    assert "LATENCY HISTOGRAM XADD" in script
+    assert "SLOWLOG GET 128" in script
+
+
+def test_startup_readiness_logs_http_status_and_unhealthy_modules_without_json_traceback():
+    script = (ROOT / "scripts" / "staging_soak_readiness.sh").read_text(
+        encoding="utf-8"
+    )
+    startup = script.split("=== WAITING FOR PAPER STARTUP", 1)[1].split(
+        "=== EXACT IMAGE IDENTITY ===", 1
+    )[0]
+    assert "READY_HTTP=" in startup
+    assert "unhealthy_modules=" in startup
+    assert "curl -fsS" not in startup

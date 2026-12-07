@@ -16,6 +16,17 @@ fi
 
 redis() { docker exec "$REDIS_CONTAINER" redis-cli "$@"; }
 
+printf '%s\\n' '--- ClickHouse storage/merge/query attribution ---'
+if [ -f scripts/clickhouse_runtime_forensics.sh ]; then
+  AITOS_DIAGNOSTIC_LOG_MINUTES="$WINDOW_MINUTES" \\
+    AITOS_CLICKHOUSE_CONTAINER="${AITOS_CLICKHOUSE_CONTAINER:-aitos-clickhouse}" \\
+    bash scripts/clickhouse_runtime_forensics.sh || {
+      echo 'WARNING: ClickHouse forensic snapshot did not complete.'
+    }
+else
+  echo 'WARNING: ClickHouse runtime forensics helper is missing.'
+fi
+
 printf '%s\n' '--- Redis pressure attribution snapshot ---'
 if [ -f scripts/redis_forensic_snapshot.sh ]; then
   AITOS_DIAGNOSTIC_LOG_MINUTES="$WINDOW_MINUTES" \

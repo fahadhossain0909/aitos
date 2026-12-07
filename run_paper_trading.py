@@ -53,6 +53,7 @@ SCAN_INTERVAL_SECONDS = get_settings().tuning.scanner.refresh_interval_seconds
 KLINE_TIMEFRAME = "15m"
 STARTING_EQUITY_USD = 1_000.0
 HEALTH_SERVER_PORT = 8090
+HEALTH_PROBE_PORT = int(os.getenv("AITOS_PAPER_HEALTH_PROBE_PORT", "8092"))
 PAPER_MIN_SCORE_THRESHOLD = 50.0
 STALE_POSITION_MAX_MARK_AGE_SECONDS = 300.0
 STALE_POSITION_MAX_HOURS = get_settings().tuning.positions.stale_position_max_hours
@@ -548,6 +549,21 @@ async def _run_paper_trading(cleanup: AsyncExitStack) -> None:
     )
 
     shadow = configured_shadow(os.environ, getattr(market_repo, "_client", None))
+    health_server = HealthServer(
+        components.all_modules(),
+        # The health endpoint is intentionally container/network reachable.
+        # nosec B104 - binding all interfaces is required for the Docker health check.
+        host="0.0.0.0",  # nosec B104
+        port=HEALTH_SERVER_PORT,
+        health_probe_port=HEALTH_PROBE_PORT,
+        console_token=os.getenv("AITOS_CONSOLE_TOKEN"),
+        console_state_store=state_store,
+        console_runtime_mode="paper",
+        console_projection_observer=shadow,
+        initially_ready=False,
+    )
+    cleanup.push_async_callback(health_server.stop)
+    await health_server.start()
     persistence_store = state_store
     if shadow is not None:
         cleanup.push_async_callback(shadow.stop)
@@ -631,6 +647,7 @@ async def _run_paper_trading(cleanup: AsyncExitStack) -> None:
     learning_agent = LearningAgent(event_bus=event_bus)
 
     agents = (market_agent, risk_agent, portfolio_agent, learning_agent)
+    health_server.register_modules(agents)
     for agent in agents:
         cleanup.push_async_callback(agent.shutdown)
         await agent.initialize({})
@@ -653,38 +670,18 @@ async def _run_paper_trading(cleanup: AsyncExitStack) -> None:
 
     market_os_persistence = MarketOSPersistence(event_bus, market_repo)
     cleanup.push_async_callback(market_os_persistence.shutdown)
+    health_server.register_modules([market_os_persistence])
     await market_os_persistence.initialize({})
     experience_recorder = LearningExperienceRecorder(
         event_bus, market_repo, source="paper"
     )
     cleanup.push_async_callback(experience_recorder.shutdown)
+    health_server.register_modules([experience_recorder])
     await experience_recorder.initialize({})
     await _start_optional_hawkes_bootstrap(components)
     drift_engine, _ = await _start_optional_statistical_drift_monitor(
         components, market_repo, settings, cleanup
     )
-    health_server = HealthServer(
-        components.all_modules()
-        + [
-            experience_recorder,
-            market_os_persistence,
-            market_agent,
-            risk_agent,
-            portfolio_agent,
-            learning_agent,
-        ],
-        # The health endpoint is intentionally container/network reachable.
-        # nosec B104 - binding all interfaces is required for the Docker health check.
-        host="0.0.0.0",  # nosec B104
-        port=HEALTH_SERVER_PORT,
-        console_token=os.getenv("AITOS_CONSOLE_TOKEN"),
-        console_state_store=state_store,
-        console_runtime_mode="paper",
-        console_projection_observer=shadow,
-    )
-    cleanup.push_async_callback(health_server.stop)
-    await health_server.start()
-
     stop_event = asyncio.Event()
 
     # Self-healing: periodically re-initialize modules that have died
@@ -779,6 +776,9 @@ async def _run_paper_trading(cleanup: AsyncExitStack) -> None:
             "embedded continual-learning worker disabled; "
             "dedicated learning service owns training"
         )
+    # Strict readiness opens only after durable state, subscriptions, portfolio
+    # restore and worker wiring have completed.
+    health_server.set_startup_ready(position_recovery_ready)
     # Startup succeeded; the existing runtime finally block now owns teardown.
     # If any earlier startup step raises, AsyncExitStack closes acquired resources.
     cleanup.pop_all()

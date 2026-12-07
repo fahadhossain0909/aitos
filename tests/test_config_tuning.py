@@ -13,6 +13,7 @@ def test_balanced_profile_defaults_are_loaded():
     assert settings.scanner.top_n == 5
     assert settings.analysis.expensive_analysis_concurrency == 2
     assert settings.positions.max_open_positions == 3
+    assert settings.event_bus.consumer_concurrency == 16
 
 
 def test_dead_candle_and_liquidity_guard_defaults_and_env_overrides(monkeypatch):

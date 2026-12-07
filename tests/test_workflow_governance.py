@@ -41,8 +41,15 @@ def test_staging_validation_is_opt_in_with_short_default_and_bounded_profiles():
     source = (ROOT / ".github/workflows/staging-cd.yml").read_text(encoding="utf-8")
 
     assert "workflow_dispatch:" in source
-    assert "confirm_deploy:" in source
+    assert "deployment_mode:" in source
+    assert "default: publish_only" in source
+    assert "allow_degraded_previous_paper:" in source
+    assert "type: boolean" in source
     assert "default: false" in source
+    assert "ALLOW_DEGRADED_PREVIOUS_PAPER" in source
+    assert "- publish_only" in source
+    assert "- deploy" in source
+    assert "confirm_deploy:" not in source
     assert "test_profile:" in source
     assert "default: smoke" in source
     assert "- smoke" in source
@@ -51,8 +58,30 @@ def test_staging_validation_is_opt_in_with_short_default_and_bounded_profiles():
     assert "'300'" in source
     assert "'1800'" in source
     assert "'5400'" in source
-    assert "DEADLINE=$((START + DURATION_SECONDS))" in source
-    assert "envs: SOAK_DURATION_SECONDS" in source
+    readiness = (ROOT / "scripts" / "staging_soak_readiness.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "DEADLINE=$((START + DURATION_SECONDS))" in readiness
+    assert "envs: SOAK_DURATION_SECONDS,SOAK_TEST_PROFILE" in source
     assert "pull_request:" not in source.split("permissions:", 1)[0]
     assert "push:" not in source.split("permissions:", 1)[0]
     assert "DEADLINE=$((START + 5400))" not in source
+
+
+def test_staging_audit_distinguishes_deploy_failure_from_skipped_validation():
+    source = (ROOT / ".github/workflows/staging-cd.yml").read_text(encoding="utf-8")
+    deploy = source.split("      - name: Deploy immutable branch image to staging", 1)[
+        1
+    ].split("      - name:", 1)[0]
+    gate = source.split("      - name: Enforce staging audit gate", 1)[1].split(
+        "      - name: Cleanup SSH key", 1
+    )[0]
+
+    assert "id: deploy_image" in deploy
+    assert "steps.deploy_image.outcome" in gate
+    assert "steps.staging_soak.outcome" in gate
+    assert gate.index("steps.deploy_image.outcome") < gate.index(
+        "steps.staging_soak.outcome"
+    )
+    assert "Staging deployment failed" in gate
+    assert "Deployment completed, but selected staging paper validation" in gate

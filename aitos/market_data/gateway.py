@@ -64,6 +64,7 @@ class MarketDataGateway:
         self._queue_enqueued_monotonic: OrderedDict[int, float] = OrderedDict()
         self._queue_wait_samples_ms: deque[float] = deque(maxlen=2048)
         self._batch_fill_samples_ms: deque[float] = deque(maxlen=2048)
+        self._publish_retry_batch: deque[MarketEvent] = deque()
 
     def begin_connect(self) -> None:
         self.state = GatewayState.CONNECTING
@@ -231,15 +232,14 @@ class MarketDataGateway:
             accepted = self.queue.put_coalesced_nowait(
                 event,
                 key=lambda queued: str(queued.symbol or "").upper(),
-                can_replace=lambda queued: queued.event_type
-                not in {
-                    MarketEventType.BOOK_DELTA,
-                    MarketEventType.BOOK_SNAPSHOT,
-                    MarketEventType.TRADE,
-                },
+                can_replace=can_replace,
             )
         else:
-            accepted = self.queue.put_latest_nowait(event, can_replace=can_replace)
+            accepted = self.queue.put_latest_nowait(
+                event,
+                can_replace=can_replace,
+                indexed_only=True,
+            )
         if accepted:
             self.health.record_accept()
             symbol = self._data_flow_symbol(event)
@@ -349,7 +349,7 @@ class MarketDataGateway:
                 pass
 
     def _record_event_queue_wait(self, event: MarketEvent) -> None:
-        enqueued_at = self._queue_enqueued_monotonic.pop(id(event), None)
+        enqueued_at = self._queue_enqueued_monotonic.get(id(event))
         if enqueued_at is None:
             return
         latency_ms = max(0.0, time.monotonic() - enqueued_at) * 1000.0
@@ -372,56 +372,85 @@ class MarketDataGateway:
         except Exception:
             pass
 
+    def _remember_publish_retry_batch(self, events: list[MarketEvent]) -> None:
+        """Keep at most one bounded failed batch ahead of newly-ingested events."""
+        limit = max(1, self.config.publish_batch_size)
+        if len(events) > limit:
+            raise ValueError(
+                f"publish retry batch exceeds configured bound: {len(events)} > {limit}"
+            )
+        self._publish_retry_batch = deque(events)
+        enqueued_at = time.monotonic()
+        for event in events:
+            self._queue_enqueued_monotonic.setdefault(id(event), enqueued_at)
+            self._queue_enqueued_monotonic.move_to_end(id(event))
+        max_metadata = max(self.config.queue_capacity * 2, limit, 128)
+        while len(self._queue_enqueued_monotonic) > max_metadata:
+            self._queue_enqueued_monotonic.popitem(last=False)
+
     async def drain_once(self) -> bool:
         """Serialize bounded queue drains to preserve FIFO publication order."""
         async with self._drain_lock:
             return await self._drain_once_locked()
 
     async def _drain_once_locked(self) -> bool:
-        """Publish a bounded event batch, dropping only events that are stale."""
+        """Publish one bounded batch, retrying failed events before newer frames."""
         queue_started = time.perf_counter()
-        events: list[MarketEvent] = []
-        try:
-            first = await asyncio.wait_for(self.queue.get(), timeout=0.01)
-        except asyncio.TimeoutError:
-            return False
-        except asyncio.CancelledError:
-            raise
-        events.append(first)
-        self._record_event_queue_wait(first)
-        self._record_drain_stage("queue_get", queue_started)
-        batch_fill_started = time.perf_counter()
-        batch_limit = max(1, self.config.publish_batch_size)
-        # A tiny bounded coalescing window allows adjacent frames to share a
-        # Redis pipeline without imposing a meaningful market-data delay.
-        window_seconds = max(0.0, self.config.publish_batch_window_seconds)
-        deadline = asyncio.get_running_loop().time() + window_seconds
-        while len(events) < batch_limit:
+        from_retry = bool(self._publish_retry_batch)
+        events: list[MarketEvent] = (
+            list(self._publish_retry_batch) if from_retry else []
+        )
+        if from_retry:
+            self._record_drain_stage("queue_get", queue_started)
+        else:
             try:
-                next_event = self.queue.get_nowait()
-                events.append(next_event)
-                self._record_event_queue_wait(next_event)
-                continue
-            except asyncio.QueueEmpty:
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    break
-            try:
-                next_event = await asyncio.wait_for(self.queue.get(), timeout=remaining)
-                events.append(next_event)
-                self._record_event_queue_wait(next_event)
+                first = await asyncio.wait_for(self.queue.get(), timeout=0.01)
             except asyncio.TimeoutError:
-                break
-        batch_fill_ms = max(0.0, time.perf_counter() - batch_fill_started) * 1000.0
-        self._batch_fill_samples_ms.append(batch_fill_ms)
-        self._record_drain_stage("batch_fill", batch_fill_started)
-        try:
-            from aitos.forensics.data_flow_hooks import record_input, record_output
+                return False
+            except asyncio.CancelledError:
+                raise
+            events.append(first)
+            self._record_event_queue_wait(first)
+            self._record_drain_stage("queue_get", queue_started)
+            batch_fill_started = time.perf_counter()
+            batch_limit = max(1, self.config.publish_batch_size)
+            # A tiny bounded coalescing window allows adjacent frames to share a
+            # Redis pipeline without imposing a meaningful market-data delay.
+            window_seconds = max(0.0, self.config.publish_batch_window_seconds)
+            deadline = asyncio.get_running_loop().time() + window_seconds
+            try:
+                while len(events) < batch_limit:
+                    try:
+                        next_event = self.queue.get_nowait()
+                        events.append(next_event)
+                        self._record_event_queue_wait(next_event)
+                        continue
+                    except asyncio.QueueEmpty:
+                        remaining = deadline - asyncio.get_running_loop().time()
+                        if remaining <= 0:
+                            break
+                    try:
+                        next_event = await asyncio.wait_for(
+                            self.queue.get(), timeout=remaining
+                        )
+                        events.append(next_event)
+                        self._record_event_queue_wait(next_event)
+                    except asyncio.TimeoutError:
+                        break
+            except asyncio.CancelledError:
+                self._remember_publish_retry_batch(events)
+                raise
+            batch_fill_ms = max(0.0, time.perf_counter() - batch_fill_started) * 1000.0
+            self._batch_fill_samples_ms.append(batch_fill_ms)
+            self._record_drain_stage("batch_fill", batch_fill_started)
+            try:
+                from aitos.forensics.data_flow_hooks import record_input, record_output
 
-            record_input("gateway_batch_fill")
-            record_output("gateway_batch_fill", latency_ms=batch_fill_ms)
-        except Exception:
-            pass
+                record_input("gateway_batch_fill")
+                record_output("gateway_batch_fill", latency_ms=batch_fill_ms)
+            except Exception:
+                pass
+
         publishable: list[MarketEvent] = []
         for event in events:
             symbol = self._data_flow_symbol(event)
@@ -456,6 +485,10 @@ class MarketDataGateway:
                     pass
                 continue
             publishable.append(event)
+
+        # Hold the queue's unfinished-task accounting while events live in the
+        # retry buffer. A new ingress batch cannot overtake an ambiguous XADD.
+        self._remember_publish_retry_batch(publishable)
         try:
             if not publishable:
                 return False
@@ -473,12 +506,15 @@ class MarketDataGateway:
                             timeout=self.config.publish_timeout_seconds,
                         )
             except asyncio.CancelledError:
+                # A cancelled Redis await has an unknown XADD outcome. Keep the
+                # original IDs; downstream idempotency handles ambiguous ACKs.
+                self._remember_publish_retry_batch(publishable)
                 raise
             except Exception as exc:
+                self._remember_publish_retry_batch(publishable)
                 for event in publishable:
                     symbol = self._data_flow_symbol(event)
                     self.health.record_publish_error(str(exc))
-                    self.health.dropped_events += 1
                     try:
                         from aitos.forensics.data_flow_hooks import record_error
                         from aitos.forensics.data_flow_schema import PipelineStage
@@ -499,10 +535,17 @@ class MarketDataGateway:
                             "error": str(exc),
                             "error_type": type(exc).__name__,
                             "batch_size": len(publishable),
+                            "retry_buffered_events": len(self._publish_retry_batch),
+                            "retry_buffer_capacity": max(
+                                1, self.config.publish_batch_size
+                            ),
+                            "dropped_events": 0,
                         }
                     },
                 )
                 raise
+            else:
+                self._publish_retry_batch.clear()
             finally:
                 publisher_latency_ms = (time.perf_counter() - publish_started) * 1000.0
                 self._publisher_latency_samples_ms.append(publisher_latency_ms)
@@ -537,9 +580,12 @@ class MarketDataGateway:
                     pass
             return True
         finally:
+            pending_retry_ids = {id(event) for event in self._publish_retry_batch}
             task_started = time.perf_counter()
-            for _event in events:
-                self.queue.task_done()
+            for event in events:
+                if id(event) not in pending_retry_ids:
+                    self.queue.task_done()
+                    self._queue_enqueued_monotonic.pop(id(event), None)
             self._record_drain_stage("queue_task_done", task_started)
 
     @staticmethod
@@ -581,13 +627,17 @@ class MarketDataGateway:
             "batch_fill_latency": self._latency_summary(self._batch_fill_samples_ms),
             "queue_wait_metadata_pending": len(self._queue_enqueued_monotonic),
             "queue": self.queue.snapshot(),
+            "publish_retry": {
+                "depth": len(self._publish_retry_batch),
+                "capacity": max(1, self.config.publish_batch_size),
+            },
             "health": self.health.snapshot(),
             "freshness_policy": {
                 "max_queue_age_seconds": self.config.max_queue_age_seconds,
                 "publish_timeout_seconds": self.config.publish_timeout_seconds,
                 "publish_batch_size": self.config.publish_batch_size,
                 "overflow": "replace_oldest_with_newest",
-                "failed_publish": "drop_failed_event",
+                "failed_publish": "bounded_retry_batch_before_new_events",
             },
         }
         if self._transport_snapshot_provider is not None:

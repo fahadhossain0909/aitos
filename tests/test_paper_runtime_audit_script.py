@@ -8,6 +8,7 @@ def test_runtime_audit_script_checks_health_metrics_and_logs():
     text = SCRIPT.read_text(encoding="utf-8")
     checks = (
         "/health",
+        "compact=market-data",
         "/metrics",
         "docker stats",
         "docker system df",
@@ -52,3 +53,20 @@ def test_production_audit_captures_observability_even_after_canonical_failure():
     assert "scanner score breakdown" in text
     assert "scanner ranking decision" in text
     assert "continue-on-error: true" in text
+
+
+def test_runtime_audit_preserves_http_503_body_for_fail_closed_diagnostics():
+    text = SCRIPT.read_text(encoding="utf-8")
+    acceptance = text.split("--- Fail-closed market-data runtime acceptance ---", 1)[1]
+
+    assert '-o "$acceptance_health"' in acceptance
+    assert "--http-status" in acceptance
+    assert "--fail" not in acceptance
+    assert "no health response body was received" in acceptance
+
+    evaluator = (
+        SCRIPT.parents[1] / "scripts" / "paper_runtime_acceptance.py"
+    ).read_text(encoding="utf-8")
+    assert 'parser.add_argument("--http-status", default="200")' in evaluator
+    assert 'health.get("status") != "healthy"' in evaluator
+    assert 'str(http_status) != "200"' in evaluator

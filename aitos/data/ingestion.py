@@ -185,7 +185,9 @@ class DataIngestionService(_LegacyDataIngestionService):
                 book_interval_seconds=1.0,
                 historical_orderbook_levels=historical_orderbook_levels,
                 historical_trade_symbols=DEEP_HISTORICAL_SYMBOLS,
-                workers=min(2, get_settings().tuning.hardware.cpu_worker_budget),
+                workers=min(4, get_settings().tuning.hardware.cpu_worker_budget),
+                # Keep durable Redis deliveries close to writer capacity;
+                # excess in-flight entries only inflate the PEL while ClickHouse commits.
                 consumer_max_in_flight=8,
             )
             if self._deep_history_enabled:
@@ -365,6 +367,9 @@ class DataIngestionService(_LegacyDataIngestionService):
             canonical = self._canonical_runtime.gateway.snapshot()
             h = canonical["health"]
             status.details["canonical_market_data"] = canonical
+            status.details["local_market_data_dispatch"] = (
+                self._canonical_runtime.market_bus.local_dispatch_snapshot()
+            )
             status.details["trade_stream_messages_received"] = h["received_events"]
             status.details["trade_events_received"] = h["accepted_events"]
             status.details["trade_stream_restarts"] = h["reconnect_count"]
@@ -429,6 +434,9 @@ class DataIngestionService(_LegacyDataIngestionService):
             await self._deep_runtime.stop()
         if self._canonical_runtime is not None:
             await self._canonical_runtime.stop()
+            await self._canonical_runtime.market_bus.shutdown_local_dispatcher(
+                grace_period_seconds=min(1.0, max(0.0, grace_period_seconds))
+            )
         if self._universe_market_context is not None and self._universe_context_started:
             await self._universe_market_context.stop()
             self._universe_context_started = False

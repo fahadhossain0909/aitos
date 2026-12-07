@@ -1,0 +1,98 @@
+"""Regression checks for staging CPU and rollback safety defaults."""
+
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_staging_deployment_reserves_cpu_headroom_for_scanner_runtime():
+    script = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
+
+    assert "AITOS_TUNING_ANALYSIS_EXPENSIVE_ANALYSIS_CONCURRENCY=1" in script
+    assert "AITOS_TUNING_HARDWARE_CPU_WORKER_BUDGET=1" in script
+    assert "AITOS_TUNING_ANALYSIS_TIMEOUT_SECONDS=8" in script
+    assert "AITOS_SCANNER_CPU_WORKERS=1" in script
+
+
+def test_staging_rollback_preflight_requires_immutable_image_and_explicit_degraded_override():
+    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+        encoding="utf-8"
+    )
+
+    assert "allow_degraded_previous_paper:" in workflow
+    assert "default: false" in workflow
+    assert 'docker image inspect "$previous_image"' in workflow
+    assert '[[ "$health" == healthy ]]' in workflow
+    assert "ALLOW_DEGRADED_PREVIOUS_PAPER" in workflow
+    assert '[[ "${ALLOW_DEGRADED_PREVIOUS_PAPER:-false}" == "true" ]]' in workflow
+    assert "Explicit degraded-baseline override accepted" in workflow
+    assert "rollback cannot be represented as a healthy service recovery" in workflow
+    assert '"/ready?compact=market-data"' in workflow
+
+
+def test_rollback_skips_when_preflight_failed_before_runtime_mutation():
+    script = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
+
+    skip_guard = script.index("No rollback state was recorded")
+    image_validation = script.index('if [[ ! "$IMAGE" =~')
+    assert skip_guard < image_validation
+
+
+def test_rollback_verifies_immutable_image_before_health_wait():
+    script = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
+
+    identity_check = script.index("Rollback image identity restored")
+    health_wait = script.index("deadline=$((SECONDS + 300))")
+    assert identity_check < health_wait
+    assert (
+        "Rollback immutable image identity, process liveness and strict readiness gates passed."
+        in script
+    )
+    assert "strict application readiness did not recover" in script
+    assert "for port in 8092 8090" in script
+    assert "/ready?compact=market-data" in script
+    assert "aitos-storage-maintenance redis-stream-archive" in script
+
+
+def test_paper_compose_liveness_probe_is_independent_of_market_data_readiness():
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+
+    assert "b'run_paper_trading.py' in cmd" in compose
+    assert "os.kill(1,0)" in compose
+
+
+def test_staging_paper_startup_waits_for_strict_readiness_after_process_liveness():
+    script = (ROOT / "scripts" / "staging_soak_readiness.sh").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'if [ "$PAPER_HEALTH" = healthy ]; then' in script
+    assert "http://127.0.0.1:8092/ready?compact=market-data" in script
+    assert "PAPER_READY=true" in script
+
+
+def test_paper_health_server_starts_before_durable_recovery_initialization():
+    source = (ROOT / "run_paper_trading.py").read_text(encoding="utf-8")
+
+    assert source.index("await health_server.start()") < source.index(
+        "await trade_state_persistence.initialize()"
+    )
+    assert "health_server.register_modules(agents)" in source
+    assert "health_server.set_startup_ready(position_recovery_ready)" in source
+
+
+def test_rollback_preflight_uses_process_liveness_and_legacy_readiness_fallback():
+    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+        encoding="utf-8"
+    )
+    rollback = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
+
+    assert "docker exec aitos-paper python3 -c" in workflow
+    assert (
+        "for container in aitos-learning aitos-redis aitos-clickhouse aitos-neo4j"
+        in workflow
+    )
+    assert "for port in 8092 8090" in workflow
+    assert "for port in 8092 8090" in rollback
+    assert "process_live=true" in rollback

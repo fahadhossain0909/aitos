@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -75,6 +77,9 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
         if not normalized:
             return
         backoff = 1.0
+        reconnect_attempts = 0
+        decode_samples_ms: deque[float] = deque(maxlen=512)
+        parser_samples_ms: deque[float] = deque(maxlen=512)
         while True:
             heartbeat_task: asyncio.Task | None = None
             lifetime_task: asyncio.Task | None = None
@@ -117,6 +122,7 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                             "pong",
                         }:
                             continue
+                        decode_started = time.perf_counter()
                         try:
                             message = json.loads(raw)
                         except (TypeError, ValueError) as exc:
@@ -125,9 +131,31 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                                 extra={"aitos_extra": {"error": str(exc)}},
                             )
                             continue
+                        finally:
+                            decode_samples_ms.append(
+                                (time.perf_counter() - decode_started) * 1000.0
+                            )
                         if not isinstance(message, dict):
                             continue
-                        parsed = parser(message)
+                        parser_started = time.perf_counter()
+                        try:
+                            parsed = parser(message)
+                        finally:
+                            parser_latency_ms = (
+                                time.perf_counter() - parser_started
+                            ) * 1000.0
+                            parser_samples_ms.append(parser_latency_ms)
+                            if parser_latency_ms >= 10.0:
+                                logger.warning(
+                                    "canonical websocket parser blocked event loop",
+                                    extra={
+                                        "aitos_extra": {
+                                            "url": self.websocket_url,
+                                            "parser_ms": round(parser_latency_ms, 3),
+                                            "threshold_ms": 10.0,
+                                        }
+                                    },
+                                )
                         if parsed is None:
                             continue
                         if isinstance(parsed, list):
@@ -138,6 +166,7 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                reconnect_attempts += 1
                 logger.warning(
                     "canonical websocket disconnected; reconnecting",
                     extra={
@@ -145,6 +174,13 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                             "url": self.websocket_url,
                             "error": str(exc),
                             "backoff_seconds": backoff,
+                            "reconnect_attempt": reconnect_attempts,
+                            "decode_latency_ms": self._latency_summary(
+                                decode_samples_ms
+                            ),
+                            "parser_latency_ms": self._latency_summary(
+                                parser_samples_ms
+                            ),
                         }
                     },
                 )
@@ -159,6 +195,18 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                 ]
                 if tasks:
                     await asyncio.gather(*tasks, return_exceptions=True)
+
+    @staticmethod
+    def _latency_summary(samples: deque[float]) -> dict[str, float | int | None]:
+        if not samples:
+            return {"count": 0, "p50_ms": None, "p95_ms": None, "max_ms": None}
+        ordered = sorted(samples)
+        return {
+            "count": len(ordered),
+            "p50_ms": round(ordered[int((len(ordered) - 1) * 0.50)], 3),
+            "p95_ms": round(ordered[int((len(ordered) - 1) * 0.95)], 3),
+            "max_ms": round(ordered[-1], 3),
+        }
 
     @staticmethod
     def _timestamp_ms(value: Any) -> datetime:

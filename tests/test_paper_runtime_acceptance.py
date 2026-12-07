@@ -11,6 +11,7 @@ from paper_runtime_acceptance import evaluate  # noqa: E402
 
 def _healthy_payload():
     return {
+        "status": "healthy",
         "modules": [
             {
                 "module_id": "data-ingestion-service",
@@ -47,9 +48,17 @@ def _healthy_payload():
             {
                 "module_id": "event-bus",
                 "details": {
+                    "consumed_events": 1000,
+                    "acked_events": 1000,
+                    "consumer": {
+                        "read_latency": {"p95": 10},
+                        "handler_latency": {"p95": 20},
+                        "ack_latency": {"p95": 10},
+                        "batch_size": {"p95": 10},
+                    },
                     "publisher": {
-                        "total_latency": {"p95_ms": 20},
-                        "redis_execute_latency": {"p95_ms": 20},
+                        "total_latency": {"p95": 20},
+                        "redis_execute_latency": {"p95": 20},
                     },
                     "runtime_contention": {"event_loop": {"p95_ms": 20, "p99_ms": 50}},
                     "market_data_e2e": {
@@ -61,7 +70,7 @@ def _healthy_payload():
                     },
                 },
             },
-        ]
+        ],
     }
 
 
@@ -187,7 +196,7 @@ def test_acceptance_gate_rejects_event_loop_and_storage_tail_latency(monkeypatch
     event_bus["runtime_contention"]["event_loop"].update(
         {"p95_ms": 250, "p99_ms": 1200}
     )
-    event_bus["publisher"]["total_latency"]["p95_ms"] = 400
+    event_bus["publisher"]["total_latency"]["p95"] = 400
     ingestion = health["modules"][0]["details"]
     ingestion["canonical_persistence"]["queue_wait"]["p95_ms"] = 600
     ingestion["canonical_persistence"]["batch_write"]["p95_ms"] = 5000
@@ -198,7 +207,7 @@ def test_acceptance_gate_rejects_event_loop_and_storage_tail_latency(monkeypatch
 
     assert any("event-loop p95_ms" in item for item in blockers)
     assert any("event-loop p99_ms" in item for item in blockers)
-    assert any("Redis publisher p95_ms" in item for item in blockers)
+    assert any("Redis publisher p95" in item for item in blockers)
     assert any("canonical persistence queue p95_ms" in item for item in blockers)
     assert any("canonical persistence batch p95_ms" in item for item in blockers)
     assert any("analytics persistence p95_ms" in item for item in blockers)
@@ -219,3 +228,39 @@ def test_acceptance_gate_requires_core_symbol_sample_coverage(monkeypatch):
     ]
     blockers, _ = evaluate(_healthy_payload(), diagnostics, [], _redis_groups())
     assert any("ETHUSDT has insufficient scanner evidence" in item for item in blockers)
+
+
+def test_acceptance_gate_rejects_degraded_http_health_status(monkeypatch):
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
+    health = _healthy_payload()
+    health["status"] = "degraded"
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        http_status="503",
+    )
+    assert any("health endpoint reports 'degraded'" in item for item in blockers)
+    assert any("health endpoint HTTP status 503" in item for item in blockers)
+
+
+def test_acceptance_gate_rejects_slow_consumer_ack_and_unacked_backlog(monkeypatch):
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MAX_CONSUMER_ACK_P95_MS", "100")
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MAX_EVENTBUS_UNACKED", "10")
+    health = _healthy_payload()
+    event_bus = next(
+        item for item in health["modules"] if item["module_id"] == "event-bus"
+    )["details"]
+    event_bus["consumer"]["ack_latency"]["p95"] = 150
+    event_bus["consumed_events"] = 100
+    event_bus["acked_events"] = 80
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+    )
+    assert any("EventBus durable ACK p95" in item for item in blockers)
+    assert any("consumed-but-unacked events 20" in item for item in blockers)

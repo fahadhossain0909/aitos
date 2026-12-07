@@ -229,3 +229,104 @@ async def test_orderbook_sequence_gap_rebootstraps_from_rest_snapshot():
     assert bootstraps == [1, 4]
 
     await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_orderbook_reconnect_invalidates_old_book_and_reseeds_before_publish():
+    from aitos.exchange.managed_streams import ManagedOrderBookStream
+    from aitos.exchange.orderbook import LocalOrderBook
+
+    adapter = BinanceFuturesAdapter()
+    bootstraps: list[int] = []
+
+    async def fake_fetch_order_book(symbol: str, limit: int = 50) -> OrderBookSnapshot:
+        bootstraps.append(4)
+        return OrderBookSnapshot(
+            symbol=symbol,
+            bids=((100.0, 1.0),),
+            asks=((101.0, 1.0),),
+            last_update_id=4,
+            timestamp="2026-12-06T00:00:00+00:00",
+        )
+
+    adapter.fetch_order_book = fake_fetch_order_book  # type: ignore[method-assign]
+    stream = object.__new__(ManagedOrderBookStream)
+    stream._adapter = adapter
+    stream._levels = 20
+    stream._symbols = ["BTCUSDT"]
+    stream._books = {}
+    stream._bootstrap_retry_at = {}
+    stream._bootstrap_backoff = {}
+    stream._last_frame_timing = {}
+    stream._reconnect_started_at_by_symbol = {}
+    stream._reconnect_recovery_by_symbol = {}
+    stream._reconnect_count = 0
+    stream._lock = asyncio.Lock()
+    stream._to_stream = None
+
+    old_book = LocalOrderBook("BTCUSDT", max_levels=20)
+    old_book.seed(
+        OrderBookSnapshot(
+            symbol="BTCUSDT",
+            bids=((100.0, 1.0),),
+            asks=((101.0, 1.0),),
+            last_update_id=1,
+            timestamp="2026-12-06T00:00:00+00:00",
+        )
+    )
+    stream._books["BTCUSDT"] = old_book
+
+    class ReconnectThenDiff:
+        def __init__(self):
+            self.items = [
+                (None, "__reconnect__"),
+                (
+                    {
+                        "U": 5,
+                        "u": 5,
+                        "pu": 4,
+                        "b": [["100.0", "2.0"]],
+                        "a": [],
+                        "E": 1,
+                    },
+                    "btcusdt@depth@100ms",
+                ),
+            ]
+
+        async def __anext__(self):
+            if not self.items:
+                raise StopAsyncIteration
+            return self.items.pop(0)
+
+        async def aclose(self):
+            return None
+
+    stream._stream_set = ReconnectThenDiff()
+    recovered = await stream.__anext__()
+
+    assert recovered.last_update_id == 5
+    assert bootstraps == [4]
+    diagnostics = stream.forensics_snapshot()
+    assert diagnostics["reconnect_count"] == 1
+    assert diagnostics["reconnect_recovery_by_symbol"]["BTCUSDT"]["pending"] is False
+    assert diagnostics["books"]["BTCUSDT"]["recovery_success_count"] == 1
+    await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_managed_orderbook_queue_preserves_reconnect_marker():
+    from aitos.exchange.managed_streams import ManagedStreamSet
+
+    adapter = BinanceFuturesAdapter()
+
+    async def fake_connect_raw_dynamic(**_kwargs):
+        yield None, "__reconnect__"
+        await asyncio.sleep(3600)
+
+    adapter._connect_raw_dynamic = fake_connect_raw_dynamic  # type: ignore[method-assign]
+    stream = ManagedStreamSet(adapter, "orderbook", ["btcusdt@depth@100ms"])
+    try:
+        marker = await asyncio.wait_for(stream.__anext__(), timeout=1.0)
+        assert marker == (None, "__reconnect__")
+    finally:
+        await stream.aclose()

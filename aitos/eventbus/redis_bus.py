@@ -34,6 +34,11 @@ CONSUMER_BLOCK_MS = 100
 CONSUMER_BATCH_SIZE = 100
 PENDING_RECLAIM_IDLE_MS = 15_000
 PENDING_RECLAIM_BATCH_SIZE = 100
+# Bound recovery work to two XAUTOCLAIM round-trips per consumer cycle. The
+# saved cursor resumes on the next cycle, so large PELs still drain fairly while
+# a transient Redis stall cannot monopolize the loop with a 1,000-entry sweep.
+PENDING_RECLAIM_MAX_PAGES = 2
+REDIS_HEALTH_PING_TIMEOUT_SECONDS = 0.75
 LIVE_CONSUMER_CLEANUP_IDLE_MS = 60_000
 MAX_EVENTBUS_IN_FLIGHT = 32
 
@@ -139,6 +144,7 @@ class EventBus(AITOSModule):
         self._last_error: str | None = None
         self._known_topics: set[str] = set()
         self._ensured_groups: set[tuple[str, str]] = set()
+        self._pending_reclaim_cursors: dict[tuple[str, str, str], str] = {}
         self._subscriptions: list[Subscription] = []
         self._pending_replies: dict[str, asyncio.Future] = {}
         self._published_events = 0
@@ -154,6 +160,11 @@ class EventBus(AITOSModule):
         self._publish_execute_samples_ms: deque[float] = deque(maxlen=2048)
         self._publish_retry_samples_ms: deque[float] = deque(maxlen=2048)
         self._publish_batch_sizes: deque[int] = deque(maxlen=2048)
+        self._consumer_read_samples_ms: deque[float] = deque(maxlen=2048)
+        self._consumer_handler_samples_ms: deque[float] = deque(maxlen=2048)
+        self._consumer_handler_completion_samples_ms: deque[float] = deque(maxlen=2048)
+        self._consumer_ack_samples_ms: deque[float] = deque(maxlen=2048)
+        self._consumer_batch_sizes: deque[int] = deque(maxlen=2048)
 
     @property
     def module_id(self) -> str:
@@ -174,7 +185,9 @@ class EventBus(AITOSModule):
     async def health_check(self) -> HealthStatus:
         start = time.monotonic()
         try:
-            await self._redis.ping()
+            await asyncio.wait_for(
+                self._redis.ping(), timeout=REDIS_HEALTH_PING_TIMEOUT_SECONDS
+            )
             latency_ms = (time.monotonic() - start) * 1000
             status = ModuleStatus.HEALTHY
         except Exception as exc:
@@ -199,6 +212,17 @@ class EventBus(AITOSModule):
                 "last_consumed_at": self._last_consumed_at,
                 "last_acked_at": self._last_acked_at,
                 "last_error": self._last_error,
+                "health_ping_timeout_seconds": REDIS_HEALTH_PING_TIMEOUT_SECONDS,
+                "consumer": {
+                    "read_latency": self._sample_summary(
+                        self._consumer_read_samples_ms
+                    ),
+                    "handler_latency": self._sample_summary(
+                        self._consumer_handler_samples_ms
+                    ),
+                    "ack_latency": self._sample_summary(self._consumer_ack_samples_ms),
+                    "batch_size": self._sample_summary(self._consumer_batch_sizes),
+                },
                 "publisher": {
                     "pipeline_supported": callable(
                         getattr(self._redis, "pipeline", None)
@@ -546,12 +570,25 @@ class EventBus(AITOSModule):
                 await self._cleanup_idle_live_consumers(
                     stream_key, group, consumer_name
                 )
+
+        async def measured_handler(event: Event):
+            handler_started = time.perf_counter()
+            try:
+                return await handler(event)
+            finally:
+                # Measure at the subscription boundary so every invocation
+                # (including failures) is observed independently of batch/ACK
+                # control flow inside the consumer loop.
+                self._consumer_handler_samples_ms.append(
+                    (time.perf_counter() - handler_started) * 1000.0
+                )
+
         task = asyncio.create_task(
             self._consume_loop(
                 topic_pattern=topic,
                 group=group,
                 consumer=consumer_name,
-                handler=handler,
+                handler=measured_handler,
                 live_only=live_only,
                 start_id=start_id,
                 max_in_flight=max_in_flight,
@@ -644,20 +681,45 @@ class EventBus(AITOSModule):
     async def _reclaim_pending(
         self, stream_key: str, group: str, consumer: str
     ) -> list[tuple[Any, dict[str, Any]]]:
+        """Reclaim a bounded, cursor-paginated slice of abandoned PEL entries.
+
+        XAUTOCLAIM returns a continuation cursor. Ignoring it and always
+        restarting at 0-0 repeatedly inspects the same first page, starving
+        later pending IDs whenever the PEL is larger than COUNT.
+        """
+        read_started = time.perf_counter()
+        reclaimed: list[tuple[Any, dict[str, Any]]] = []
+        cursor_key = (stream_key, group, consumer)
+        cursor = self._pending_reclaim_cursors.get(cursor_key, "0-0")
         try:
-            result = await self._redis.xautoclaim(
-                stream_key,
-                group,
-                consumer,
-                min_idle_time=PENDING_RECLAIM_IDLE_MS,
-                start_id="0-0",
-                count=PENDING_RECLAIM_BATCH_SIZE,
-            )
-            if isinstance(result, (list, tuple)) and len(result) >= 2:
-                return list(result[1])
+            for _ in range(PENDING_RECLAIM_MAX_PAGES):
+                result = await self._redis.xautoclaim(
+                    stream_key,
+                    group,
+                    consumer,
+                    min_idle_time=PENDING_RECLAIM_IDLE_MS,
+                    start_id=cursor,
+                    count=PENDING_RECLAIM_BATCH_SIZE,
+                )
+                if not isinstance(result, (list, tuple)) or len(result) < 2:
+                    self._pending_reclaim_cursors.pop(cursor_key, None)
+                    break
+                reclaimed.extend(list(result[1]))
+                next_cursor = result[0]
+                if isinstance(next_cursor, bytes):
+                    next_cursor = next_cursor.decode()
+                if not next_cursor or next_cursor == "0-0":
+                    self._pending_reclaim_cursors.pop(cursor_key, None)
+                    cursor = "0-0"
+                    break
+                cursor = str(next_cursor)
+                self._pending_reclaim_cursors[cursor_key] = cursor
         except (AttributeError, TypeError):
-            pass
+            # Older Redis clients without XAUTOCLAIM retain the legacy no-op
+            # behavior; do not silently fall back to unsafe XPENDING scans.
+            self._pending_reclaim_cursors.pop(cursor_key, None)
         except Exception as exc:
+            self._pending_reclaim_cursors.pop(cursor_key, None)
             self._last_error = str(exc)[:500]
             logger.warning(
                 "pending reclaim failed",
@@ -666,10 +728,15 @@ class EventBus(AITOSModule):
                         "stream": stream_key,
                         "group": group,
                         "error": str(exc),
+                        "reclaimed_before_error": len(reclaimed),
                     }
                 },
             )
-        return []
+        finally:
+            self._consumer_read_samples_ms.append(
+                (time.perf_counter() - read_started) * 1000.0
+            )
+        return reclaimed
 
     async def _cleanup_idle_live_consumers(
         self, stream_key: str, group: str, active_consumer: str
@@ -727,6 +794,25 @@ class EventBus(AITOSModule):
                 },
             )
 
+    async def _ack_with_telemetry(
+        self, stream_key: str, group: str, entry_id: Any
+    ) -> float:
+        """Acknowledge one stream entry and return its Redis ACK latency.
+
+        Failed and cancelled attempts are sampled here before their exception is
+        re-raised. Successful attempts return the elapsed time for the caller to
+        record alongside the ACK state transition.
+        """
+        ack_started = time.perf_counter()
+        try:
+            await self._redis.xack(stream_key, group, entry_id)
+        except BaseException:
+            self._consumer_ack_samples_ms.append(
+                (time.perf_counter() - ack_started) * 1000.0
+            )
+            raise
+        return (time.perf_counter() - ack_started) * 1000.0
+
     async def _consume_loop(
         self,
         topic_pattern: str,
@@ -769,9 +855,18 @@ class EventBus(AITOSModule):
                             stream_key, group, consumer
                         ):
                             pending_entries.append((stream_key, entry_id, fields))
+                reclaim_more = any(
+                    (stream_key, group, consumer) in self._pending_reclaim_cursors
+                    for stream_key in stream_names
+                )
+                if not pending_entries and reclaim_more:
+                    # Continue the bounded PEL scan from its saved cursor before
+                    # reading new entries; otherwise later PEL pages can starve.
+                    continue
                 if pending_entries:
                     batches = pending_entries
                 else:
+                    read_started = time.perf_counter()
                     result = await self._redis.xreadgroup(
                         group,
                         consumer,
@@ -779,11 +874,16 @@ class EventBus(AITOSModule):
                         count=CONSUMER_BATCH_SIZE,
                         block=CONSUMER_BLOCK_MS,
                     )
+                    self._consumer_read_samples_ms.append(
+                        (time.perf_counter() - read_started) * 1000.0
+                    )
                     batches = [
                         (stream_key, entry_id, fields)
                         for stream_key, entries in result
                         for entry_id, fields in entries
                     ]
+
+                self._consumer_batch_sizes.append(len(batches))
 
                 async def deliver(entry):
                     _, _, fields = entry
@@ -792,9 +892,10 @@ class EventBus(AITOSModule):
                     try:
                         event = Event.from_wire(fields)
                         response = await handler(event)
-                        return event, response, None
+                        error = None
                     except Exception as exc:
-                        return None, None, exc
+                        event, response, error = None, None, exc
+                    return event, response, error
 
                 for offset in range(0, len(batches), max_in_flight):
                     chunk = batches[offset : offset + max_in_flight]
@@ -807,7 +908,10 @@ class EventBus(AITOSModule):
                         try:
                             if error is not None:
                                 raise error
-                            await self._redis.xack(stream_key, group, entry_id)
+                            ack_latency_ms = await self._ack_with_telemetry(
+                                stream_key, group, entry_id
+                            )
+                            self._consumer_ack_samples_ms.append(ack_latency_ms)
                             self._acked_events += 1
                             self._last_acked_at = datetime.now(timezone.utc).isoformat()
                             if response is not None:
@@ -878,7 +982,8 @@ class EventBus(AITOSModule):
             await self._redis.xadd(
                 DLQ_STREAM, dlq_fields, maxlen=25_000, approximate=True
             )
-            await self._redis.xack(stream_key, group, entry_id)
+            ack_latency_ms = await self._ack_with_telemetry(stream_key, group, entry_id)
+            self._consumer_ack_samples_ms.append(ack_latency_ms)
             self._dlq_events += 1
             self._acked_events += 1
             self._last_acked_at = datetime.now(timezone.utc).isoformat()
@@ -890,7 +995,8 @@ class EventBus(AITOSModule):
         await self._redis.xadd(
             stream_key, retry_fields, maxlen=maxlen, approximate=True
         )
-        await self._redis.xack(stream_key, group, entry_id)
+        ack_latency_ms = await self._ack_with_telemetry(stream_key, group, entry_id)
+        self._consumer_ack_samples_ms.append(ack_latency_ms)
         self._retry_events += 1
         self._acked_events += 1
         self._last_acked_at = datetime.now(timezone.utc).isoformat()

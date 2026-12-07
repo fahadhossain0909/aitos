@@ -5,8 +5,21 @@ on:
   # must never deploy to the VPS as a side effect of code review or CI.
   workflow_dispatch:
     inputs:
-      confirm_deploy:
-        description: "Explicitly authorize deployment to the AITOS staging VPS"
+      deployment_mode:
+        description: "Publish an immutable image only, or deploy a previously published and reviewed digest"
+        required: true
+        default: publish_only
+        type: choice
+        options:
+          - publish_only
+          - deploy
+      image_digest:
+        description: "Previously published sha256 digest; required only when deployment_mode=deploy"
+        required: false
+        default: ""
+        type: string
+      allow_degraded_previous_paper:
+        description: "Allow a repair deployment when the current Paper process is alive but strict readiness is already degraded; rollback restores the immutable prior image but may remain degraded"
         required: true
         default: false
         type: boolean
@@ -43,32 +56,72 @@ jobs:
     environment: staging
     outputs:
       enabled: ${{ steps.gate.outputs.enabled }}
+      publish: ${{ steps.gate.outputs.publish }}
     steps:
-      - name: Resolve staging deployment switch
+      - name: Resolve staging image publication and deployment gates
         id: gate
         shell: bash
         env:
           AITOS_VPS_ENABLED: ${{ vars.AITOS_VPS_ENABLED }}
-          CONFIRM_DEPLOY: ${{ inputs.confirm_deploy }}
+          DEPLOYMENT_MODE: ${{ inputs.deployment_mode }}
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          TEST_PROFILE: ${{ inputs.test_profile }}
         run: |
           set -euo pipefail
-          if [[ "${CONFIRM_DEPLOY:-false}" == "true" && "${AITOS_VPS_ENABLED:-}" == "true" ]]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "Staging deployment is enabled by the staging Environment variable."
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Staging deployment requires confirm_deploy=true and staging Environment variable AITOS_VPS_ENABLED=true."
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+          if [[ "${AITOS_VPS_ENABLED:-}" != "true" ]]; then
+            echo "::error::Staging Environment variable AITOS_VPS_ENABLED must be true."
+            exit 1
           fi
+          case "${DEPLOYMENT_MODE:-}" in
+            publish_only)
+              if [[ -n "${IMAGE_DIGEST:-}" ]]; then
+                echo "::error::image_digest must be empty when deployment_mode=publish_only."
+                exit 1
+              fi
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              echo "Image publication only; deploy-and-audit remains disabled and the VPS will not be contacted."
+              ;;
+            deploy)
+              case "${TEST_PROFILE:-}" in
+                standard|extended)
+                  echo "Staging deployment requires a sustained soak (30 or 90 minutes); profile=$TEST_PROFILE."
+                  ;;
+                smoke)
+                  echo "::error::The 5-minute smoke profile is diagnostic only and cannot be used for an accepted staging deployment. Choose standard or extended."
+                  exit 1
+                  ;;
+                *)
+                  echo "::error::Invalid staging test_profile: ${TEST_PROFILE:-<empty>}."
+                  exit 1
+                  ;;
+              esac
+              if [[ ! "${IMAGE_DIGEST:-}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+                echo "::error::deployment_mode=deploy requires a previously published sha256 image_digest. Publish first, inspect the digest and rollback target, then dispatch again."
+                exit 1
+              fi
+              echo "enabled=true" >> "$GITHUB_OUTPUT"
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              echo "Deployment authorized for the separately reviewed immutable digest."
+              ;;
+            *)
+              echo "::error::Invalid deployment_mode. Choose exactly one of: publish_only, deploy."
+              exit 1
+              ;;
+          esac
 
   publish-image:
     needs: staging-gate
-    if: ${{ needs.staging-gate.outputs.enabled == 'true' }}
+    if: ${{ needs.staging-gate.outputs.publish == 'true' }}
     outputs:
-      digest: ${{ steps.build.outputs.digest }}
+      digest: ${{ steps.resolve.outputs.digest }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout branch under test
         uses: actions/checkout@v7.0.1
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
       - name: Login to GHCR
         uses: docker/login-action@v4.6.0
         with:
@@ -79,6 +132,7 @@ jobs:
         run: echo "repo=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - name: Build immutable staging image
         id: build
+        if: ${{ inputs.image_digest == '' }}
         uses: docker/build-push-action@v7.3.0
         with:
           context: .
@@ -86,6 +140,54 @@ jobs:
           tags: ${{ env.REGISTRY }}/${{ steps.repo.outputs.repo }}:staging-sha-${{ github.sha }}
           provenance: mode=max
           sbom: true
+      - name: Verify and resolve immutable image digest
+        id: resolve
+        shell: bash
+        env:
+          INPUT_DIGEST: ${{ inputs.image_digest }}
+          BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE_TAG: ${{ env.REGISTRY }}/${{ steps.repo.outputs.repo }}:staging-sha-${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${INPUT_DIGEST:-}" ]]; then
+            # Deploy dispatch: resolve the already-published tag and verify the
+            # operator-supplied digest before any SSH/VPS job can run.
+            [[ "$INPUT_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::Invalid supplied image digest."; exit 1; }
+            remote_digest=""
+            inspect_error=""
+            for attempt in 1 2 3 4 5; do
+              if inspect_output="$(docker buildx imagetools inspect "$IMAGE_TAG" 2>&1)"; then
+                remote_digest="$(awk '/^Digest:/ {print $2; exit}' <<<"$inspect_output")"
+                if [[ -n "$remote_digest" ]]; then
+                  break
+                fi
+                inspect_error="Registry inspection succeeded but returned no top-level Digest field: $inspect_output"
+              else
+                inspect_status=$?
+                inspect_error="docker buildx imagetools inspect exited $inspect_status: $inspect_output"
+              fi
+              echo "GHCR digest lookup attempt $attempt/5 did not resolve; retrying shortly."
+              sleep "$((attempt * 2))"
+            done
+            if [[ -z "$remote_digest" ]]; then
+              echo "::error::Unable to resolve immutable GHCR tag $IMAGE_TAG after 5 attempts."
+              echo "::error::$inspect_error"
+              exit 1
+            fi
+            [[ "$remote_digest" == "$INPUT_DIGEST" ]] || { echo "::error::Supplied digest does not match this branch SHA's GHCR tag: tag=$remote_digest supplied=$INPUT_DIGEST"; exit 1; }
+            digest="$INPUT_DIGEST"
+          else
+            # Publish dispatch: build-push-action's digest is the registry
+            # manifest digest returned by the successful push. Avoid a
+            # redundant immediate registry read, which can fail transiently
+            # while the registry/tag index is propagating.
+            [[ "${BUILT_DIGEST:-}" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "::error::Build/push did not return a valid immutable image digest: ${BUILT_DIGEST:-<empty>}"; exit 1; }
+            digest="$BUILT_DIGEST"
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Verified image: ${{ env.REGISTRY }}/${{ github.repository }}@$digest" >> "$GITHUB_STEP_SUMMARY"
+          echo "Source commit: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "Image tag: $IMAGE_TAG" >> "$GITHUB_STEP_SUMMARY"
 
   deploy-and-audit:
     needs: [staging-gate, publish-image]
@@ -119,7 +221,84 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > /tmp/aitos_staging_key
           chmod 600 /tmp/aitos_staging_key
 
+      - name: Verify previous immutable rollback target
+        id: rollback_preflight
+        uses: appleboy/ssh-action@v1.2.5
+        env:
+          ALLOW_DEGRADED_PREVIOUS_PAPER: ${{ inputs.allow_degraded_previous_paper }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
+          command_timeout: 5m
+          envs: ALLOW_DEGRADED_PREVIOUS_PAPER
+          script: |
+            set -Eeuo pipefail
+            cd /opt/aitos-staging
+            previous_image="$(sed -n 's/^AITOS_RUNTIME_IMAGE=//p' .env | tail -n 1)"
+            previous_tag="$(sed -n 's/^AITOS_IMAGE_TAG=//p' .env | tail -n 1)"
+            [[ "$previous_image" =~ ^ghcr\.io/.+@sha256:[a-f0-9]{64}$ ]] || {
+              echo "::error::No previous immutable runtime digest is configured; refusing a deployment without a rollback target."
+              exit 1
+            }
+            [[ "$previous_tag" =~ ^staging-sha-[a-f0-9]{40}$ ]] || {
+              echo "::error::Previous immutable staging tag is invalid; refusing deployment."
+              exit 1
+            }
+            test -f scripts/rollback_deploy.sh || {
+              echo "::error::Staging rollback script is missing."
+              exit 1
+            }
+            # A digest alone is not a safe rollback target: prove that it is
+            # the image currently serving a healthy staging runtime before
+            # replacing it. Otherwise abort before changing any containers.
+            previous_id="$(docker image inspect "$previous_image" --format '{{.Id}}')"
+            for container in aitos-paper aitos-learning aitos-storage-maintenance aitos-redis-stream-archive; do
+              state="$(docker inspect --format '{{.State.Status}}' "$container" 2>/dev/null || echo missing)"
+              actual_id="$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null || true)"
+              [[ "$state" == running && "$actual_id" == "$previous_id" ]] || {
+                echo "::error::Rollback candidate container $container is not running the configured immutable image (state=$state actual=$actual_id expected=$previous_id)."
+                exit 1
+              }
+            done
+            for container in aitos-learning aitos-redis aitos-clickhouse aitos-neo4j; do
+              health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container" 2>/dev/null || echo missing)"
+              [[ "$health" == healthy ]] || {
+                echo "::error::Current rollback infrastructure is not healthy: $container=$health. Refusing deployment."
+                exit 1
+              }
+            done
+            # The previous image may still carry the older network healthcheck.
+            # Verify its process directly, then require strict readiness on the
+            # independent probe port or the legacy main health-server port.
+            docker exec aitos-paper python3 -c 'import os,sys; cmd=open("/proc/1/cmdline","rb").read(); os.kill(1,0); sys.exit(0 if b"run_paper_trading.py" in cmd else 1)' || {
+              echo "::error::Current rollback Paper process is not live. Refusing deployment."
+              exit 1
+            }
+            rollback_ready=false
+            for port in 8092 8090; do
+              if curl -fsS --connect-timeout 2 --max-time 5 \
+                  "http://127.0.0.1:${port}/ready?compact=market-data" \
+                  | python3 -c 'import json,sys; payload=json.load(sys.stdin); raise SystemExit(0 if payload.get("status") == "healthy" else 1)'; then
+                rollback_ready=true
+                break
+              fi
+            done
+            if [[ "$rollback_ready" != true ]]; then
+              if [[ "${ALLOW_DEGRADED_PREVIOUS_PAPER:-false}" == "true" ]]; then
+                echo "::warning::Explicit degraded-baseline override accepted. The prior immutable image is available for rollback, but its Paper readiness is already degraded; rollback cannot be represented as a healthy service recovery."
+              else
+                echo "::error::Current rollback Paper process is live but strict market-data readiness is not healthy on ports 8092 or 8090. Re-dispatch with allow_degraded_previous_paper=true only for an intentional repair deployment."
+                exit 1
+              fi
+            fi
+            # Remove stale state so a connection failure before the new deploy
+            # script starts can never roll back to an older-than-current image.
+            rm -f "$HOME/.aitos-staging-previous-image"
+            echo "Verified immutable rollback image: $previous_tag ($previous_image, image $previous_id); paper_readiness=$rollback_ready"
+
       - name: Deploy immutable branch image to staging
+        id: deploy_image
         uses: appleboy/ssh-action@v1.2.5
         env:
           AITOS_DATA_ROOT: ${{ env.AITOS_DATA_ROOT }}
@@ -143,233 +322,61 @@ jobs:
           envs: AITOS_DATA_ROOT,BOOT_FREE_RESERVE_BYTES,DATA_DISK_MIN_FREE_GB,AITOS_DATA_DISK_UUID,AITOS_SUDO_PASSWORD,REDIS_PASSWORD,CLICKHOUSE_PASSWORD,NEO4J_PASSWORD,GHCR_USERNAME,GHCR_TOKEN,AITOS_RUNTIME_IMAGE,AITOS_REPO,AITOS_COMMIT
           script_path: scripts/deploy_staging_remote.sh
 
-      - name: ${{ inputs.test_profile }} staging paper validation
-        id: staging_soak
+      - name: Benchmark ClickHouse durable insert modes
+        id: clickhouse_insert_benchmark
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
+          command_timeout: 15m
+          script: |
+            set -Eeuo pipefail
+            cd /opt/aitos-staging
+            mkdir -p "$HOME/aitos-staging-audit"
+            CLICKHOUSE_USERNAME="$(sed -n 's/^CLICKHOUSE_USER=//p' .env | tail -n 1)"
+            CLICKHOUSE_PASSWORD="$(sed -n 's/^CLICKHOUSE_PASSWORD=//p' .env | tail -n 1)"
+            CLICKHOUSE_USERNAME="${CLICKHOUSE_USERNAME:-default}"
+            REPORT="$HOME/aitos-staging-audit/clickhouse-insert-benchmark.log"
+            : > "$REPORT"
+            for workers in 1 2 4; do
+              echo "=== ClickHouse insert-mode benchmark workers=$workers ===" | tee -a "$REPORT"
+              docker compose exec -T \
+                -e CLICKHOUSE_HOST=clickhouse \
+                -e CLICKHOUSE_PORT=8123 \
+                -e CLICKHOUSE_DATABASE=aitos \
+                -e CLICKHOUSE_USERNAME="$CLICKHOUSE_USERNAME" \
+                -e CLICKHOUSE_PASSWORD="$CLICKHOUSE_PASSWORD" \
+                aitos-paper python3 scripts/benchmark_clickhouse_insert_modes.py \
+                  --allow-ddl --rows 10000 --batch-size 500 \
+                  --workers "$workers" --rounds 20 --timeout 30 | tee -a "$REPORT"
+            done
+
+      - name: Wait for Paper readiness and persist soak baseline
+        id: staging_readiness
         uses: appleboy/ssh-action@v1.2.5
         env:
+          SOAK_TEST_PROFILE: ${{ inputs.test_profile }}
           SOAK_DURATION_SECONDS: ${{ inputs.test_profile == 'smoke' && '300' || inputs.test_profile == 'standard' && '1800' || '5400' }}
         with:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key_path: /tmp/aitos_staging_key
+          command_timeout: 15m
+          envs: SOAK_DURATION_SECONDS,SOAK_TEST_PROFILE
+          script_path: scripts/staging_soak_readiness.sh
+      - name: Run staging soak observation
+        id: staging_observation
+        uses: appleboy/ssh-action@v1.2.5
+        env:
+          SOAK_TEST_PROFILE: ${{ inputs.test_profile }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
           command_timeout: 100m
-          envs: SOAK_DURATION_SECONDS
-          script: |
-            set -Eeuo pipefail
-            cd /opt/aitos-staging
-            mkdir -p "$HOME/aitos-staging-audit"
-            REPORT="$HOME/aitos-staging-audit/soak.txt"
-            REDIS_PASSWORD="$(sed -n 's/^REDIS_PASSWORD=//p' .env | tail -n 1)"
-            CLICKHOUSE_USER="$(sed -n 's/^CLICKHOUSE_USER=//p' .env | tail -n 1)"
-            CLICKHOUSE_USER="${CLICKHOUSE_USER:-default}"
-            CLICKHOUSE_PASSWORD="$(sed -n 's/^CLICKHOUSE_PASSWORD=//p' .env | tail -n 1)"
-            START=0
-            DEADLINE=0
-            CYCLE=0
-            DURATION_SECONDS="${SOAK_DURATION_SECONDS:-300}"
-            case "$DURATION_SECONDS" in
-              300|1800|5400) ;;
-              *) echo "::error::Unsupported staging observation duration: $DURATION_SECONDS"; exit 2 ;;
-            esac
-            DURATION_MINUTES=$((DURATION_SECONDS / 60))
-            printf 'AITOS staging paper validation started: %s profile=%s duration_seconds=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${{ inputs.test_profile }}" "$DURATION_SECONDS" > "$REPORT"
-            PAPER_STARTUP_TIMEOUT_SECONDS="${PAPER_STARTUP_TIMEOUT_SECONDS:-600}"
-            echo "=== WAITING FOR PAPER STARTUP (max ${PAPER_STARTUP_TIMEOUT_SECONDS} seconds) ===" | tee -a "$REPORT"
-            READY_DEADLINE=$((SECONDS + PAPER_STARTUP_TIMEOUT_SECONDS))
-            PAPER_READY=false
-            while [ "$SECONDS" -lt "$READY_DEADLINE" ]; do
-              PAPER_STATE="$(docker inspect --format '{{.State.Status}}' aitos-paper 2>/dev/null || echo missing)"
-              PAPER_HEALTH="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' aitos-paper 2>/dev/null || echo missing)"
-              printf 'startup_wait elapsed=%ss status=%s health=%s\n' "$((PAPER_STARTUP_TIMEOUT_SECONDS - (READY_DEADLINE - SECONDS)))" "$PAPER_STATE" "$PAPER_HEALTH" | tee -a "$REPORT"
-              if [ "$PAPER_STATE" != running ]; then
-                echo "Paper container is not running; collecting startup logs." | tee -a "$REPORT"
-                docker logs --tail 300 --timestamps aitos-paper 2>&1 | tee -a "$REPORT" || true
-                exit 1
-              fi
-              if [ "$PAPER_HEALTH" = healthy ]; then PAPER_READY=true; break; fi
-              if [ "$PAPER_HEALTH" = unhealthy ]; then
-                echo "Paper container healthcheck is unhealthy; collecting startup logs." | tee -a "$REPORT"
-                docker inspect aitos-paper >> "$REPORT" 2>&1 || true
-                docker logs --tail 300 --timestamps aitos-paper 2>&1 | tee -a "$REPORT" || true
-                exit 1
-              fi
-              sleep 10
-            done
-            if [ "$PAPER_READY" != true ]; then
-              echo "Paper container did not become healthy within $PAPER_STARTUP_TIMEOUT_SECONDS seconds." | tee -a "$REPORT"
-              docker inspect aitos-paper >> "$REPORT" 2>&1 || true
-              docker logs --tail 300 --timestamps aitos-paper 2>&1 | tee -a "$REPORT" || true
-              exit 1
-            fi
-            echo "=== EXACT IMAGE IDENTITY ===" | tee -a "$REPORT"
-            EXPECTED_IMAGE_REF="$(sed -n 's/^AITOS_RUNTIME_IMAGE=//p' .env | tail -n 1)"
-            EXPECTED_IMAGE_ID="$(docker image inspect "$EXPECTED_IMAGE_REF" --format '{{.Id}}')"
-            for container in aitos-paper aitos-learning aitos-storage-maintenance aitos-redis-stream-archive; do
-              ACTUAL_IMAGE_ID="$(docker inspect --format '{{.Image}}' "$container")"
-              [ "$ACTUAL_IMAGE_ID" = "$EXPECTED_IMAGE_ID" ] || {
-                echo "IMAGE MISMATCH: $container expected=$EXPECTED_IMAGE_ID actual=$ACTUAL_IMAGE_ID" | tee -a "$REPORT"
-                exit 1
-              }
-              printf '%s image_id=%s configured_image=%s\n' "$container" "$ACTUAL_IMAGE_ID" "$(docker inspect --format '{{.Config.Image}}' "$container")" | tee -a "$REPORT"
-            done
-            START="$(date +%s)"
-            DEADLINE=$((START + DURATION_SECONDS))
-            declare -A BASELINE_RESTARTS
-            for container in aitos-redis aitos-clickhouse aitos-neo4j aitos-paper aitos-learning aitos-storage-maintenance aitos-redis-dlq-retention aitos-redis-stream-archive; do
-              BASELINE_RESTARTS["$container"]="$(docker inspect --format '{{.RestartCount}}' "$container" 2>/dev/null || echo 0)"
-              printf 'baseline_restart_count %s=%s\n' "$container" "${BASELINE_RESTARTS[$container]}" | tee -a "$REPORT"
-            done
-            echo "Paper health endpoint is ready; beginning ${DURATION_MINUTES}-minute observation." | tee -a "$REPORT"
-            while [ "$(date +%s)" -lt "$DEADLINE" ]; do
-              CYCLE=$((CYCLE + 1))
-              {
-                echo
-                echo "=== SOAK CYCLE $CYCLE UTC $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
-                for container in aitos-redis aitos-clickhouse aitos-neo4j aitos-paper aitos-learning aitos-storage-maintenance aitos-redis-dlq-retention aitos-redis-stream-archive; do
-                  status="$(docker inspect --format '{{.State.Status}}' "$container" 2>/dev/null || echo missing)"
-                  health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container" 2>/dev/null || echo missing)"
-                  restarts="$(docker inspect --format '{{.RestartCount}}' "$container" 2>/dev/null || echo 0)"
-                  oom="$(docker inspect --format '{{.State.OOMKilled}}' "$container" 2>/dev/null || echo true)"
-                  printf '%-34s status=%s health=%s restarts=%s oom=%s\n' "$container" "$status" "$health" "$restarts" "$oom"
-                  baseline="${BASELINE_RESTARTS[$container]:-0}"
-                  if [ "$status" != running ] || [ "$health" = unhealthy ] || [ "$oom" = true ] || [ "$restarts" -gt "$baseline" ]; then
-                    echo "SOAK BLOCKER: $container is not healthy or restarted during soak (baseline=$baseline current=$restarts)"
-                    docker logs --tail 200 --timestamps "$container" 2>&1 || true
-                    exit 1
-                  fi
-                done
-                curl -fsS http://127.0.0.1:8090/health >/dev/null
-                echo "paper_health=ok"
-                curl -fsS http://127.0.0.1:8090/metrics | grep -E '^(process_cpu_seconds_total|process_resident_memory_bytes|python_gc_objects_collected_total)' | head -n 12 || true
-                echo "--- host resource usage ---"
-                uptime
-                free -h
-                vmstat 1 2
-                df -h / /mnt/aitos-staging-data
-                echo "--- container resource usage ---"
-                docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}'
-                echo "--- market-data, event-loop and persistence acceptance telemetry ---"
-                curl -fsS http://127.0.0.1:8090/health | REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c '
-                import json, os, subprocess, sys
-                data = json.load(sys.stdin)
-                modules = {item.get("module_id"): item.get("details", {}) for item in data.get("modules", [])}
-                ingestion = modules.get("data-ingestion-service", {})
-                canonical = ingestion.get("canonical_market_data", {})
-                health = canonical.get("health", {})
-                transport = canonical.get("transport", {})
-                persistence = ingestion.get("canonical_persistence", {})
-                event_details = modules.get("event-bus", {})
-                event_loop = event_details.get("market_data_e2e", {}).get("event_loop", {})
-                publisher = event_details.get("publisher", {}).get("redis_execute_latency", {})
-                batch_write = persistence.get("batch_write", {})
-                checks = []
-                redis_password = os.environ.get("REDIS_PASSWORD", "")
-                persistence_streams = (
-                    "stream:market.book.snapshot",
-                    "stream:market.kline",
-                    "stream:market.ticker",
-                    "stream:market.trade",
-                )
-                for stream in persistence_streams:
-                    result = subprocess.run(
-                        [
-                            "docker", "exec", "-e",
-                            f"REDISCLI_AUTH={redis_password}",
-                            "aitos-redis", "redis-cli", "--json",
-                            "XINFO", "GROUPS", stream,
-                        ],
-                        capture_output=True,
-                        text=True,
-                        check=True,
-                        timeout=10,
-                    )
-                    groups = json.loads(result.stdout or "[]")
-                    group = next(
-                        (item for item in groups if item.get("name") == "market-persistence"),
-                        None,
-                    )
-                    if group is None:
-                        checks.append(f"missing market-persistence consumer group for {stream}")
-                        continue
-                    pending = int(group.get("pending") or 0)
-                    lag = int(group.get("lag") or 0)
-                    print(f"redis_backlog {stream} pending={pending} lag={lag}")
-                    if pending > 8000:
-                        checks.append(f"{stream} persistence pending exceeds 8000: {pending}")
-                    if lag > 4000:
-                        checks.append(f"{stream} persistence lag exceeds 4000: {lag}")
-                if health.get("connected") is not True:
-                    checks.append("Binance market-data gateway is disconnected")
-                if health.get("degraded"):
-                    checks.append("Binance market-data gateway is degraded")
-                abnormal_closes = int(transport.get("abnormal_close_count") or 0)
-                if abnormal_closes > 8:
-                    checks.append(f"abnormal Binance WebSocket closes exceed 8: {abnormal_closes}")
-                if int(health.get("sequence_errors") or 0) != 0:
-                    checks.append("order-book sequence errors are non-zero")
-                received_events = int(health.get("received_events") or 0)
-                stale_events = int(health.get("stale_events") or 0)
-                stale_ratio = stale_events / received_events if received_events else 0.0
-                if received_events and stale_ratio > 0.10:
-                    checks.append(f"stale-event rejection ratio exceeds 10%: {stale_ratio:.1%}")
-                source_age = health.get("source_age_ms")
-                if source_age is None or float(source_age) > 5000:
-                    checks.append(f"market-data source age exceeds 5000ms: {source_age}")
-                if int(persistence.get("errors") or 0) != 0:
-                    checks.append("canonical persistence reported write errors")
-                if int(persistence.get("rejected") or 0) != 0:
-                    checks.append("canonical persistence rejected events")
-                if int(persistence.get("queue_depth") or 0) > 5000:
-                    checks.append("canonical persistence backlog exceeded 5000 events")
-                loop_lag = event_loop.get("last_lag_ms")
-                if loop_lag is None or float(loop_lag) > 1000:
-                    checks.append(f"event-loop last lag exceeds 1000ms: {loop_lag}")
-                redis_p95 = publisher.get("p95")
-                if redis_p95 is None or float(redis_p95) > 500:
-                    checks.append(f"Redis execute p95 exceeds 500ms: {redis_p95}")
-                write_p95 = batch_write.get("p95_ms")
-                if write_p95 is None or float(write_p95) > 5000:
-                    checks.append(f"ClickHouse batch-write p95 exceeds 5000ms: {write_p95}")
-                print("market_data", json.dumps({key: health.get(key) for key in ("connected", "degraded", "sequence_errors", "received_events", "accepted_events", "rejected_events", "stale_events", "source_age_ms", "last_error")}, sort_keys=True))
-                print("transport", json.dumps({key: transport.get(key) for key in ("connect_attempts", "close_count", "abnormal_close_count", "last_close_code", "last_connection_uptime_seconds", "max_ping_rtt_ms")}, sort_keys=True))
-                print("persistence", json.dumps({key: persistence.get(key) for key in ("queue_depth", "queue_capacity", "processed", "errors", "rejected", "workers", "batch_size", "batch_wait_seconds", "batch_write")}, sort_keys=True))
-                print("event_loop", json.dumps(event_loop, sort_keys=True))
-                print("redis_execute_latency", json.dumps(publisher, sort_keys=True))
-                if checks:
-                    raise SystemExit("SOAK ACCEPTANCE BLOCKED: " + "; ".join(checks))
-                print("market_data_persistence_latency_acceptance=PASS")
-                '
-                echo "--- Redis persistence and market streams ---"
-                docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli INFO memory | grep -E '^(used_memory_human|maxmemory_human|mem_fragmentation_ratio):' || true
-                for key in $(docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli --raw --scan --pattern 'stream:market.*' | head -n 30); do
-                  stream_length="$(docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli XLEN "$key" 2>/dev/null || echo unavailable)"
-                  printf '%s XLEN=%s\n' "$key" "$stream_length"
-                done
-                echo "--- Redis consumer-group pending and lag ---"
-                for key in stream:market.book.snapshot stream:market.kline stream:market.ticker stream:market.trade; do
-                  echo "$key"
-                  docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli XINFO GROUPS "$key" 2>/dev/null | tr '\n' ' ' | cut -c1-2400 || true
-                  echo
-                done
-                echo "--- ClickHouse async insert batching, errors, parts and merges ---"
-                docker exec -e CLICKHOUSE_PASSWORD="$CLICKHOUSE_PASSWORD" aitos-clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --database aitos --query "SELECT table, count() AS inserts, round(avg(rows), 2) AS avg_rows, quantile(0.95)(timeout_milliseconds) AS timeout_p95_ms, countIf(status != 'Ok') AS failed FROM system.asynchronous_insert_log WHERE event_time >= now() - INTERVAL 5 MINUTE GROUP BY table ORDER BY inserts DESC FORMAT PrettyCompact"
-                docker exec -e CLICKHOUSE_PASSWORD="$CLICKHOUSE_PASSWORD" aitos-clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --database aitos --query "SELECT table, count() AS active_parts, sum(rows) AS rows, formatReadableSize(sum(bytes_on_disk)) AS disk FROM system.parts WHERE database='aitos' AND active GROUP BY table ORDER BY active_parts DESC LIMIT 12 FORMAT PrettyCompact"
-                docker exec -e CLICKHOUSE_PASSWORD="$CLICKHOUSE_PASSWORD" aitos-clickhouse clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --database aitos --query "SELECT table, count() AS active_merges, round(max(elapsed), 2) AS longest_merge_seconds FROM system.merges WHERE database='aitos' GROUP BY table ORDER BY active_merges DESC FORMAT PrettyCompact"
-                echo "--- paper market-data / decision activity (last 5m) ---"
-                docker logs --since 5m --timestamps aitos-paper 2>&1 | grep -Ei 'websocket|market.?data|aggtrade|depth|order.?book|kline|live scanner freshness|paper signal diagnostics|scanner ranking decision|trade candidate' | tail -n 60 || true
-                echo "--- persistent storage ---"
-                df -h /mnt/aitos-staging-data
-              } | tee -a "$REPORT"
-              remaining=$((DEADLINE - $(date +%s)))
-              if [ "$remaining" -gt 0 ]; then
-                sleep_for=300
-                [ "$DURATION_SECONDS" -eq 300 ] && sleep_for=60
-                [ "$remaining" -lt "$sleep_for" ] && sleep_for="$remaining"
-                sleep "$sleep_for"
-              fi
-            done
-            printf '\nSOAK_COMPLETE=true profile=%s requested_duration_seconds=%s cycles=%s elapsed_seconds=%s completed_at=%s\n' "${{ inputs.test_profile }}" "$DURATION_SECONDS" "$CYCLE" "$(( $(date +%s) - START ))" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | tee -a "$REPORT"
-
+          envs: SOAK_TEST_PROFILE
+          script_path: scripts/staging_soak_observation.sh
       - name: Capture staging startup diagnostics
         if: always()
         uses: appleboy/ssh-action@v1.2.5
@@ -393,7 +400,7 @@ jobs:
                 docker logs --tail 400 --timestamps "$container" 2>&1 || true
               done
               echo "=== paper health ==="
-              curl -v --max-time 10 http://127.0.0.1:8090/health 2>&1 || true
+              curl -v --max-time 10 http://127.0.0.1:8092/health 2>&1 || true
               echo "=== host resources ==="
               free -h
               df -h /
@@ -469,6 +476,9 @@ jobs:
           if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/startup-diagnostics.txt" aitos-staging-audit/startup-diagnostics.txt; then
             printf 'Startup diagnostics unavailable.\n' > aitos-staging-audit/startup-diagnostics.txt
           fi
+          if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/clickhouse-insert-benchmark.log" aitos-staging-audit/clickhouse-insert-benchmark.log; then
+            printf 'ClickHouse insert-mode benchmark unavailable.\n' > aitos-staging-audit/clickhouse-insert-benchmark.log
+          fi
 
       - name: Print staging audit report
         if: always()
@@ -476,6 +486,7 @@ jobs:
           cat aitos-staging-audit/report.txt
           cat aitos-staging-audit/soak.txt
           cat aitos-staging-audit/startup-diagnostics.txt
+          cat aitos-staging-audit/clickhouse-insert-benchmark.log
 
       - name: Upload staging audit artifact
         if: always()
@@ -487,12 +498,24 @@ jobs:
           retention-days: 7
 
       - name: Enforce staging audit gate
+        id: staging_audit_gate
         if: always()
         shell: bash
         run: |
           set -euo pipefail
+          # A failed deploy prevents dependent validation from starting. Report
+          # that primary failure explicitly; do not mislabel the skipped soak as
+          # an independent validation failure.
+          if [ "${{ steps.deploy_image.outcome }}" != "success" ]; then
+            echo "::error::Staging deployment failed (outcome=${{ steps.deploy_image.outcome }}). Paper validation may be skipped because deployment did not complete; inspect the deploy SSH logs and captured diagnostics."
+            exit 1
+          fi
+          if [ "${{ steps.clickhouse_insert_benchmark.outcome }}" != "success" ]; then
+            echo "::error::ClickHouse insert-mode benchmark failed (outcome=${{ steps.clickhouse_insert_benchmark.outcome }})."
+            exit 1
+          fi
           if [ "${{ steps.staging_soak.outcome }}" != "success" ]; then
-            echo "Selected staging validation did not complete successfully."
+            echo "::error::Deployment completed, but selected staging paper validation did not complete successfully (outcome=${{ steps.staging_soak.outcome }})."
             exit 1
           fi
           status="$(tr -d '[:space:]' < aitos-staging-audit/exit_code)"
@@ -501,6 +524,19 @@ jobs:
             ''|*[!0-9]*) echo "Invalid staging audit exit code: $status"; exit 1 ;;
             *) echo "Staging runtime audit FAILED: exit code $status"; exit "$status" ;;
           esac
+
+      - name: Roll back staging after failed deployment or validation
+        if: ${{ failure() && steps.deploy_image.outcome != 'skipped' && (steps.deploy_image.outcome == 'failure' || steps.clickhouse_insert_benchmark.outcome == 'failure' || steps.staging_soak.outcome == 'failure' || steps.staging_audit_gate.outcome == 'failure') }}
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
+          command_timeout: 15m
+          script: |
+            set -Eeuo pipefail
+            cd /opt/aitos-staging
+            bash scripts/rollback_deploy.sh
 
       - name: Cleanup SSH key
         if: always()

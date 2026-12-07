@@ -143,9 +143,18 @@ def evaluate(
     diagnostics: list[dict[str, Any]],
     runtime_events: list[dict[str, Any]],
     redis_groups: list[dict[str, Any]] | None = None,
+    *,
+    http_status: str = "200",
 ) -> tuple[list[str], list[str]]:
     blockers: list[str] = []
     notes: list[str] = []
+    if health.get("status") != "healthy":
+        blockers.append(
+            f"health endpoint reports {health.get('status', 'missing')!r}; "
+            "strict readiness requires 'healthy'"
+        )
+    if str(http_status) != "200":
+        blockers.append(f"health endpoint HTTP status {http_status}; expected 200")
     minimum_samples = int(os.getenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "100"))
     min_core_symbol_samples = int(
         os.getenv("AITOS_ACCEPTANCE_MIN_CORE_SYMBOL_SAMPLES", "20")
@@ -438,6 +447,7 @@ def evaluate(
         "Redis publisher",
         publisher.get("total_latency"),
         max_redis_publish_p95,
+        metric="p95",
     )
     _check_latency(
         blockers,
@@ -445,7 +455,53 @@ def evaluate(
         "Redis execute",
         publisher.get("redis_execute_latency"),
         max_redis_execute_p95,
+        metric="p95",
     )
+
+    consumer = event_bus.get("consumer", {})
+    if not isinstance(consumer, dict):
+        consumer = {}
+    _check_latency(
+        blockers,
+        notes,
+        "EventBus consumer read",
+        consumer.get("read_latency"),
+        float(os.getenv("AITOS_ACCEPTANCE_MAX_CONSUMER_READ_P95_MS", "500")),
+        metric="p95",
+    )
+    _check_latency(
+        blockers,
+        notes,
+        "EventBus handler",
+        consumer.get("handler_latency"),
+        float(os.getenv("AITOS_ACCEPTANCE_MAX_CONSUMER_HANDLER_P95_MS", "1000")),
+        metric="p95",
+    )
+    _check_latency(
+        blockers,
+        notes,
+        "EventBus durable ACK",
+        consumer.get("ack_latency"),
+        float(os.getenv("AITOS_ACCEPTANCE_MAX_CONSUMER_ACK_P95_MS", "500")),
+        metric="p95",
+    )
+    consumed_events = event_bus.get("consumed_events")
+    acked_events = event_bus.get("acked_events")
+    if isinstance(consumed_events, (int, float)) and isinstance(
+        acked_events, (int, float)
+    ):
+        unacked_events = max(0, int(consumed_events) - int(acked_events))
+        notes.append(f"eventbus_unacked_events={unacked_events}")
+        max_unacked_events = int(
+            os.getenv("AITOS_ACCEPTANCE_MAX_EVENTBUS_UNACKED", "100")
+        )
+        if unacked_events > max_unacked_events:
+            blockers.append(
+                f"EventBus consumed-but-unacked events {unacked_events} exceed "
+                f"{max_unacked_events}"
+            )
+    else:
+        blockers.append("missing EventBus consumed/ACK counter evidence")
 
     ingestion = _module(health, "data-ingestion-service")
     persistence = ingestion.get("canonical_persistence", {})
@@ -533,6 +589,7 @@ def main() -> int:
     parser.add_argument("--health", required=True, type=Path)
     parser.add_argument("--diagnostics", required=True, type=Path)
     parser.add_argument("--runtime-log", required=True, type=Path)
+    parser.add_argument("--http-status", default="200")
     args = parser.parse_args()
     try:
         health = json.loads(args.health.read_text(encoding="utf-8"))
@@ -545,7 +602,13 @@ def main() -> int:
     diagnostics = _records(args.diagnostics, "paper signal diagnostics")
     runtime_events = _records(args.runtime_log)
     redis_groups, redis_error = _redis_group_metrics()
-    blockers, notes = evaluate(health, diagnostics, runtime_events, redis_groups)
+    blockers, notes = evaluate(
+        health,
+        diagnostics,
+        runtime_events,
+        redis_groups,
+        http_status=str(args.http_status),
+    )
     if redis_error:
         blockers.append(f"Redis consumer-group telemetry unavailable: {redis_error}")
     print("=== Market-data runtime acceptance gate ===")

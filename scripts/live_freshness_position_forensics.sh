@@ -14,7 +14,7 @@ REPORT="$OUT/report.md"
 : > "$LOG"
 
 docker logs --since "${WINDOW_MINUTES}m" --timestamps "$PAPER_CONTAINER" 2>&1 > "$LOG" || true
-curl -fsS --max-time 5 http://127.0.0.1:8090/health > "$HEALTH" 2>/dev/null || printf '{}\n' > "$HEALTH"
+curl -fsS --max-time 5 http://127.0.0.1:8092/health > "$HEALTH" 2>/dev/null || printf '{}\n' > "$HEALTH"
 
 python3 - "$LOG" "$HEALTH" "$TIMELINE" "$REPORT" "$WINDOW_MINUTES" <<'PY'
 from __future__ import annotations

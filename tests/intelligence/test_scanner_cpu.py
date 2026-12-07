@@ -308,3 +308,24 @@ async def test_cpu_slot_is_released_when_executor_setup_fails(monkeypatch):
         await scanner_cpu.run_scanner_cpu(_busy_cpu_kernel, 0.01)
 
     assert slot._value == available_before
+
+
+def test_scanner_cpu_worker_budget_honors_staging_environment_override(monkeypatch):
+    import os
+
+    from aitos.intelligence.scanner_cpu import _scanner_cpu_worker_count
+
+    monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "1")
+    assert _scanner_cpu_worker_count() == 1
+
+    # A 2-vCPU host reserves one CPU for the live Paper event loop.
+    monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "4")
+    assert _scanner_cpu_worker_count() == 1
+
+    monkeypatch.setattr(os, "cpu_count", lambda: 6)
+    assert _scanner_cpu_worker_count() == 4
+
+    monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "0")
+    with pytest.raises(ValueError, match="between 1 and 4"):
+        _scanner_cpu_worker_count()

@@ -180,6 +180,8 @@ class BinanceFuturesAdapter(ExchangeAdapter):
             "normal_close_count": 0,
             "abnormal_close_count": 0,
             "lifecycle_rotation_count": 0,
+            "recv_timeout_count": 0,
+            "ping_timeout_count": 0,
             "last_disconnect_class": None,
             "last_close_stream": None,
             "last_connection_uptime_seconds": None,
@@ -615,6 +617,7 @@ class BinanceFuturesAdapter(ExchangeAdapter):
         backoff = INITIAL_BACKOFF_SECONDS
         while True:
             ws = None
+            lifetime_timeout = None
             try:
                 started_at = _now_iso()
                 self._ws_transport.update(
@@ -674,7 +677,10 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                     )
                     backoff = INITIAL_BACKOFF_SECONDS
                     first_message = True
-                    async with asyncio.timeout(BINANCE_USDM_WS_MAX_LIFETIME_SECONDS):
+                    lifetime_timeout = asyncio.timeout(
+                        BINANCE_USDM_WS_MAX_LIFETIME_SECONDS
+                    )
+                    async with lifetime_timeout:
                         while True:
                             raw_message = await ws.recv()
                             self._ws_transport["frames_received"] += 1
@@ -713,26 +719,86 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                     }
                 )
                 return
-            except TimeoutError:
-                self._ws_transport.update(
-                    {
-                        "state": "lifecycle_rotation",
-                        "last_close_at": _now_iso(),
-                        "last_close_code": getattr(ws, "close_code", None),
-                        "last_close_reason": getattr(ws, "close_reason", None),
-                    }
-                )
-                logger.info(
-                    "Binance websocket reached proactive lifecycle rotation",
-                    extra={
-                        "aitos_extra": {
-                            "stage": "lifecycle_rotation",
-                            "url": url,
-                            "close_code": getattr(ws, "close_code", None),
-                            "close_reason": getattr(ws, "close_reason", None),
+            except TimeoutError as exc:
+                if ws is None:
+                    self._ws_transport.update(
+                        {
+                            "state": "error",
+                            "connection_failure_count": (
+                                self._ws_transport["connection_failure_count"] + 1
+                            ),
+                            "last_close_at": _now_iso(),
+                            "last_disconnect_class": "connect_failure",
+                            "last_error_type": type(exc).__name__,
+                            "last_error": str(exc)[:500],
                         }
-                    },
-                )
+                    )
+                    logger.error(
+                        "Binance websocket connection timed out",
+                        extra={
+                            "aitos_extra": {
+                                "stage": "connect_timeout",
+                                "url": url,
+                                "error_type": type(exc).__name__,
+                            }
+                        },
+                    )
+                elif lifetime_timeout is not None and lifetime_timeout.expired():
+                    self._ws_transport.update(
+                        {
+                            "state": "lifecycle_rotation",
+                            "last_close_at": _now_iso(),
+                            "last_close_code": getattr(ws, "close_code", None),
+                            "last_close_reason": getattr(ws, "close_reason", None),
+                            "last_disconnect_class": "lifecycle_rotation",
+                            "lifecycle_rotation_count": (
+                                self._ws_transport["lifecycle_rotation_count"] + 1
+                            ),
+                        }
+                    )
+                    logger.info(
+                        "Binance websocket reached proactive lifecycle rotation",
+                        extra={
+                            "aitos_extra": {
+                                "stage": "lifecycle_rotation",
+                                "url": url,
+                                "close_code": getattr(ws, "close_code", None),
+                                "close_reason": getattr(ws, "close_reason", None),
+                            }
+                        },
+                    )
+                else:
+                    self._ws_transport.update(
+                        {
+                            "state": "reconnecting",
+                            "close_count": self._ws_transport["close_count"] + 1,
+                            "abnormal_close_count": (
+                                self._ws_transport["abnormal_close_count"] + 1
+                            ),
+                            "recv_timeout_count": (
+                                self._ws_transport["recv_timeout_count"] + 1
+                            ),
+                            "last_close_at": _now_iso(),
+                            "last_close_code": getattr(ws, "close_code", None),
+                            "last_close_reason": getattr(ws, "close_reason", None),
+                            "last_disconnect_class": "recv_timeout",
+                            "last_error_type": type(exc).__name__,
+                            "last_error": str(exc)[:500],
+                        }
+                    )
+                    logger.error(
+                        "Binance websocket receive timed out before planned lifecycle rotation",
+                        extra={
+                            "aitos_extra": {
+                                "stage": "recv_timeout",
+                                "url": url,
+                                "error_type": type(exc).__name__,
+                                "planned_lifetime_seconds": (
+                                    BINANCE_USDM_WS_MAX_LIFETIME_SECONDS
+                                ),
+                            }
+                        },
+                    )
             except Exception as exc:
                 close_code = getattr(ws, "close_code", None)
                 close_reason = getattr(ws, "close_reason", None)
@@ -743,10 +809,13 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                         "last_close_at": _now_iso(),
                         "last_close_code": close_code,
                         "last_close_reason": close_reason,
+                        "last_disconnect_class": "abnormal_error",
                         "last_error_type": type(exc).__name__,
                         "last_error": str(exc)[:500],
                     }
                 )
+                if "keepalive ping timeout" in str(exc).lower():
+                    self._ws_transport["ping_timeout_count"] += 1
                 logger.error(
                     "Binance websocket disconnected; reconnecting",
                     extra={

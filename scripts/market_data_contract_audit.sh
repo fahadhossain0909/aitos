@@ -39,7 +39,7 @@ for c in "$REDIS_CONTAINER" "$PAPER_CONTAINER"; do
   else warn "$c CPU cgroup telemetry unavailable"; fi
 done
 echo '--- Canonical application health ---'
-if curl -fsS --max-time 5 http://127.0.0.1:8090/health >/tmp/aitos-health.json 2>/dev/null; then
+if curl -fsS --max-time 5 http://127.0.0.1:8092/health >/tmp/aitos-health.json 2>/dev/null; then
   python3 - <<'PY'
 import json
 p='/tmp/aitos-health.json'; data=json.load(open(p))

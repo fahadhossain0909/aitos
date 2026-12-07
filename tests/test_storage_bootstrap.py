@@ -69,18 +69,25 @@ def test_staging_workflow_accepts_optional_external_uuid_and_sudo_secret() -> No
 
 def test_staging_enable_switch_requires_manual_confirmation() -> None:
     assert "workflow_dispatch:" in WORKFLOW
-    assert "confirm_deploy:" in WORKFLOW
+    assert "deployment_mode:" in WORKFLOW
+    assert "default: publish_only" in WORKFLOW
+    assert "- publish_only" in WORKFLOW
+    assert "- deploy" in WORKFLOW
+    assert "confirm_deploy:" not in WORKFLOW
     trigger = WORKFLOW.split("permissions:", 1)[0]
     assert "  push:" not in trigger
     gate = WORKFLOW.split("  staging-gate:", 1)[1].split("  publish-image:", 1)[0]
     assert "environment: staging" in gate
     assert "AITOS_VPS_ENABLED: ${{ vars.AITOS_VPS_ENABLED }}" in gate
-    assert "CONFIRM_DEPLOY: ${{ inputs.confirm_deploy }}" in gate
-    assert (
-        '[[ "${CONFIRM_DEPLOY:-false}" == "true" && '
-        '"${AITOS_VPS_ENABLED:-}" == "true" ]]'
-    ) in gate
-    assert 'echo "enabled=true" >> "$GITHUB_OUTPUT"' in gate
+    assert "DEPLOYMENT_MODE: ${{ inputs.deployment_mode }}" in gate
+    assert 'case "${DEPLOYMENT_MODE:-}" in' in gate
+    publish_only = gate.split("publish_only)", 1)[1].split("deploy)", 1)[0]
+    deploy_mode = gate.split("deploy)", 1)[1]
+    assert 'echo "publish=true" >> "$GITHUB_OUTPUT"' in publish_only
+    assert 'echo "enabled=true" >> "$GITHUB_OUTPUT"' not in publish_only
+    assert "image_digest must be empty" in publish_only
+    assert "deployment_mode=deploy requires" in deploy_mode
+    assert 'echo "enabled=true" >> "$GITHUB_OUTPUT"' in deploy_mode
     assert 'echo "enabled=false" >> "$GITHUB_OUTPUT"' in gate
 
 
@@ -91,9 +98,23 @@ def test_staging_jobs_use_gate_output_not_repository_scope_condition() -> None:
     ]
     deploy = WORKFLOW.split("  deploy-and-audit:", 1)[1]
     assert "needs: staging-gate" in publish
-    assert "needs.staging-gate.outputs.enabled == 'true'" in publish
+    assert "needs.staging-gate.outputs.publish == 'true'" in publish
+    assert "needs.staging-gate.outputs.enabled == 'true'" not in publish
     assert "needs: [staging-gate, publish-image]" in deploy
     assert "needs.staging-gate.outputs.enabled == 'true'" in deploy
+
+
+def test_storage_bootstrap_never_recursively_chowns_live_persistent_trees() -> None:
+    # Bootstrap runs before the deployment script stops the existing stack.
+    # Recursive ownership walks can race with ClickHouse MergeTree part cleanup.
+    assert "chown -R" not in SCRIPT
+    assert (
+        'chown "$CLICKHOUSE_UID:$CLICKHOUSE_GID" /data/databases/clickhouse' in SCRIPT
+    )
+    assert 'chown "$NEO4J_UID:$NEO4J_GID" /data/databases/neo4j' in SCRIPT
+    assert 'chown "$REDIS_UID:$REDIS_GID" /data/eventbus/redis' in SCRIPT
+    assert "service-quiesced maintenance operation" in SCRIPT
+    assert "Existing database/runtime children are never traversed" in SCRIPT
 
 
 def test_storage_bootstrap_shell_syntax() -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import heapq
 import time
 from collections.abc import Iterable
@@ -35,11 +36,31 @@ class LocalOrderBook:
     def __init__(self, symbol: str, max_levels: int = 1000) -> None:
         self.symbol = symbol
         self.max_levels = max(20, max_levels)
+        # Retain a small insertion buffer, then trim back to the requested
+        # depth. Binance snapshots are depth-limited; retaining every newly
+        # observed tail price forever causes unbounded growth and repeated
+        # full-book selection work on the event loop.
+        self._retention_limit = self.max_levels + max(8, self.max_levels // 4)
         self._bids: dict[float, float] = {}
         self._asks: dict[float, float] = {}
+        # Sorted price indexes are updated only when a price level is added or
+        # removed. Snapshots then read the top-N levels without sorting the
+        # entire book on every 100ms depth frame.
+        self._bid_price_index: list[float] = []
+        self._ask_price_index: list[float] = []
+        self._pruned_bid_levels = 0
+        self._pruned_ask_levels = 0
+        self._bids_depth_truncated = False
+        self._asks_depth_truncated = False
         self.last_update_id: int | None = None
         self.initialized = False
         self._awaiting_first_update = False
+        self._recovery_started_at: float | None = None
+        self._snapshot_seeded_at: float | None = None
+        self._recovery_count = 0
+        self._recovery_success_count = 0
+        self._recovery_failure_count = 0
+        self._sequence_gap_count = 0
         self._recent_reductions: dict[tuple[str, float], tuple[int, float]] = {}
         # Expire reduction evidence by timestamp instead of scanning every
         # changed price level on every 100ms depth update.
@@ -52,13 +73,28 @@ class LocalOrderBook:
             "sequence_errors": 0,
             "stale_updates": 0,
             "last_apply_seconds": 0.0,
+            "last_apply_thread_cpu_seconds": 0.0,
+            "last_depth_event_seconds": 0.0,
+            "last_depth_event_thread_cpu_seconds": 0.0,
+            "last_bid_update_seconds": 0.0,
+            "last_bid_update_thread_cpu_seconds": 0.0,
+            "last_ask_update_seconds": 0.0,
+            "last_ask_update_thread_cpu_seconds": 0.0,
+            "last_snapshot_call_seconds": 0.0,
+            "last_snapshot_call_thread_cpu_seconds": 0.0,
             "last_snapshot_seconds": 0.0,
+            "last_snapshot_thread_cpu_seconds": 0.0,
             "last_bid_sort_seconds": 0.0,
+            "last_bid_sort_thread_cpu_seconds": 0.0,
             "last_ask_sort_seconds": 0.0,
+            "last_ask_sort_thread_cpu_seconds": 0.0,
             "last_bids_size": 0,
             "last_asks_size": 0,
             "max_bids_size": 0,
             "max_asks_size": 0,
+            "pruned_bid_levels": 0,
+            "pruned_ask_levels": 0,
+            "depth_truncations": 0,
             "last_first_update_id": None,
             "last_final_update_id": None,
             "last_previous_update_id": None,
@@ -69,14 +105,35 @@ class LocalOrderBook:
         snapshot = dict(self._forensics)
         snapshot["symbol"] = self.symbol
         snapshot["last_update_id"] = self.last_update_id
+        snapshot["pruned_bid_levels"] = self._pruned_bid_levels
+        snapshot["pruned_ask_levels"] = self._pruned_ask_levels
+        snapshot["bids_depth_truncated"] = self._bids_depth_truncated
+        snapshot["asks_depth_truncated"] = self._asks_depth_truncated
         snapshot["initialized"] = self.initialized
         snapshot["awaiting_first_update"] = self._awaiting_first_update
+        snapshot["recovery_count"] = self._recovery_count
+        snapshot["recovery_success_count"] = self._recovery_success_count
+        snapshot["recovery_failure_count"] = self._recovery_failure_count
+        snapshot["sequence_gap_count"] = self._sequence_gap_count
+        snapshot["sequence_gap_rate"] = round(
+            self._sequence_gap_count / max(1, int(self._forensics["apply_count"])), 6
+        )
+        snapshot["recovery_in_progress"] = self._recovery_started_at is not None
+        snapshot["last_recovery_duration_ms"] = self._forensics.get(
+            "last_recovery_duration_ms"
+        )
         return snapshot
 
     def seed_from_diff(self, diff: DepthUpdate) -> None:
         """Initialize the order book from a single depth update (used when REST bootstrap fails)."""
+        self._bids_depth_truncated = False
+        self._asks_depth_truncated = False
         self._bids = {p: q for p, q in diff.bids if q > 0}
         self._asks = {p: q for p, q in diff.asks if q > 0}
+        self._bid_price_index = sorted(-price for price in self._bids)
+        self._ask_price_index = sorted(self._asks)
+        self._trim_book_side("bid")
+        self._trim_book_side("ask")
         self.last_update_id = diff.final_update_id
         self.initialized = True
         self._awaiting_first_update = False
@@ -88,8 +145,14 @@ class LocalOrderBook:
         self._forensics["max_asks_size"] = len(self._asks)
 
     def seed(self, snapshot: OrderBookSnapshot) -> None:
+        self._bids_depth_truncated = False
+        self._asks_depth_truncated = False
         self._bids = {p: q for p, q in snapshot.bids if q > 0}
         self._asks = {p: q for p, q in snapshot.asks if q > 0}
+        self._bid_price_index = sorted(-price for price in self._bids)
+        self._ask_price_index = sorted(self._asks)
+        self._trim_book_side("bid")
+        self._trim_book_side("ask")
         self.last_update_id = snapshot.last_update_id
         self.initialized = True
         self._best_bid = max(self._bids, default=None)
@@ -97,6 +160,11 @@ class LocalOrderBook:
         # REST snapshot and queued websocket diffs overlap; discard covered diffs
         # and require the first newer diff to bridge snapshot.last_update_id.
         self._awaiting_first_update = True
+        now = time.perf_counter()
+        self._snapshot_seeded_at = now
+        if self._recovery_started_at is None:
+            self._recovery_started_at = now
+            self._recovery_count += 1
         self._forensics["last_bids_size"] = len(self._bids)
         self._forensics["last_asks_size"] = len(self._asks)
         self._forensics["max_bids_size"] = len(self._bids)
@@ -104,6 +172,7 @@ class LocalOrderBook:
 
     def apply(self, update: DepthUpdate) -> OrderBookSnapshot | None:
         started = time.perf_counter()
+        thread_cpu_started = time.thread_time()
         self._forensics["apply_count"] = int(self._forensics["apply_count"]) + 1
         self._forensics["last_first_update_id"] = update.first_update_id
         self._forensics["last_final_update_id"] = update.final_update_id
@@ -128,7 +197,7 @@ class LocalOrderBook:
         # Skip stale updates silently — they pre-date our local book.
         if update.final_update_id <= self.last_update_id:
             self._forensics["stale_updates"] = int(self._forensics["stale_updates"]) + 1
-            self._record_apply_duration(started, update)
+            self._record_apply_duration(started, thread_cpu_started, update)
             return None
 
         # The first newer websocket diff must bridge the REST snapshot. A gap
@@ -142,6 +211,10 @@ class LocalOrderBook:
                 self._forensics["sequence_errors"] = (
                     int(self._forensics["sequence_errors"]) + 1
                 )
+                self._sequence_gap_count += 1
+                self._recovery_failure_count += 1
+                self._recovery_started_at = None
+                self._snapshot_seeded_at = None
                 logger.error(
                     "order-book forensic sequence error: bootstrap bridge mismatch",
                     extra={
@@ -158,10 +231,30 @@ class LocalOrderBook:
                     f"u={update.final_update_id}"
                 )
             self._awaiting_first_update = False
+            if self._recovery_started_at is not None:
+                recovery_ms = (time.perf_counter() - self._recovery_started_at) * 1000
+                self._forensics["last_recovery_duration_ms"] = round(recovery_ms, 3)
+                self._recovery_success_count += 1
+                logger.info(
+                    "order-book recovery completed",
+                    extra={
+                        "aitos_extra": {
+                            "stage": "orderbook_recovery_complete",
+                            "recovery_duration_ms": round(recovery_ms, 3),
+                            **self.forensics_snapshot(),
+                        }
+                    },
+                )
+                self._recovery_started_at = None
+                self._snapshot_seeded_at = None
         elif update.previous_update_id != self.last_update_id:
             self._forensics["sequence_errors"] = (
                 int(self._forensics["sequence_errors"]) + 1
             )
+            self._sequence_gap_count += 1
+            self._recovery_failure_count += 1
+            self._recovery_started_at = None
+            self._snapshot_seeded_at = None
             logger.error(
                 "order-book forensic sequence error: chain break",
                 extra={
@@ -176,17 +269,53 @@ class LocalOrderBook:
                 f"depth chain break for {self.symbol}: pu={update.previous_update_id}, local={self.last_update_id}"
             )
 
+        stage_started = time.perf_counter()
+        stage_cpu_started = time.thread_time()
         depth_event = self._calculate_depth_event(update)
+        self._forensics["last_depth_event_seconds"] = (
+            time.perf_counter() - stage_started
+        )
+        self._forensics["last_depth_event_thread_cpu_seconds"] = (
+            time.thread_time() - stage_cpu_started
+        )
+
+        stage_started = time.perf_counter()
+        stage_cpu_started = time.thread_time()
         self._apply_side_levels("bid", update.bids)
+        self._forensics["last_bid_update_seconds"] = time.perf_counter() - stage_started
+        self._forensics["last_bid_update_thread_cpu_seconds"] = (
+            time.thread_time() - stage_cpu_started
+        )
+
+        stage_started = time.perf_counter()
+        stage_cpu_started = time.thread_time()
         self._apply_side_levels("ask", update.asks)
+        self._forensics["last_ask_update_seconds"] = time.perf_counter() - stage_started
+        self._forensics["last_ask_update_thread_cpu_seconds"] = (
+            time.thread_time() - stage_cpu_started
+        )
+
         self.last_update_id = update.final_update_id
+        stage_started = time.perf_counter()
+        stage_cpu_started = time.thread_time()
         result = self.snapshot(update.event_time_ms, depth_event=depth_event)
-        self._record_apply_duration(started, update)
+        self._forensics["last_snapshot_call_seconds"] = (
+            time.perf_counter() - stage_started
+        )
+        self._forensics["last_snapshot_call_thread_cpu_seconds"] = (
+            time.thread_time() - stage_cpu_started
+        )
+        self._record_apply_duration(started, thread_cpu_started, update)
         return result
 
-    def _record_apply_duration(self, started: float, update: DepthUpdate) -> None:
+    def _record_apply_duration(
+        self, started: float, thread_cpu_started: float, update: DepthUpdate
+    ) -> None:
         elapsed = time.perf_counter() - started
         self._forensics["last_apply_seconds"] = elapsed
+        self._forensics["last_apply_thread_cpu_seconds"] = (
+            time.thread_time() - thread_cpu_started
+        )
         self._forensics["last_bids_size"] = len(self._bids)
         self._forensics["last_asks_size"] = len(self._asks)
         self._forensics["max_bids_size"] = max(
@@ -340,18 +469,58 @@ class LocalOrderBook:
             "attribution_complete": not reductions,
         }
 
+    def _trim_book_side(self, side: str) -> None:
+        """Bound retained levels while preserving the best requested depth.
+
+        A Binance REST snapshot contains only the requested top-N levels.
+        Diff updates can introduce new prices outside that original range;
+        keeping all of them indefinitely makes local-book memory and every
+        subsequent snapshot increasingly expensive. A small hysteresis buffer
+        amortizes pruning while preserving the exact best-N view.
+        """
+        book = self._bids if side == "bid" else self._asks
+        price_index = self._bid_price_index if side == "bid" else self._ask_price_index
+        if len(book) <= self._retention_limit:
+            return
+        retained_keys = price_index[: self.max_levels]
+        if side == "bid":
+            retained = [(-key, book[-key]) for key in retained_keys]
+            removed = len(book) - len(retained)
+            self._bids = dict(retained)
+            self._bid_price_index = retained_keys
+            self._pruned_bid_levels += removed
+            self._bids_depth_truncated = True
+        else:
+            retained = [(key, book[key]) for key in retained_keys]
+            removed = len(book) - len(retained)
+            self._asks = dict(retained)
+            self._ask_price_index = retained_keys
+            self._pruned_ask_levels += removed
+            self._asks_depth_truncated = True
+
     def _apply_side_levels(
         self, side: str, levels: Iterable[tuple[float, float]]
     ) -> None:
         book = self._bids if side == "bid" else self._asks
+        price_index = self._bid_price_index if side == "bid" else self._ask_price_index
         best = self._best_bid if side == "bid" else self._best_ask
         best_removed = False
         for price, quantity in levels:
+            index_key = -price if side == "bid" else price
             if quantity <= 0:
-                book.pop(price, None)
+                if price in book:
+                    book.pop(price, None)
+                    index_position = bisect.bisect_left(price_index, index_key)
+                    if (
+                        index_position < len(price_index)
+                        and price_index[index_position] == index_key
+                    ):
+                        price_index.pop(index_position)
                 if price == best:
                     best_removed = True
             else:
+                if price not in book:
+                    bisect.insort(price_index, index_key)
                 book[price] = quantity
                 if (
                     best is None
@@ -365,29 +534,53 @@ class LocalOrderBook:
             self._best_bid = best
         else:
             self._best_ask = best
+        self._trim_book_side(side)
+        current_book = self._bids if side == "bid" else self._asks
+        depth_truncated = (
+            self._bids_depth_truncated if side == "bid" else self._asks_depth_truncated
+        )
+        if depth_truncated and len(current_book) < self.max_levels:
+            self._forensics["depth_truncations"] = (
+                int(self._forensics["depth_truncations"]) + 1
+            )
+            raise OrderBookSequenceError(
+                f"{side} depth was truncated by the REST snapshot limit; "
+                "a fresh REST bootstrap is required before depth can be trusted"
+            )
 
     def snapshot(
         self, event_time_ms: int = 0, *, depth_event: dict[str, Any] | None = None
     ) -> OrderBookSnapshot:
         started = time.perf_counter()
+        thread_cpu_started = time.thread_time()
         sort_started = time.perf_counter()
-        # Keep the complete book for correctness, but only select the requested
-        # top-N levels. Sorting the entire dictionary on every 100ms update was
-        # an avoidable O(N log N) event-loop hotspot when the book grew large.
+        bid_sort_cpu_started = time.thread_time()
+        # The maintained price index is ordered best-to-worst, so snapshot
+        # materialization is O(top_n) rather than repeatedly sorting/heapifying
+        # the full dictionary on the event-loop thread.
         bids = tuple(
-            heapq.nlargest(self.max_levels, self._bids.items(), key=lambda x: x[0])
+            (-price, self._bids[-price])
+            for price in self._bid_price_index[: self.max_levels]
         )
         bid_sort = time.perf_counter() - sort_started
+        bid_sort_thread_cpu = time.thread_time() - bid_sort_cpu_started
         sort_started = time.perf_counter()
+        ask_sort_cpu_started = time.thread_time()
         asks = tuple(
-            heapq.nsmallest(self.max_levels, self._asks.items(), key=lambda x: x[0])
+            (price, self._asks[price])
+            for price in self._ask_price_index[: self.max_levels]
         )
         ask_sort = time.perf_counter() - sort_started
+        ask_sort_thread_cpu = time.thread_time() - ask_sort_cpu_started
         elapsed = time.perf_counter() - started
+        snapshot_thread_cpu = time.thread_time() - thread_cpu_started
         self._forensics["snapshot_count"] = int(self._forensics["snapshot_count"]) + 1
         self._forensics["last_snapshot_seconds"] = elapsed
+        self._forensics["last_snapshot_thread_cpu_seconds"] = snapshot_thread_cpu
         self._forensics["last_bid_sort_seconds"] = bid_sort
+        self._forensics["last_bid_sort_thread_cpu_seconds"] = bid_sort_thread_cpu
         self._forensics["last_ask_sort_seconds"] = ask_sort
+        self._forensics["last_ask_sort_thread_cpu_seconds"] = ask_sort_thread_cpu
         self._forensics["last_bids_size"] = len(self._bids)
         self._forensics["last_asks_size"] = len(self._asks)
         self._forensics["max_bids_size"] = max(
@@ -431,10 +624,16 @@ class LocalOrderBook:
     def reset(self) -> None:
         self._bids.clear()
         self._asks.clear()
+        self._bid_price_index.clear()
+        self._ask_price_index.clear()
         self.last_update_id = None
         self.initialized = False
         self._awaiting_first_update = False
+        self._recovery_started_at = None
+        self._snapshot_seeded_at = None
         self._recent_reductions.clear()
         self._recent_reduction_expiry_heap.clear()
+        self._bids_depth_truncated = False
+        self._asks_depth_truncated = False
         self._best_bid = None
         self._best_ask = None

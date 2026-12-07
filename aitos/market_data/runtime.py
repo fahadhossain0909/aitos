@@ -100,6 +100,11 @@ class CanonicalMarketDataRuntime:
         snapshot["runtime_streams"] = {
             name: dict(value) for name, value in self._stream_telemetry.items()
         }
+        orderbook_forensics = getattr(
+            self._orderbook_stream, "forensics_snapshot", None
+        )
+        if callable(orderbook_forensics):
+            snapshot["orderbook_recovery"] = orderbook_forensics()
         return snapshot
 
     def _classify_timeout(self, stream_name: str) -> tuple[str, dict[str, object]]:

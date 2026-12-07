@@ -29,6 +29,10 @@ if not hasattr(asyncio, "timeout"):
             self._handle = loop.call_later(self._delay, self._cancel_task)
             return self
 
+        def expired(self) -> bool:
+            """Match the public asyncio.Timeout.expired() API."""
+            return self._expired
+
         def _cancel_task(self) -> None:
             self._expired = True
             if self._task is not None:

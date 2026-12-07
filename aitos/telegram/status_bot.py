@@ -61,7 +61,7 @@ class TelegramStatusBot:
         except Exception:
             report.append("❌ Neo4j: Disconnected")
         try:
-            resp = requests.get("http://localhost:8090/health", timeout=5)
+            resp = requests.get("http://localhost:8092/health", timeout=5)
             report.append(f"✅ Health Server: {resp.status_code}")
         except Exception:
             report.append("❌ Health Server: Down")

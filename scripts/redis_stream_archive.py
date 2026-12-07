@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,12 @@ CURSOR_FILE = ROOT / ".cursors.json"
 POLL = max(0.1, float(os.getenv("REDIS_ARCHIVE_POLL_SECONDS", "1")))
 RETRY = max(0.5, float(os.getenv("REDIS_ARCHIVE_RETRY_SECONDS", "2")))
 BATCH = max(1, int(os.getenv("REDIS_ARCHIVE_BATCH_SIZE", "1000")))
+TRIM_INTERVAL_SECONDS = max(
+    1.0, float(os.getenv("REDIS_STREAM_TRIM_INTERVAL_SECONDS", "30"))
+)
+STREAM_SCAN_INTERVAL_SECONDS = max(
+    POLL, float(os.getenv("REDIS_ARCHIVE_SCAN_INTERVAL_SECONDS", "5"))
+)
 DEFAULT_MAXLEN = max(1, int(os.getenv("REDIS_STREAM_MAXLEN_DEFAULT", "5000")))
 STREAM_MAXLEN = {
     "stream:market.trade.": 10000,
@@ -181,8 +188,21 @@ class ArchiveWriter:
         return normalized
 
 
+async def _trim_stream_if_due(
+    r: redis.Redis, key: str, last_trim_at: dict[str, float]
+) -> None:
+    now = time.monotonic()
+    if now - last_trim_at.get(key, 0.0) >= TRIM_INTERVAL_SECONDS:
+        await r.xtrim(key, maxlen=maxlen_for(key), approximate=True)
+        last_trim_at[key] = now
+
+
 async def archive_stream(
-    r: redis.Redis, writer: ArchiveWriter, key: str, cursors: dict[str, dict[str, Any]]
+    r: redis.Redis,
+    writer: ArchiveWriter,
+    key: str,
+    cursors: dict[str, dict[str, Any]],
+    last_trim_at: dict[str, float],
 ) -> bool:
     state = cursors.get(key, {})
     cursor = str(state.get("id", "0-0"))
@@ -190,25 +210,34 @@ async def archive_stream(
     if response:
         _, entries = response[0]
         writer.append_and_checkpoint(key, entries, cursors)
+        await _trim_stream_if_due(r, key, last_trim_at)
         return True
     if state.get("legacy"):
         return False
-    maxlen = maxlen_for(key)
-    trimmed = await r.xtrim(key, maxlen=maxlen, approximate=True)
-    return bool(trimmed)
+    await _trim_stream_if_due(r, key, last_trim_at)
+    # Return True only when an archive batch was written. A successful XTRIM
+    # must not keep the 20-batch drain loop spinning on an empty stream.
+    return False
 
 
 async def archive_forever(
     r: redis.Redis, writer: ArchiveWriter, cursors: dict[str, dict[str, Any]]
 ) -> None:
+    last_trim_at: dict[str, float] = {}
+    stream_keys: list[str] = []
+    last_scan_at = 0.0
     while True:
         try:
-            keys = []
-            async for raw_key in r.scan_iter(match="stream:*", count=200):
-                keys.append(decode(raw_key))
-            for key in sorted(keys):
+            now = time.monotonic()
+            if now - last_scan_at >= STREAM_SCAN_INTERVAL_SECONDS:
+                stream_keys = []
+                async for raw_key in r.scan_iter(match="stream:*", count=200):
+                    stream_keys.append(decode(raw_key))
+                stream_keys.sort()
+                last_scan_at = time.monotonic()
+            for key in stream_keys:
                 for _ in range(20):
-                    if not await archive_stream(r, writer, key, cursors):
+                    if not await archive_stream(r, writer, key, cursors, last_trim_at):
                         break
             await asyncio.sleep(POLL)
         except (RedisConnectionError, RedisTimeoutError) as exc:

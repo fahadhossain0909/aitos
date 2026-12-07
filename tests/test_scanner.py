@@ -610,8 +610,8 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
 
     assert first_scan_fetches >= 1
 
-    # The first scan also loads the configured HTF context. A second scan
-    # should reuse both the entry-timeframe and HTF TTL caches.
+    # The second scan reuses the entry-timeframe cache, then the REST fallback
+    # cooldown deliberately short-circuits before funding/OI context retrieval.
     second_scan = await scanner.scan_symbol("BTCUSDT")
     assert second_scan is None
     assert fetch_klines_calls == first_scan_fetches
@@ -621,7 +621,7 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
         registry.snapshot_stage("scanner_kline_context", "BTCUSDT").latency_sample_count
         == 2
     )
-    funding = registry.recent_traces(limit=40, symbol="BTCUSDT")
+    funding = registry.recent_traces(limit=200, symbol="BTCUSDT")
     funding_statuses = [
         item.get("cache_status")
         for item in funding
@@ -633,8 +633,50 @@ async def test_scan_symbol_records_rest_and_context_stage_timings(event_bus):
         if item.get("stage") == "scanner_kline_context"
     ]
     assert "miss" in funding_statuses
-    assert "hit" in funding_statuses
     assert "miss" in kline_statuses
     assert "hit" in kline_statuses
 
+    await scanner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_iter_candidate_batches_records_timeout_and_queue_latency(event_bus):
+    settings = TuningSettings()
+    analysis = settings.analysis.model_copy(
+        update={
+            "candidate_pool_limit": 1,
+            "max_candidate_analyses_per_cycle": 1,
+            "candidate_batch_size": 1,
+            "timeout_seconds": 0.01,
+        }
+    )
+    tuning = settings.model_copy(update={"analysis": analysis})
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+        tuning=tuning,
+    )
+    await scanner.initialize({})
+
+    async def rank_one(*_args, **_kwargs):
+        return ["BTCUSDT"]
+
+    async def slow_scan(*_args, **_kwargs):
+        await asyncio.sleep(0.05)
+        return None
+
+    scanner._lightweight_rank_symbols = rank_one
+    scanner.scan_symbol = slow_scan
+    async for _batch in scanner.iter_candidate_batches():
+        pass
+
+    runtime = scanner._scan_runtime_snapshot()
+    assert runtime["timeouts"] == 1
+    assert runtime["timeout_by_stage"] == {"scanner_start": 1}
+    assert runtime["completed_symbols"] == 0
+    assert runtime["symbol_execution"]["count"] == 1
+    assert runtime["semaphore_wait"]["count"] == 1
+    assert runtime["batch_execution"]["count"] == 1
     await scanner.shutdown()

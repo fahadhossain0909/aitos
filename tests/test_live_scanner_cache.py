@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -333,6 +334,7 @@ async def test_market_data_bus_fast_path_and_redis_consumer_duplicate_are_idempo
     )
 
     await market_bus.publish_many(list(events))
+    await asyncio.wait_for(market_bus._local_dispatch_queue.join(), timeout=1.0)
 
     # Simulate delivery of the same committed Redis stream entries to the
     # existing consumer group after the local fast path has updated state.
@@ -350,3 +352,64 @@ async def test_market_data_bus_fast_path_and_redis_consumer_duplicate_are_idempo
     assert state.duplicate_book_rejections == 1
     assert len(transport.published) == 2
     assert market_bus.local_dispatch_errors == 0
+    await market_bus.shutdown_local_dispatcher()
+
+
+@pytest.mark.asyncio
+async def test_live_cache_deduplicates_same_event_id_across_fast_and_redis_paths():
+    bus = FakeBus()
+    cache = LiveScannerCache(bus, ["BTCUSDT"], max_trades=10)
+    ts = datetime.now(timezone.utc)
+
+    first_trade = TradeTick("BTCUSDT", 101, 100.0, 2.0, TradeSide.BUY, False, ts)
+    replayed_trade = TradeTick("BTCUSDT", 102, 101.0, 3.0, TradeSide.BUY, False, ts)
+    first_book = OrderBookSnapshot("BTCUSDT", ((99.0, 5.0),), ((101.0, 4.0),), 700, ts)
+    replayed_book = OrderBookSnapshot(
+        "BTCUSDT", ((99.5, 6.0),), ((101.5, 5.0),), 701, ts
+    )
+
+    trade_first = trade_event(first_trade)
+    trade_first.event_id = "canonical-trade-event-101"
+    trade_replay = trade_event(replayed_trade)
+    trade_replay.event_id = "canonical-trade-event-101"
+    book_first = book_event(first_book)
+    book_first.event_id = "canonical-book-event-700"
+    book_replay = book_event(replayed_book)
+    book_replay.event_id = "canonical-book-event-700"
+
+    await cache._on_trade_event(trade_first)
+    await cache._on_trade_event(trade_replay)
+    await cache._on_book_event(book_first)
+    await cache._on_book_event(book_replay)
+
+    state = cache.snapshot("BTCUSDT")
+    assert state is not None
+    assert [trade.trade_id for trade in state.trades] == [101]
+    assert state.order_book is not None
+    assert state.order_book.last_update_id == 700
+    assert state.duplicate_event_id_rejections == 2
+    assert len(state.recent_event_ids) == 2
+
+
+def test_scanner_stage_trace_retains_the_source_market_event_identity():
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+    from aitos.intelligence.scanner import (
+        _ACTIVE_SCAN_EVENT_ID,
+        _ACTIVE_SCAN_TRACE_ID,
+        _record_scanner_stage,
+    )
+
+    registry = get_data_flow_registry()
+    registry.reset()
+    trace_token = _ACTIVE_SCAN_TRACE_ID.set("md:BTCUSDT:trade-101")
+    event_token = _ACTIVE_SCAN_EVENT_ID.set("trade-101")
+    try:
+        _record_scanner_stage("scanner_feature_wait", "BTCUSDT", 1.25)
+    finally:
+        _ACTIVE_SCAN_EVENT_ID.reset(event_token)
+        _ACTIVE_SCAN_TRACE_ID.reset(trace_token)
+
+    traces = registry.recent_traces(symbol="BTCUSDT")
+    assert traces
+    assert traces[-1]["trace_id"] == "md:BTCUSDT:trade-101"
+    assert traces[-1]["event_id"] == "trade-101"

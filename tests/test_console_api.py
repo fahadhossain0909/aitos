@@ -248,3 +248,32 @@ async def test_research_plan_is_read_only_computation_not_job_launch():
 async def test_research_plan_rejects_invalid_or_duplicate_inputs(query):
     async with await client_for() as client:
         assert (await client.get("/console/v1/research/plan?" + query)).status == 400
+
+
+@pytest.mark.asyncio
+async def test_console_snapshot_tracks_modules_added_after_routes_register():
+    modules = []
+    module = SimpleNamespace(
+        module_id="late-market-module",
+        health_check=AsyncMock(
+            return_value=SimpleNamespace(status=SimpleNamespace(value="healthy"))
+        ),
+        get_open_trades=lambda: [],
+    )
+    async with await client_for(modules=modules, token=TOKEN) as client:
+        modules.append(module)
+        response = await client.get(
+            "/console/v1/snapshot",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+        )
+        body = await response.json()
+
+    assert response.status == 200
+    assert body["connected"] is True
+    assert body["modules"] == [{"name": "late-market-module", "status": "healthy"}]
+    module.health_check.assert_awaited_once()
+
+
+def test_empty_mutable_console_module_list_still_requires_authentication():
+    with pytest.raises(ValueError):
+        register_console_routes(web.Application(), modules=[], token=None)

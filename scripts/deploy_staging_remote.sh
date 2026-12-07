@@ -10,6 +10,27 @@ COMMIT="$AITOS_COMMIT"
 IMAGE="ghcr.io/${REPO,,}:staging-sha-${COMMIT}"
 
 mkdir -p "$APP_DIR"
+
+# Preserve the last known-good immutable runtime identity before replacing
+# the source checkout or regenerating .env. This file contains no credentials.
+ROLLBACK_STATE_FILE="$HOME/.aitos-staging-previous-image"
+PREVIOUS_RUNTIME_IMAGE=""
+PREVIOUS_IMAGE_TAG=""
+if [ -f "$APP_DIR/.env" ]; then
+  PREVIOUS_RUNTIME_IMAGE="$(sed -n 's/^AITOS_RUNTIME_IMAGE=//p' "$APP_DIR/.env" | tail -n 1)"
+  PREVIOUS_IMAGE_TAG="$(sed -n 's/^AITOS_IMAGE_TAG=//p' "$APP_DIR/.env" | tail -n 1)"
+fi
+if [[ "$PREVIOUS_RUNTIME_IMAGE" =~ ^ghcr\.io/.+@sha256:[a-f0-9]{64}$ && "$PREVIOUS_IMAGE_TAG" =~ ^staging-sha-[a-f0-9]{40}$ ]]; then
+  rollback_tmp="$(mktemp "$HOME/.aitos-staging-previous-image.XXXXXX")"
+  printf 'AITOS_ROLLBACK_IMAGE=%s\nAITOS_ROLLBACK_TAG=%s\n' "$PREVIOUS_RUNTIME_IMAGE" "$PREVIOUS_IMAGE_TAG" > "$rollback_tmp"
+  chmod 600 "$rollback_tmp"
+  mv -f "$rollback_tmp" "$ROLLBACK_STATE_FILE"
+  echo "Previous immutable deployment identity retained for rollback: $PREVIOUS_IMAGE_TAG"
+else
+  rm -f "$ROLLBACK_STATE_FILE"
+  echo "No valid previous immutable image identity found; first deployment has no automatic image rollback target."
+fi
+
 exec 9>"$HOME/.aitos-staging-deploy.lock"
 flock 9
 
@@ -91,6 +112,12 @@ AITOS_DATA_DISK_UUID=$AITOS_DATA_DISK_UUID
 AITOS_STORAGE_MODE=$AITOS_STORAGE_MODE
 AITOS_AUTO_RESET_DISPOSABLE_DATA=false
 AITOS_MODE=paper
+# Staging runs on a small shared VPS: keep scanner CPU work isolated but
+# single-worker so market-data ingestion, Redis and the event loop retain headroom.
+AITOS_TUNING_ANALYSIS_EXPENSIVE_ANALYSIS_CONCURRENCY=1
+AITOS_TUNING_HARDWARE_CPU_WORKER_BUDGET=1
+AITOS_TUNING_ANALYSIS_TIMEOUT_SECONDS=8
+AITOS_SCANNER_CPU_WORKERS=1
 AITOS_PAPER_ACCOUNT_SCOPE=paper:staging
 AITOS_EMBEDDED_LEARNING_WORKER_ENABLED=false
 AITOS_UID=1000

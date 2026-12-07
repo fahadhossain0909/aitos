@@ -36,6 +36,10 @@ class RedisSettings(BaseSettings):
         ge=8,
         le=4096,
     )
+    socket_connect_timeout_seconds: float = Field(default=5.0, ge=0.1, le=60.0)
+    # CONSUMER_BLOCK_MS defaults to 100ms; 10s leaves room for transient
+    # scheduling/network stalls while bounding a dead Redis socket.
+    socket_timeout_seconds: float = Field(default=10.0, ge=0.5, le=120.0)
 
     @property
     def url(self) -> str:

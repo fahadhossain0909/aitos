@@ -72,3 +72,24 @@ async def test_rest_recovery_is_explicitly_rest():
     adapter = BinanceCanonicalMarketDataAdapter(FakeExchange())
     event = await adapter.recover_order_book("BTCUSDT")
     assert event.source is MarketSource.REST
+
+
+def test_managed_orderbook_wrapper_exposes_recovery_diagnostics():
+    from aitos.market_data.binance_adapter import _ManagedCanonicalOrderBookStream
+
+    class FakeRawStream:
+        def forensics_snapshot(self):
+            return {
+                "reconnect_count": 2,
+                "reconnect_recovery_by_symbol": {
+                    "BTCUSDT": {"pending": False, "count": 2}
+                },
+            }
+
+    adapter = BinanceCanonicalMarketDataAdapter(FakeExchange())
+    wrapper = _ManagedCanonicalOrderBookStream(adapter, FakeRawStream())
+
+    diagnostics = wrapper.forensics_snapshot()
+
+    assert diagnostics["reconnect_count"] == 2
+    assert diagnostics["reconnect_recovery_by_symbol"]["BTCUSDT"]["pending"] is False

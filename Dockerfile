@@ -41,7 +41,7 @@ USER aitos
 
 # Both entrypoint scripts' health servers listen on one of these, depending
 # on which script docker-compose actually runs for a given service.
-EXPOSE 8090 8091
+EXPOSE 8090 8091 8092 8093
 
 # No CMD here on purpose -- docker-compose.yml's per-service `command:`
 # picks run_paper_trading.py or run_continual_learning.py explicitly, so it's

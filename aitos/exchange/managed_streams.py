@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections import deque
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -61,6 +62,12 @@ class ManagedStreamSet:
             "last_overflow_at": None,
         }
         self._closed = False
+        self._queue_wait_samples_ms: deque[float] = deque(maxlen=2048)
+        self._queue_wait_percentiles_updated_at = 0
+        self._queue_wait_percentiles: dict[str, float | None] = {
+            "queue_wait_p50_ms": None,
+            "queue_wait_p95_ms": None,
+        }
         self._publish_queue_stats()
         self._task = asyncio.create_task(
             self._run(), name=f"aitos-managed-stream-{kind}"
@@ -100,6 +107,24 @@ class ManagedStreamSet:
         stats["queue_wait_max_ms"] = round(
             float(stats.get("queue_wait_max_ms", 0.0)), 3
         )
+        if count and (
+            self._queue_wait_percentiles_updated_at == 0
+            or count - self._queue_wait_percentiles_updated_at >= 64
+        ):
+            ordered_waits = sorted(self._queue_wait_samples_ms)
+            if ordered_waits:
+                self._queue_wait_percentiles = {
+                    "queue_wait_p50_ms": round(
+                        ordered_waits[int((len(ordered_waits) - 1) * 0.50 + 0.5)],
+                        3,
+                    ),
+                    "queue_wait_p95_ms": round(
+                        ordered_waits[int((len(ordered_waits) - 1) * 0.95 + 0.5)],
+                        3,
+                    ),
+                }
+            self._queue_wait_percentiles_updated_at = count
+        stats.update(self._queue_wait_percentiles)
         queues[self._kind] = stats
         transport["managed_queue_overflow_total"] = sum(
             int(item.get("overflow_events", 0)) for item in queues.values()
@@ -141,8 +166,38 @@ class ManagedStreamSet:
             ):
                 if self._closed:
                     return
-                # Skip None sentinel from reconnects
+                # The websocket frame timing ContextVar is scoped to the
+                # producer task. Copy it onto the raw frame before crossing
+                # the queue boundary; consumers run in a different task and
+                # cannot read the producer's ContextVar.
+                try:
+                    from aitos.exchange.connect_raw_dynamic import (
+                        current_ws_frame_timing,
+                    )
+
+                    frame_timing = current_ws_frame_timing()
+                except Exception:
+                    frame_timing = {}
+                if frame_timing and isinstance(data, dict):
+                    data = dict(data)
+                    data["_aitos_ws_frame_timing"] = frame_timing
+
+                # Reconnects invalidate the incremental depth chain. Preserve an
+                # ordered marker for the order-book consumer after dropping any
+                # buffered pre-reconnect diffs.
                 if data is None:
+                    if self._kind == "orderbook":
+                        while not self._queue.empty():
+                            try:
+                                self._queue.get_nowait()
+                                self._queue.task_done()
+                                self._queue_stats["dropped_events"] += 1
+                            except asyncio.QueueEmpty:
+                                break
+                        self._queue.put_nowait(
+                            (None, "__reconnect__", time.monotonic())
+                        )
+                        self._publish_queue_stats()
                     continue
                 queued_at = time.monotonic()
                 try:
@@ -165,6 +220,13 @@ class ManagedStreamSet:
                             self._queue_stats["dropped_events"] += 1
                         except asyncio.QueueEmpty:
                             break
+                    # Depth overflow breaks sequence continuity. Signal the
+                    # consumer to discard its old book before processing the
+                    # newest diff and REST-bootstrapping a fresh snapshot.
+                    if self._kind == "orderbook" and self._queue.maxsize >= 2:
+                        self._queue.put_nowait(
+                            (None, "__reconnect__", time.monotonic())
+                        )
                     # Retry once after the explicit freshness-first drain.
                     try:
                         self._queue.put_nowait((data, stream_name, queued_at))
@@ -211,6 +273,7 @@ class ManagedStreamSet:
         self._queue_stats["queue_wait_max_ms"] = max(
             float(self._queue_stats["queue_wait_max_ms"]), waited_ms
         )
+        self._queue_wait_samples_ms.append(waited_ms)
         self._publish_queue_stats()
         return data, stream_name
 
@@ -240,6 +303,10 @@ class ManagedOrderBookStream:
         self._books: dict[str, LocalOrderBook] = {}
         self._bootstrap_retry_at: dict[str, float] = {}
         self._bootstrap_backoff: dict[str, float] = {}
+        self._last_frame_timing: dict[str, float] = {}
+        self._reconnect_started_at_by_symbol: dict[str, float] = {}
+        self._reconnect_recovery_by_symbol: dict[str, dict[str, float | int]] = {}
+        self._reconnect_count = 0
         self._lock = asyncio.Lock()
 
         def to_stream(symbol: str) -> str:
@@ -311,11 +378,61 @@ class ManagedOrderBookStream:
     async def __aiter__(self) -> ManagedOrderBookStream:
         return self
 
+    def _record_reconnect_recovery(self, symbol: str) -> None:
+        started = self._reconnect_started_at_by_symbol.pop(symbol, None)
+        if started is None:
+            return
+        elapsed_ms = max(0.0, time.monotonic() - started) * 1000.0
+        previous = self._reconnect_recovery_by_symbol.get(symbol, {})
+        self._reconnect_recovery_by_symbol[symbol] = {
+            "count": int(previous.get("count", 0)) + 1,
+            "last_recovery_ms": round(elapsed_ms, 3),
+        }
+
+    def forensics_snapshot(self) -> dict[str, Any]:
+        return {
+            "reconnect_count": self._reconnect_count,
+            "reconnect_recovery_by_symbol": {
+                symbol: {
+                    "count": int(metrics.get("count", 0)),
+                    "last_recovery_ms": metrics.get("last_recovery_ms"),
+                    "pending": symbol in self._reconnect_started_at_by_symbol,
+                }
+                for symbol, metrics in self._reconnect_recovery_by_symbol.items()
+            }
+            | {
+                symbol: {
+                    "count": 0,
+                    "last_recovery_ms": None,
+                    "pending": True,
+                }
+                for symbol in self._reconnect_started_at_by_symbol
+                if symbol not in self._reconnect_recovery_by_symbol
+            },
+            "books": {
+                symbol: book.forensics_snapshot()
+                for symbol, book in self._books.items()
+            },
+        }
+
     async def __anext__(self) -> OrderBookSnapshot:
         while True:
             data, stream_name = await self._stream_set.__anext__()
             if data is None:
+                if stream_name == "__reconnect__":
+                    self._reconnect_count += 1
+                    reconnect_started = time.monotonic()
+                    for symbol in self._symbols:
+                        self._reconnect_started_at_by_symbol[symbol] = reconnect_started
+                    async with self._lock:
+                        # Never expose a pre-disconnect book after reconnect.
+                        # The next diff for each symbol forces a fresh REST seed.
+                        self._books.clear()
+                        self._bootstrap_retry_at.clear()
+                        self._bootstrap_backoff.clear()
                 continue
+            timing = data.get("_aitos_ws_frame_timing", {})
+            self._last_frame_timing = dict(timing) if isinstance(timing, dict) else {}
             symbol = stream_name.split("@", 1)[0].upper()
             async with self._lock:
                 if symbol not in self._symbols:
@@ -357,7 +474,13 @@ class ManagedOrderBookStream:
                     self._bootstrap_backoff[symbol] = min(delay * 2.0, 30.0)
                     continue
             if snapshot is not None:
+                self._record_reconnect_recovery(symbol)
                 return snapshot
+
+    @property
+    def last_frame_timing(self) -> dict[str, float]:
+        """Frame timing copied from the producer task for the latest book."""
+        return dict(self._last_frame_timing)
 
     async def aclose(self) -> None:
         await self._stream_set.aclose()
