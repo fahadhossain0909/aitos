@@ -239,21 +239,33 @@ jobs:
                 exit 1
               }
             done
-            for container in aitos-paper aitos-learning aitos-redis aitos-clickhouse aitos-neo4j; do
+            for container in aitos-learning aitos-redis aitos-clickhouse aitos-neo4j; do
               health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container" 2>/dev/null || echo missing)"
               [[ "$health" == healthy ]] || {
-                echo "::error::Current rollback candidate is not healthy: $container=$health. Refusing deployment."
+                echo "::error::Current rollback infrastructure is not healthy: $container=$health. Refusing deployment."
                 exit 1
               }
             done
-            # Docker health is a liveness signal; independently require the
-            # existing runtime to be strictly ready before replacing it.
-            curl -fsS --connect-timeout 2 --max-time 5 \
-              "http://127.0.0.1:8092/ready?compact=market-data" \
-              | python3 -c 'import json,sys; payload=json.load(sys.stdin); raise SystemExit(0 if payload.get("status") == "healthy" else 1)' || {
-                echo "::error::Current rollback image is live but strict market-data readiness is not healthy. Refusing deployment."
-                exit 1
-              }
+            # The previous image may still carry the older network healthcheck.
+            # Verify its process directly, then require strict readiness on the
+            # independent probe port or the legacy main health-server port.
+            docker exec aitos-paper python3 -c 'import os,sys; cmd=open("/proc/1/cmdline","rb").read(); os.kill(1,0); sys.exit(0 if b"run_paper_trading.py" in cmd else 1)' || {
+              echo "::error::Current rollback Paper process is not live. Refusing deployment."
+              exit 1
+            }
+            rollback_ready=false
+            for port in 8092 8090; do
+              if curl -fsS --connect-timeout 2 --max-time 5 \
+                  "http://127.0.0.1:${port}/ready?compact=market-data" \
+                  | python3 -c 'import json,sys; payload=json.load(sys.stdin); raise SystemExit(0 if payload.get("status") == "healthy" else 1)'; then
+                rollback_ready=true
+                break
+              fi
+            done
+            [[ "$rollback_ready" == true ]] || {
+              echo "::error::Current rollback Paper process is live but strict market-data readiness is not healthy on ports 8092 or 8090. Refusing deployment."
+              exit 1
+            }
             # Remove stale state so a connection failure before the new deploy
             # script starts can never roll back to an older-than-current image.
             rm -f "$HOME/.aitos-staging-previous-image"

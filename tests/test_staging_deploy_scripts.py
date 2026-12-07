@@ -72,3 +72,17 @@ def test_paper_health_server_starts_before_durable_recovery_initialization():
     )
     assert "health_server.register_modules(agents)" in source
     assert "health_server.set_startup_ready(position_recovery_ready)" in source
+
+
+
+def test_rollback_preflight_uses_process_liveness_and_legacy_readiness_fallback():
+    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+        encoding="utf-8"
+    )
+    rollback = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
+
+    assert "docker exec aitos-paper python3 -c" in workflow
+    assert "for container in aitos-learning aitos-redis aitos-clickhouse aitos-neo4j" in workflow
+    assert "for port in 8092 8090" in workflow
+    assert "for port in 8092 8090" in rollback
+    assert "process_live=true" in rollback

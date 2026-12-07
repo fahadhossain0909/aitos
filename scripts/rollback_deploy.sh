@@ -105,22 +105,35 @@ fi
 
 # Docker health is deliberately a process-liveness signal. Require strict
 # application readiness separately so a healthy container cannot mask a
-# degraded rollback runtime.
+# degraded rollback runtime. Port 8090 supports the previous health-server
+# implementation; 8092 is the independent probe on newer images.
+strict_readiness() {
+  local port
+  for port in 8092 8090; do
+    if curl -fsS --connect-timeout 2 --max-time 5 \
+        "http://127.0.0.1:${port}/ready?compact=market-data" \
+        | python3 -c 'import json,sys; raise SystemExit(0 if json.load(sys.stdin).get("status") == "healthy" else 1)'; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 readiness_deadline=$((SECONDS + 300))
 while (( SECONDS < readiness_deadline )); do
-  if readiness_payload="$(curl -fsS --connect-timeout 2 --max-time 5 \
-      "http://127.0.0.1:8092/ready?compact=market-data" 2>/dev/null)"; then
-    if python3 -c 'import json,sys; raise SystemExit(0 if json.load(sys.stdin).get("status") == "healthy" else 1)' <<<"$readiness_payload"; then
-      echo "Rollback immutable image identity, process liveness and strict readiness gates passed."
-      exit 0
-    fi
+  if strict_readiness; then
+    echo "Rollback immutable image identity, process liveness and strict readiness gates passed."
+    exit 0
   fi
   sleep 10
 done
 
 echo "Rollback image identity and process liveness were restored, but strict application readiness did not recover." >&2
-curl -sS --connect-timeout 2 --max-time 5 \
-  "http://127.0.0.1:8092/ready?compact=market-data" >&2 || true
+for port in 8092 8090; do
+  echo "--- readiness diagnostics on port ${port} ---" >&2
+  curl -sS --connect-timeout 2 --max-time 5 \
+    "http://127.0.0.1:${port}/ready?compact=market-data" >&2 || true
+done
 docker compose ps --all
 docker compose logs --tail 150 aitos-paper aitos-learning aitos-storage-maintenance redis-stream-archive
 exit 1
