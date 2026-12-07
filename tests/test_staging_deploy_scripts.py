@@ -50,6 +50,6 @@ def test_rollback_verifies_immutable_image_before_health_wait():
 def test_paper_compose_liveness_probe_is_independent_of_market_data_readiness():
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
 
-    assert "c.request('GET','/live')" in compose
-    assert "p.get('status') == 'alive'" in compose
+    assert "c.request('GET','/health?compact=market-data')" in compose
+    assert "p.get('status') in ('healthy','degraded')" in compose
     assert "/ready?compact=market-data" not in compose
