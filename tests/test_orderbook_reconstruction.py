@@ -186,3 +186,31 @@ def test_truncated_book_requests_rest_rebootstrap_before_depth_becomes_incomplet
     with pytest.raises(OrderBookSequenceError, match="fresh REST bootstrap"):
         book.apply(DepthUpdate(102, 102, 101, ((81.0, 0.0),), (), 1100))
     assert book.forensics_snapshot()["depth_truncations"] == 1
+
+
+def test_orderbook_apply_exposes_per_stage_thread_cpu_and_wall_timings():
+    book = LocalOrderBook("BTCUSDT")
+    book.seed(snapshot(100))
+
+    book.apply(DepthUpdate(101, 101, 100, ((100.5, 2.0),), ((101.5, 3.0),), 1000))
+    metrics = book.forensics_snapshot()
+
+    for key in (
+        "last_apply_seconds",
+        "last_apply_thread_cpu_seconds",
+        "last_depth_event_seconds",
+        "last_depth_event_thread_cpu_seconds",
+        "last_bid_update_seconds",
+        "last_bid_update_thread_cpu_seconds",
+        "last_ask_update_seconds",
+        "last_ask_update_thread_cpu_seconds",
+        "last_snapshot_call_seconds",
+        "last_snapshot_call_thread_cpu_seconds",
+        "last_snapshot_seconds",
+        "last_snapshot_thread_cpu_seconds",
+        "last_bid_sort_seconds",
+        "last_bid_sort_thread_cpu_seconds",
+        "last_ask_sort_seconds",
+        "last_ask_sort_thread_cpu_seconds",
+    ):
+        assert metrics[key] >= 0.0
