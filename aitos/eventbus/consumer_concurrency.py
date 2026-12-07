@@ -250,6 +250,11 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
             async with class_semaphore:
                 async with global_semaphore:
                     wait_ms = (time.perf_counter() - wait_started) * 1000.0
+                    wait_samples = getattr(
+                        self, "_consumer_semaphore_wait_samples_ms", None
+                    )
+                    if wait_samples is not None:
+                        wait_samples.append(wait_ms)
                     _record_consumer_timing(
                         "redis_consumer_semaphore_wait",
                         wait_ms,
