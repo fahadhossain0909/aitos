@@ -2686,6 +2686,7 @@ class OpportunityScanner(AITOSModule):
                 "component_availability": candidate.component_availability,
                 "regime": candidate.regime,
                 "candidate_id": candidate.candidate_id,
+                "market_snapshot_version": candidate.market_snapshot_version,
             },
         )
         await self._evaluate_adl_shadow(candidate)
@@ -2739,7 +2740,14 @@ class OpportunityScanner(AITOSModule):
                 symbol=candidate.symbol,
                 timestamp=timestamp,
                 features=features,
-                source_versions={"scanner": self.version},
+                source_versions={
+                    "scanner": self.version,
+                    "market_state": (
+                        str(candidate.market_snapshot_version)
+                        if candidate.market_snapshot_version is not None
+                        else "unknown"
+                    ),
+                },
                 snapshot_id=candidate.candidate_id,
             )
             result = await asyncio.to_thread(
@@ -2765,6 +2773,7 @@ class OpportunityScanner(AITOSModule):
                         "model_version": result.model_version,
                         "snapshot_id": candidate.candidate_id,
                         "trace_id": candidate.trace_id,
+                        "market_snapshot_version": candidate.market_snapshot_version,
                         "shadow_mode": True,
                         "execution_eligible": False,
                     },
