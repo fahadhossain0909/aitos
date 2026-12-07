@@ -123,7 +123,7 @@ async def test_run_once_leaves_healthy_trades_open(event_bus, risk_engine):
 
 
 @pytest.mark.asyncio
-async def test_run_once_publishes_summary_event(event_bus, risk_engine):
+async def test_run_once_publishes_summary_event(event_bus, risk_engine, monkeypatch):
     executor = FakeExchangeCapableExecutor()
     lifecycle = TradeLifecycle(
         event_bus=event_bus,
@@ -137,22 +137,29 @@ async def test_run_once_publishes_summary_event(event_bus, risk_engine):
     )
     await scheduler.initialize({})
 
-    received = []
+    published_events = []
+    original_publish = event_bus.publish
 
-    async def handler(event):
-        received.append(event)
+    async def capture_publish(event):
+        published_events.append(event)
+        await original_publish(event)
 
-    await event_bus.subscribe("trade.reconciliation_run", handler, group="test")
+    monkeypatch.setattr(event_bus, "publish", capture_publish)
 
     trade = await lifecycle.submit_opportunity(make_opportunity(), make_portfolio())
     executor.mark_filled(trade.tp_order_ids[0])
-    await scheduler.run_once()
+    await asyncio.wait_for(scheduler.run_once(), timeout=5.0)
 
-    assert await _wait_for(lambda: len(received) == 1)
-    assert received[0].payload["trades_checked"] == 1
-    assert received[0].payload["trades_closed"] == 1
+    summary_events = [
+        event
+        for event in published_events
+        if event.topic == "trade.reconciliation_run"
+    ]
+    assert len(summary_events) == 1
+    assert summary_events[0].payload["trades_checked"] == 1
+    assert summary_events[0].payload["trades_closed"] == 1
 
-    await scheduler.shutdown()
+    await asyncio.wait_for(scheduler.shutdown(), timeout=5.0)
 
 
 @pytest.mark.asyncio
