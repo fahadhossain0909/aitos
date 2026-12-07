@@ -279,9 +279,7 @@ async def test_serial_consumer_ack_retry_does_not_requeue_or_overtake(
             )
 
         async def complete():
-            return received == [1, 2] and await no_pending(
-                client, stream, "ack-order"
-            )
+            return received == [1, 2] and await no_pending(client, stream, "ack-order")
 
         await wait_until(complete)
         assert received == [1, 2]
