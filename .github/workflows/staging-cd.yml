@@ -352,16 +352,6 @@ jobs:
                   --workers "$workers" --rounds 20 --timeout 30 | tee -a "$REPORT"
             done
 
-      - name: ${{ inputs.test_profile }} staging paper validation
-        id: staging_soak
-        uses: appleboy/ssh-action@v1.2.5
-        env:
-          SOAK_DURATION_SECONDS: ${{ inputs.test_profile == 'smoke' && '300' || inputs.test_profile == 'standard' && '1800' || '5400' }}
-        with:
-          host: ${{ secrets.DEPLOY_HOST }}
-          username: ${{ secrets.DEPLOY_USER }}
-          key_path: /tmp/aitos_staging_key
-          command_timeout: 100m
       - name: Wait for Paper readiness and persist soak baseline
         id: staging_readiness
         uses: appleboy/ssh-action@v1.2.5
@@ -373,10 +363,10 @@ jobs:
           username: ${{ secrets.DEPLOY_USER }}
           key_path: /tmp/aitos_staging_key
           command_timeout: 15m
-          envs: SOAK_DURATION_SECONDS
+          envs: SOAK_DURATION_SECONDS,SOAK_TEST_PROFILE
           script_path: scripts/staging_soak_readiness.sh
       - name: Run staging soak observation
-        id: staging_soak
+        id: staging_observation
         uses: appleboy/ssh-action@v1.2.5
         env:
           SOAK_TEST_PROFILE: ${{ inputs.test_profile }}
@@ -385,6 +375,7 @@ jobs:
           username: ${{ secrets.DEPLOY_USER }}
           key_path: /tmp/aitos_staging_key
           command_timeout: 100m
+          envs: SOAK_TEST_PROFILE
           script_path: scripts/staging_soak_observation.sh
       - name: Capture staging startup diagnostics
         if: always()
