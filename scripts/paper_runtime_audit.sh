@@ -110,6 +110,17 @@ else
       ttl="$(docker exec -e REDISCLI_AUTH="$REDISCLI_AUTH" aitos-redis redis-cli TTL "$key" 2>/dev/null || echo '?')"
       printf '  type=%-8s ttl=%-8s key=%s\n' "$type" "$ttl" "$key"
     done < <(docker exec -e REDISCLI_AUTH="$REDISCLI_AUTH" aitos-redis redis-cli --scan 2>/dev/null | head -n 50 || true)
+    echo 'Redis client RTT versus server execution attribution:'
+    if [ -f scripts/redis_rtt_server_forensics.sh ]; then
+      REDIS_PASSWORD="$REDIS_PASSWORD" \
+        AITOS_REDIS_CONTAINER=aitos-redis \
+        AITOS_REDIS_APP_CONTAINER=aitos-paper \
+        bash scripts/redis_rtt_server_forensics.sh || {
+          echo 'WARNING: Redis RTT/server-execution diagnostics were partially unavailable.'
+        }
+    else
+      echo 'WARNING: Redis RTT/server-execution forensic helper is missing.'
+    fi
     echo 'Redis diagnostic interpretation:'
     echo '  - Streams are bounded by MAXLEN where configured; XLEN shows actual retained entries.'
     echo '  - evicted_keys/expired_keys help distinguish eviction/expiry from simple retention.'
