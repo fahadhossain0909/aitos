@@ -2608,7 +2608,7 @@ class OpportunityScanner(AITOSModule):
             trace_id=_ACTIVE_SCAN_TRACE_ID.get() or None,
             statistical_forecast=statistical_forecast,
             world_intelligence_shadow=world_intelligence_shadow,
-            market_snapshot_version=live_snapshot_version,
+            market_snapshot_version=market_snapshot_version,
         )
         if amd_mtf_candles:
             object.__setattr__(candidate, "_aitos_mtf_candles", amd_mtf_candles)
