@@ -646,3 +646,45 @@ async def test_ticker_ingress_coalesces_without_iterating_the_queue(monkeypatch)
         f"COIN{index}USDT" for index in range(100)
     }
     assert {event.sequence for event in latest} == set(range(4_900, 5_000))
+
+
+@pytest.mark.asyncio
+async def test_full_protected_queue_drops_without_linear_scan(monkeypatch):
+    from aitos.market_data.backpressure import _IndexedDeque
+
+    gateway = MarketDataGateway(
+        "binance",
+        "usd_m_futures",
+        lambda _: None,
+        GatewayConfig(queue_capacity=2),
+    )
+    gateway.begin_connect()
+    gateway.mark_connected()
+    for sequence in range(2):
+        assert gateway.accept(
+            _event(
+                MarketSource.WEBSOCKET,
+                sequence=sequence,
+                event_type=MarketEventType.BOOK_DELTA,
+                symbol="BTCUSDT",
+            )
+        )
+
+    def unexpected_iteration(_queue):
+        raise AssertionError("protected-event overflow must not scan the queue")
+
+    monkeypatch.setattr(_IndexedDeque, "__iter__", unexpected_iteration)
+    assert not gateway.accept(
+        _event(
+            MarketSource.WEBSOCKET,
+            sequence=2,
+            event_type=MarketEventType.TRADE,
+            symbol="BTCUSDT",
+        )
+    )
+    assert gateway.queue.qsize() == 2
+    assert gateway.queue.stats.dropped == 1
+    assert [
+        gateway.queue.get_nowait().sequence,
+        gateway.queue.get_nowait().sequence,
+    ] == [0, 1]
