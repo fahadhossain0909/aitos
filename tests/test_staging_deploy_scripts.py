@@ -15,15 +15,19 @@ def test_staging_deployment_reserves_cpu_headroom_for_scanner_runtime():
     assert "AITOS_SCANNER_CPU_WORKERS=1" in script
 
 
-def test_staging_rollback_preflight_requires_a_healthy_current_image():
+def test_staging_rollback_preflight_requires_immutable_image_and_explicit_degraded_override():
     workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
         encoding="utf-8"
     )
 
-    assert "Verified healthy rollback target" in workflow
+    assert "allow_degraded_previous_paper:" in workflow
+    assert "default: false" in workflow
     assert 'docker image inspect "$previous_image"' in workflow
     assert '[[ "$health" == healthy ]]' in workflow
-    assert "Refusing deployment." in workflow
+    assert "ALLOW_DEGRADED_PREVIOUS_PAPER" in workflow
+    assert '[[ "${ALLOW_DEGRADED_PREVIOUS_PAPER:-false}" == "true" ]]' in workflow
+    assert "Explicit degraded-baseline override accepted" in workflow
+    assert "rollback cannot be represented as a healthy service recovery" in workflow
     assert "http://127.0.0.1:8092/ready?compact=market-data" in workflow
 
 
