@@ -72,3 +72,33 @@ def test_client_host_resource_snapshot_is_explicitly_optional():
     snapshot = concurrent_benchmark._read_client_host_resources()
     assert isinstance(snapshot, dict)
     assert all(key.startswith("client_") for key in snapshot)
+
+
+
+def test_resource_counter_deltas_are_calculated_per_elapsed_second():
+    samples = [
+        {
+            "elapsed_seconds": 1.0,
+            "server_system_events_cumulative": {"DiskReadBytes": 100},
+        },
+        {
+            "elapsed_seconds": 3.0,
+            "server_system_events_cumulative": {"DiskReadBytes": 500},
+        },
+        {
+            "elapsed_seconds": 5.0,
+            "server_system_events_cumulative": {"DiskReadBytes": 900},
+        },
+    ]
+
+    concurrent_benchmark._add_counter_deltas(samples)
+
+    assert samples[0].get("server_system_events_delta") is None
+    assert samples[1]["server_system_events_delta"]["DiskReadBytes"] == {
+        "delta": 400.0,
+        "per_second": 200.0,
+    }
+    assert samples[2]["server_system_events_delta"]["DiskReadBytes"] == {
+        "delta": 400.0,
+        "per_second": 200.0,
+    }
