@@ -129,6 +129,7 @@ The canonical market persistence sink and Market OS telemetry already batch elig
 
 ### P1 — Scanner and feature-state redesign
 - [x] Publish immutable, versioned per-symbol market snapshots for scanner feature input capture; risk/execution consumers still need migration and audit.
+- [x] Carry the WebSocket snapshot version into scanner candidates and rejection/audit metadata; REST fallback candidates do not claim a live snapshot version.
 - [ ] Separate market-state freshness from funding/OI/kline context freshness.
 - [x] Centralize REST recovery per symbol/resource, coalesce concurrent requests and keep REST values out of canonical live state.
 - [x] Add content-addressed feature-bundle caching for identical WebSocket snapshots and include previous AMT profile in the cache identity.
