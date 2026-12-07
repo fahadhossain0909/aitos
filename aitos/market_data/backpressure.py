@@ -105,6 +105,14 @@ class _IndexedDeque(Generic[T]):
         self._forget(token, item)
         return item
 
+    def token_for(self, item: T) -> int:
+        tokens = self._tokens_by_identity[id(item)]
+        return tokens if isinstance(tokens, int) else next(reversed(tokens))
+
+    def __getitem__(self, index: int | slice):
+        # Compatibility for diagnostics/tests that inspect the underlying queue.
+        return list(self._items.values())[index]
+
     def __iter__(self):
         return iter(self._items.values())
 
@@ -227,6 +235,24 @@ class BoundedMarketQueue(Generic[T]):
         hash(item_key)  # Fail clearly for unsupported, unhashable coalescing keys.
         replaceable = can_replace or (lambda _queued: True)
         existing = self._coalesced_by_key.get(item_key)
+        if existing is None:
+            # Compatibility for callers that inserted an item with put_nowait
+            # before switching to keyed coalescing. Normal gateway ticker
+            # ingress indexes its first item, so subsequent hot-path updates
+            # never enter this bounded one-time discovery scan.
+            existing_item = next(
+                (
+                    queued
+                    for queued in self._queue._queue
+                    if replaceable(queued) and key(queued) == item_key
+                ),
+                None,
+            )
+            if existing_item is not None:
+                existing = (
+                    existing_item,
+                    self._queue._queue.token_for(existing_item),
+                )
         if existing is not None and replaceable(existing[0]):
             existing_item, existing_token = existing
             self._queue._queue.remove_token(existing_token)
