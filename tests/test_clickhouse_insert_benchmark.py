@@ -1,10 +1,12 @@
 from datetime import datetime
+from threading import Barrier
 
 from scripts.benchmark_clickhouse_insert_modes import (
     _make_batch,
     _percentile,
     _summary,
 )
+from scripts import benchmark_clickhouse_concurrent_load as concurrent_benchmark
 
 
 def test_percentile_interpolates_between_observations():
@@ -34,3 +36,28 @@ def test_benchmark_batch_is_deterministic_except_for_timestamp():
     first = _make_batch(7, 2)
     second = _make_batch(7, 2)
     assert [row[:2] + row[3:] for row in first] == [row[:2] + row[3:] for row in second]
+
+
+def test_concurrent_benchmark_runs_both_insert_modes_at_the_same_time(monkeypatch):
+    rendezvous = Barrier(2, timeout=2)
+    calls = []
+
+    def fake_run_mode(config, table, **kwargs):
+        rendezvous.wait()
+        calls.append((table, kwargs["async_insert"]))
+        return {"mode": "durable_async_insert" if kwargs["async_insert"] else "client_bulk_insert"}
+
+    monkeypatch.setattr(concurrent_benchmark, "_run_mode", fake_run_mode)
+    result = concurrent_benchmark._run_concurrent(
+        {}, "bulk_table", "async_table",
+        rounds=2, batch_size=10, workers=1, timeout=1.0,
+    )
+
+    assert set(calls) == {("bulk_table", False), ("async_table", True)}
+    assert set(result) == {"client_bulk_insert", "durable_async_insert"}
+
+
+def test_client_host_resource_snapshot_is_explicitly_optional():
+    snapshot = concurrent_benchmark._read_client_host_resources()
+    assert isinstance(snapshot, dict)
+    assert all(key.startswith("client_") for key in snapshot)
