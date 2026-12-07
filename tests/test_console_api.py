@@ -250,7 +250,6 @@ async def test_research_plan_rejects_invalid_or_duplicate_inputs(query):
         assert (await client.get("/console/v1/research/plan?" + query)).status == 400
 
 
-
 @pytest.mark.asyncio
 async def test_console_snapshot_tracks_modules_added_after_routes_register():
     modules = []
@@ -271,9 +270,7 @@ async def test_console_snapshot_tracks_modules_added_after_routes_register():
 
     assert response.status == 200
     assert body["connected"] is True
-    assert body["modules"] == [
-        {"name": "late-market-module", "status": "healthy"}
-    ]
+    assert body["modules"] == [{"name": "late-market-module", "status": "healthy"}]
     module.health_check.assert_awaited_once()
 
 

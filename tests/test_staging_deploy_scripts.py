@@ -82,7 +82,10 @@ def test_rollback_preflight_uses_process_liveness_and_legacy_readiness_fallback(
     rollback = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
 
     assert "docker exec aitos-paper python3 -c" in workflow
-    assert "for container in aitos-learning aitos-redis aitos-clickhouse aitos-neo4j" in workflow
+    assert (
+        "for container in aitos-learning aitos-redis aitos-clickhouse aitos-neo4j"
+        in workflow
+    )
     assert "for port in 8092 8090" in workflow
     assert "for port in 8092 8090" in rollback
     assert "process_live=true" in rollback
