@@ -65,6 +65,7 @@ def test_audit_shell_helpers_pass_bash_syntax_check():
         return
     for relative in (
         "scripts/paper_runtime_audit.sh",
+        "scripts/redis_rtt_server_forensics.sh",
         "scripts/clickhouse_runtime_forensics.sh",
     ):
         subprocess.run([bash, "-n", str(ROOT / relative)], check=True)
@@ -79,3 +80,27 @@ def test_staging_deploy_requires_sustained_soak_profile():
     assert "standard|extended" in deploy
     assert "5-minute smoke profile" in deploy
     assert "TEST_PROFILE" in workflow
+
+
+def test_redis_forensics_measures_from_paper_container_and_reads_server_execution():
+    script = (ROOT / "scripts" / "redis_rtt_server_forensics.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "AITOS_REDIS_APP_CONTAINER" in script
+    assert 'docker exec -i -e REDIS_PASSWORD="$REDIS_PASSWORD"' in script
+    assert "redis.Redis(" in script
+    assert "INFO commandstats" in script
+    assert "LATENCY HISTOGRAM XADD" in script
+    assert "SLOWLOG GET 128" in script
+
+
+def test_startup_readiness_logs_http_status_and_unhealthy_modules_without_json_traceback():
+    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+        encoding="utf-8"
+    )
+    startup = workflow.split("=== WAITING FOR PAPER STARTUP", 1)[1].split(
+        "=== EXACT IMAGE IDENTITY ===", 1
+    )[0]
+    assert "READY_HTTP=" in startup
+    assert "unhealthy_modules=" in startup
+    assert "curl -fsS" not in startup
