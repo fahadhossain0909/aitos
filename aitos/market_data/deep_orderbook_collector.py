@@ -19,18 +19,26 @@ class DeepOrderBookCollector:
         symbols: tuple[str, ...] = tuple(sorted(DEEP_SYMBOLS)),
         queue_capacity: int = 20_000,
         retry_delay_seconds: float = 0.5,
+        batch_size: int = 250,
+        batch_wait_seconds: float = 0.01,
+        shutdown_timeout_seconds: float = 30.0,
     ) -> None:
         self._adapter = adapter
         self._store = store
         self._symbols = tuple(s.upper() for s in symbols if s.upper() in DEEP_SYMBOLS)
         self._queue: asyncio.Queue[MarketEvent] = asyncio.Queue(maxsize=queue_capacity)
         self._retry_delay = max(0.1, retry_delay_seconds)
+        self._batch_size = max(1, batch_size)
+        self._batch_wait = max(0.0, batch_wait_seconds)
+        self._shutdown_timeout = max(0.0, shutdown_timeout_seconds)
         self._producer: asyncio.Task | None = None
         self._writer: asyncio.Task | None = None
         self._running = False
         self._received = 0
         self._queued = 0
         self._persist_errors = 0
+        self._persisted_batches = 0
+        self._shutdown_dropped = 0
 
     async def start(self) -> None:
         if self._running or not self._symbols:
@@ -44,14 +52,23 @@ class DeepOrderBookCollector:
 
     async def stop(self) -> None:
         self._running = False
-        for task in (self._producer, self._writer):
-            if task is not None:
-                task.cancel()
-        tasks = [task for task in (self._producer, self._writer) if task is not None]
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        producer = self._producer
+        if producer is not None:
+            producer.cancel()
+            await asyncio.gather(producer, return_exceptions=True)
         self._producer = None
-        self._writer = None
+
+        writer = self._writer
+        if writer is not None:
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(writer), timeout=self._shutdown_timeout
+                )
+            except asyncio.TimeoutError:
+                self._shutdown_dropped += self._queue.qsize()
+                writer.cancel()
+                await asyncio.gather(writer, return_exceptions=True)
+            self._writer = None
 
     async def _produce(self) -> None:
         stream = self._adapter.stream_order_book_deltas
@@ -69,20 +86,41 @@ class DeepOrderBookCollector:
                 await asyncio.sleep(self._retry_delay)
 
     async def _write(self) -> None:
-        while self._running:
-            event = await self._queue.get()
+        while self._running or not self._queue.empty():
             try:
-                while self._running:
+                first = await asyncio.wait_for(
+                    self._queue.get(), timeout=max(self._batch_wait, 0.01)
+                )
+            except asyncio.TimeoutError:
+                continue
+            batch = [first]
+            deadline = asyncio.get_running_loop().time() + self._batch_wait
+            while len(batch) < self._batch_size:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+                try:
+                    batch.append(
+                        await asyncio.wait_for(self._queue.get(), timeout=remaining)
+                    )
+                except asyncio.TimeoutError:
+                    break
+
+            try:
+                while True:
                     try:
-                        await self._store.persist(event)
+                        await self._store.persist_many(batch)
+                        self._persisted_batches += 1
                         break
                     except asyncio.CancelledError:
+                        self._shutdown_dropped += len(batch)
                         raise
                     except Exception:
                         self._persist_errors += 1
                         await asyncio.sleep(self._retry_delay)
             finally:
-                self._queue.task_done()
+                for _ in batch:
+                    self._queue.task_done()
 
     def snapshot(self) -> dict[str, int | bool | list[str]]:
         deep = self._store.snapshot()
@@ -94,5 +132,8 @@ class DeepOrderBookCollector:
             "received": self._received,
             "queued": self._queued,
             "persist_errors": self._persist_errors,
+            "persisted_batches": self._persisted_batches,
+            "batch_size": self._batch_size,
+            "shutdown_dropped": self._shutdown_dropped,
             **deep,
         }
