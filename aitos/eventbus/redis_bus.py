@@ -161,6 +161,7 @@ class EventBus(AITOSModule):
         self._publish_retry_samples_ms: deque[float] = deque(maxlen=2048)
         self._publish_batch_sizes: deque[int] = deque(maxlen=2048)
         self._consumer_read_samples_ms: deque[float] = deque(maxlen=2048)
+        self._consumer_semaphore_wait_samples_ms: deque[float] = deque(maxlen=2048)
         self._consumer_handler_samples_ms: deque[float] = deque(maxlen=2048)
         self._consumer_handler_completion_samples_ms: deque[float] = deque(maxlen=2048)
         self._consumer_ack_samples_ms: deque[float] = deque(maxlen=2048)
@@ -216,6 +217,9 @@ class EventBus(AITOSModule):
                 "consumer": {
                     "read_latency": self._sample_summary(
                         self._consumer_read_samples_ms
+                    ),
+                    "semaphore_wait": self._sample_summary(
+                        self._consumer_semaphore_wait_samples_ms
                     ),
                     "handler_latency": self._sample_summary(
                         self._consumer_handler_samples_ms
