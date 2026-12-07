@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import threading
 import time
 import uuid
@@ -21,7 +20,6 @@ from typing import Any
 
 from scripts.benchmark_clickhouse_insert_modes import (
     _client_config,
-    _make_batch,
     _new_client,
     _run_mode,
 )
@@ -49,16 +47,19 @@ def _read_client_host_resources() -> dict[str, Any]:
 
 
 def _sample_server_resources(config: dict[str, Any], stop: threading.Event,
-                             samples: list[dict[str, Any]], interval: float) -> None:
+                             samples: list[dict[str, Any]], interval: float,
+                             workload_started: float) -> None:
     """Collect server-side metrics on an independent connection during inserts."""
     client = None
     try:
         client = _new_client(config)
         while not stop.is_set():
-            started = time.monotonic()
+            sampled_monotonic = time.monotonic()
             sample: dict[str, Any] = {
                 "sampled_at": datetime.now(timezone.utc).isoformat(),
-                "elapsed_seconds": round(started, 3),
+                "elapsed_seconds": round(
+                    max(0.0, sampled_monotonic - workload_started), 3
+                ),
                 "client_host": _read_client_host_resources(),
             }
             try:
@@ -86,11 +87,14 @@ def _sample_server_resources(config: dict[str, Any], stop: threading.Event,
             except Exception as exc:
                 sample["server_events_error"] = str(exc)[:240]
             samples.append(sample)
-            remaining = max(0.0, interval - (time.monotonic() - started))
+            remaining = max(0.0, interval - (time.monotonic() - sampled_monotonic))
             stop.wait(remaining)
     except Exception as exc:
         samples.append({
             "sampled_at": datetime.now(timezone.utc).isoformat(),
+            "elapsed_seconds": round(
+                max(0.0, time.monotonic() - workload_started), 3
+            ),
             "sampler_error": str(exc)[:300],
         })
     finally:
@@ -164,9 +168,10 @@ def main() -> int:
     tables = [bulk_table, async_table]
     stop = threading.Event()
     samples: list[dict[str, Any]] = []
+    workload_started = time.monotonic()
     sampler = threading.Thread(
         target=_sample_server_resources,
-        args=(config, stop, samples, args.sample_interval),
+        args=(config, stop, samples, args.sample_interval, workload_started),
         name="clickhouse-resource-sampler",
         daemon=True,
     )
@@ -174,14 +179,14 @@ def main() -> int:
         for table in tables:
             client.command(create_sql.format(table=table))
         rounds = max(args.rounds, (args.rows + args.batch_size - 1) // args.batch_size)
+        workload_started = time.monotonic()
         sampler.start()
-        started = time.monotonic()
         results = _run_concurrent(
             config, bulk_table, async_table, rounds=rounds,
             batch_size=args.batch_size, workers=args.workers_per_mode,
             timeout=args.timeout,
         )
-        elapsed = time.monotonic() - started
+        elapsed = time.monotonic() - workload_started
         stop.set()
         sampler.join(timeout=max(5.0, args.sample_interval * 2))
         expected = rounds * args.batch_size
