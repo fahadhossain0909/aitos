@@ -65,6 +65,7 @@ jobs:
           AITOS_VPS_ENABLED: ${{ vars.AITOS_VPS_ENABLED }}
           DEPLOYMENT_MODE: ${{ inputs.deployment_mode }}
           IMAGE_DIGEST: ${{ inputs.image_digest }}
+          TEST_PROFILE: ${{ inputs.test_profile }}
         run: |
           set -euo pipefail
           echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -83,6 +84,19 @@ jobs:
               echo "Image publication only; deploy-and-audit remains disabled and the VPS will not be contacted."
               ;;
             deploy)
+              case "${TEST_PROFILE:-}" in
+                standard|extended)
+                  echo "Staging deployment requires a sustained soak (30 or 90 minutes); profile=$TEST_PROFILE."
+                  ;;
+                smoke)
+                  echo "::error::The 5-minute smoke profile is diagnostic only and cannot be used for an accepted staging deployment. Choose standard or extended."
+                  exit 1
+                  ;;
+                *)
+                  echo "::error::Invalid staging test_profile: ${TEST_PROFILE:-<empty>}."
+                  exit 1
+                  ;;
+              esac
               if [[ ! "${IMAGE_DIGEST:-}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
                 echo "::error::deployment_mode=deploy requires a previously published sha256 image_digest. Publish first, inspect the digest and rollback target, then dispatch again."
                 exit 1
