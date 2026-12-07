@@ -46,14 +46,24 @@ PENDING_RECLAIM_SCAN_INTERVAL_SECONDS = 5.0
 LIVE_CONSUMER_CLEANUP_INTERVAL_SECONDS = 30.0
 
 
-def _process_consumer_semaphore() -> asyncio.Semaphore:
-    """Return one concurrency budget shared by every consumer on this loop."""
+def _process_consumer_semaphores(
+    concurrency_class: str,
+) -> tuple[asyncio.Semaphore, asyncio.Semaphore]:
+    """Return class-reserved and process-wide consumer budgets for this loop."""
+    if concurrency_class not in {"default", "critical"}:
+        raise ValueError("concurrency_class must be 'default' or 'critical'")
     loop = asyncio.get_running_loop()
-    semaphore = getattr(loop, "_aitos_consumer_semaphore", None)
-    if semaphore is None:
-        semaphore = asyncio.Semaphore(consumer_concurrency())
-        setattr(loop, "_aitos_consumer_semaphore", semaphore)
-    return semaphore
+    semaphores = getattr(loop, "_aitos_consumer_semaphores", None)
+    if semaphores is None:
+        total = consumer_concurrency()
+        reserved = max(1, total // 4)
+        semaphores = {
+            "global": asyncio.Semaphore(total),
+            "critical": asyncio.Semaphore(reserved),
+            "default": asyncio.Semaphore(max(1, total - reserved)),
+        }
+        setattr(loop, "_aitos_consumer_semaphores", semaphores)
+    return semaphores[concurrency_class], semaphores["global"]
 
 
 def consumer_concurrency() -> int:
@@ -214,32 +224,36 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
         live_only: bool = False,
         start_id: str = "0",
         max_in_flight: int = 1,
+        concurrency_class: str = "default",
     ) -> None:
         streams_seen: set[str] = set()
         stream_tasks: dict[str, asyncio.Task] = {}
         from aitos.config.tuning import load_tuning_settings
 
         batch_size = load_tuning_settings().event_bus.consumer_batch_size
-        # A semaphore per subscription multiplies the configured process
-        # budget by the number of topics. Share one loop-scoped budget across
-        # all EventBus consumer loops instead.
-        semaphore = _process_consumer_semaphore()
+        # The global semaphore caps total concurrency. A separate class
+        # budget reserves a portion for latency-critical state consumers so
+        # bulk ClickHouse persistence cannot occupy every process slot.
+        class_semaphore, global_semaphore = _process_consumer_semaphores(
+            concurrency_class
+        )
 
         async def _process_entry(
             stream_key: str, entry_id: Any, fields: dict[str, Any]
         ) -> None:
             wait_started = time.perf_counter()
-            async with semaphore:
-                wait_ms = (time.perf_counter() - wait_started) * 1000.0
-                _record_consumer_timing(
-                    "redis_consumer_semaphore_wait",
-                    wait_ms,
-                    stream=stream_key,
-                    group=group,
-                )
-                await self._process_message(
-                    stream_key, entry_id, fields, group, handler
-                )
+            async with class_semaphore:
+                async with global_semaphore:
+                    wait_ms = (time.perf_counter() - wait_started) * 1000.0
+                    _record_consumer_timing(
+                        "redis_consumer_semaphore_wait",
+                        wait_ms,
+                        stream=stream_key,
+                        group=group,
+                    )
+                    await self._process_message(
+                        stream_key, entry_id, fields, group, handler
+                    )
 
         async def consume_stream(stream_topic: str) -> None:
             stream_key = f"stream:{stream_topic}"
