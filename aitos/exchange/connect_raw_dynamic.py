@@ -76,6 +76,7 @@ async def connect_raw_dynamic(
         disconnect_error_type: str | None = None
         disconnect_error: str | None = None
         connection_started_monotonic: float | None = None
+        lifecycle_timeout = None
         try:
             started_at = _now_iso()
             connection_started_monotonic = asyncio.get_running_loop().time()
@@ -292,7 +293,36 @@ async def connect_raw_dynamic(
                 )
             raise
         except (TimeoutError, asyncio.TimeoutError) as exc:
-            if lifecycle_timeout.expired():
+            if ws is None:
+                termination_class = "connect_failure"
+                disconnect_error_type = type(exc).__name__
+                disconnect_error = str(exc)[:500]
+                adapter._ws_transport.update(
+                    {
+                        "state": "error",
+                        "last_close_at": _now_iso(),
+                        "last_disconnect_class": termination_class,
+                        "last_error_type": disconnect_error_type,
+                        "last_error": disconnect_error,
+                    }
+                )
+                adapter._ws_transport["connection_failure_count"] = (
+                    int(adapter._ws_transport.get("connection_failure_count", 0)) + 1
+                )
+                stream_stats["connection_failure_count"] = (
+                    int(stream_stats.get("connection_failure_count", 0)) + 1
+                )
+                logger.error(
+                    "Binance managed websocket connection timed out",
+                    extra={
+                        "aitos_extra": {
+                            "stage": "connect_timeout",
+                            "label": label,
+                            "error_type": disconnect_error_type,
+                        }
+                    },
+                )
+            elif lifecycle_timeout is not None and lifecycle_timeout.expired():
                 termination_class = "lifecycle_rotation"
                 adapter._ws_transport.update(
                     {
@@ -462,7 +492,7 @@ async def connect_raw_dynamic(
                     stream_stats["recv_timeout_count"] = (
                         int(stream_stats.get("recv_timeout_count", 0)) + 1
                     )
-                if "keepalive ping timeout" in disconnect_error.lower():
+                if "keepalive ping timeout" in (disconnect_error or "").lower():
                     transport["ping_timeout_count"] = (
                         int(transport["ping_timeout_count"]) + 1
                     )
