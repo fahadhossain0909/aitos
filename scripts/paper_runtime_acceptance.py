@@ -143,9 +143,18 @@ def evaluate(
     diagnostics: list[dict[str, Any]],
     runtime_events: list[dict[str, Any]],
     redis_groups: list[dict[str, Any]] | None = None,
+    *,
+    http_status: str = "200",
 ) -> tuple[list[str], list[str]]:
     blockers: list[str] = []
     notes: list[str] = []
+    if health.get("status") != "healthy":
+        blockers.append(
+            f"health endpoint reports {health.get('status', 'missing')!r}; "
+            "strict readiness requires 'healthy'"
+        )
+    if str(http_status) != "200":
+        blockers.append(f"health endpoint HTTP status {http_status}; expected 200")
     minimum_samples = int(os.getenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "100"))
     min_core_symbol_samples = int(
         os.getenv("AITOS_ACCEPTANCE_MIN_CORE_SYMBOL_SAMPLES", "20")
@@ -543,17 +552,16 @@ def main() -> int:
     if not isinstance(health, dict):
         print("BLOCKER: health response is not a JSON object")
         return 2
-    health_status = health.get("status")
     diagnostics = _records(args.diagnostics, "paper signal diagnostics")
     runtime_events = _records(args.runtime_log)
     redis_groups, redis_error = _redis_group_metrics()
-    blockers, notes = evaluate(health, diagnostics, runtime_events, redis_groups)
-    if health_status != "healthy":
-        blockers.append(
-            f"health endpoint reports {health_status!r}; strict readiness requires 'healthy'"
-        )
-    if str(args.http_status) != "200":
-        blockers.append(f"health endpoint HTTP status {args.http_status}; expected 200")
+    blockers, notes = evaluate(
+        health,
+        diagnostics,
+        runtime_events,
+        redis_groups,
+        http_status=str(args.http_status),
+    )
     if redis_error:
         blockers.append(f"Redis consumer-group telemetry unavailable: {redis_error}")
     print("=== Market-data runtime acceptance gate ===")
