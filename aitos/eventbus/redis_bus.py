@@ -490,9 +490,7 @@ class EventBus(AITOSModule):
             "pending_count": pending_count,
             "pending_count_exact": pending_count_exact,
             "oldest_unread_age_seconds": round(oldest_unread_ms / 1000.0, 3),
-            "oldest_pending_idle_seconds": round(
-                oldest_pending_idle_ms / 1000.0, 3
-            ),
+            "oldest_pending_idle_seconds": round(oldest_pending_idle_ms / 1000.0, 3),
             "max_age_seconds": round(max_age_ms / 1000.0, 3),
         }
 
