@@ -530,3 +530,31 @@ async def test_health_snapshot_discards_inflight_registry_refresh():
     await server._refresh_health_snapshot()
     snapshot = server._health_snapshot or []
     assert {item["module_id"] for item in snapshot} == {"core", "late-module"}
+
+
+@pytest.mark.asyncio
+async def test_readiness_recovers_after_unhealthy_dependency_recovers():
+    module = FakeModule("event-bus", ModuleStatus.UNHEALTHY)
+    server = HealthServer([module])
+    client = TestClient(TestServer(server._build_app()))
+    await client.start_server()
+    await wait_for_health_snapshot(server)
+
+    degraded = await client.get("/ready")
+    degraded_payload = await degraded.json()
+    assert degraded.status == 503
+    assert degraded_payload["status"] == "degraded"
+
+    module._status = ModuleStatus.HEALTHY
+    server._health_refresh_requested.set()
+    for _ in range(50):
+        recovered = await client.get("/ready")
+        payload = await recovered.json()
+        if recovered.status == 200:
+            break
+        await asyncio.sleep(0.02)
+
+    assert recovered.status == 200
+    assert payload["status"] == "healthy"
+    assert module.health_checks >= 2
+    await client.close()
