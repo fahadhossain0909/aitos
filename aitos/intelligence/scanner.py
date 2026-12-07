@@ -1398,7 +1398,7 @@ class OpportunityScanner(AITOSModule):
                 )
             )
         )
-        key = (
+        key_components = (
             candle_signature,
             trade_signature,
             book_signature,
@@ -1411,18 +1411,37 @@ class OpportunityScanner(AITOSModule):
         )
         lock = self._feature_bundle_locks.setdefault(symbol, asyncio.Lock())
         async with lock:
+            # The previous session profile is a real AMT input. Read it only
+            # after acquiring the symbol lock and include its immutable content
+            # in the cache identity, otherwise an unchanged feed snapshot could
+            # reuse a bundle computed against an older value-area profile.
+            previous_profile = self._last_amt_profile.get(symbol)
+            previous_profile_signature = (
+                None
+                if previous_profile is None
+                else (
+                    previous_profile.bins,
+                    previous_profile.poc,
+                    previous_profile.vah,
+                    previous_profile.val,
+                    previous_profile.high,
+                    previous_profile.low,
+                    previous_profile.total_volume,
+                    previous_profile.value_area_volume,
+                    previous_profile.value_area_pct,
+                )
+            )
+            key = (*key_components, previous_profile_signature)
             cached = self._feature_bundle_cache.get(symbol)
             if cached is not None and cached[0] == key:
                 self._feature_bundle_cache_hits += 1
                 return cached[1]
-            # Read the previous profile after acquiring the per-symbol lock:
-            # another concurrent scan may just have advanced the profile.
             args = (
                 klines,
                 trades,
                 max(100, self._trade_lookback),
                 order_book,
-                self._last_amt_profile.get(symbol),
+                previous_profile,
                 tick_size,
                 self._amt_value_area_pct,
                 self._amt_ib_minutes,
