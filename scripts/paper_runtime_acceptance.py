@@ -533,6 +533,7 @@ def main() -> int:
     parser.add_argument("--health", required=True, type=Path)
     parser.add_argument("--diagnostics", required=True, type=Path)
     parser.add_argument("--runtime-log", required=True, type=Path)
+    parser.add_argument("--http-status", default="200")
     args = parser.parse_args()
     try:
         health = json.loads(args.health.read_text(encoding="utf-8"))
@@ -542,10 +543,19 @@ def main() -> int:
     if not isinstance(health, dict):
         print("BLOCKER: health response is not a JSON object")
         return 2
+    if health.get("status") != "healthy":
+        print(
+            "BLOCKER: health endpoint reports "
+            f"{health.get('status', 'missing')!r}; strict readiness requires 'healthy'"
+        )
     diagnostics = _records(args.diagnostics, "paper signal diagnostics")
     runtime_events = _records(args.runtime_log)
     redis_groups, redis_error = _redis_group_metrics()
     blockers, notes = evaluate(health, diagnostics, runtime_events, redis_groups)
+    if str(args.http_status) != "200":
+        blockers.append(
+            f"health endpoint HTTP status {args.http_status}; expected 200"
+        )
     if redis_error:
         blockers.append(f"Redis consumer-group telemetry unavailable: {redis_error}")
     print("=== Market-data runtime acceptance gate ===")
