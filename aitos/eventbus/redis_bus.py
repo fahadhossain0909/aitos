@@ -545,6 +545,8 @@ class EventBus(AITOSModule):
         and clears abandoned PEL ownership; ``recover_pending=True`` preserves an
         existing group's cursor and reclaims pending entries after restart.
         """
+        if concurrency_class not in {"default", "critical"}:
+            raise ValueError("concurrency_class must be 'default' or 'critical'")
         self._require_initialized()
         if (
             isinstance(max_in_flight, bool)
