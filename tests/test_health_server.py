@@ -91,6 +91,7 @@ async def test_health_endpoint_returns_503_when_any_module_unhealthy():
     server = HealthServer(modules)
     client = TestClient(TestServer(server._build_app()))
     await client.start_server()
+    await wait_for_health_snapshot(server)
 
     resp = await client.get("/health")
     body = await resp.json()
@@ -111,6 +112,7 @@ async def test_health_endpoint_returns_200_when_only_degraded():
     server = HealthServer(modules)
     client = TestClient(TestServer(server._build_app()))
     await client.start_server()
+    await wait_for_health_snapshot(server)
 
     resp = await client.get("/health")
     body = await resp.json()
@@ -131,6 +133,7 @@ async def test_readiness_endpoint_returns_503_when_any_module_is_degraded():
     server = HealthServer(modules)
     client = TestClient(TestServer(server._build_app()))
     await client.start_server()
+    await wait_for_health_snapshot(server)
 
     health = await client.get("/health")
     health_body = await health.json()
@@ -156,6 +159,7 @@ async def test_health_endpoint_includes_module_details():
     server = HealthServer(modules)
     client = TestClient(TestServer(server._build_app()))
     await client.start_server()
+    await wait_for_health_snapshot(server)
 
     resp = await client.get("/health")
     body = await resp.json()
@@ -175,6 +179,7 @@ async def test_metrics_endpoint_returns_prometheus_text_format():
     server = HealthServer(modules)
     client = TestClient(TestServer(server._build_app()))
     await client.start_server()
+    await wait_for_health_snapshot(server)
 
     resp = await client.get("/metrics")
     text = await resp.text()
@@ -192,6 +197,7 @@ async def test_metrics_endpoint_marks_unhealthy_module_as_zero():
     server = HealthServer(modules)
     client = TestClient(TestServer(server._build_app()))
     await client.start_server()
+    await wait_for_health_snapshot(server)
 
     resp = await client.get("/metrics")
     text = await resp.text()
@@ -312,6 +318,7 @@ async def test_compact_market_data_health_probe_omits_large_unrelated_module_det
     server = HealthServer(modules)
     client = TestClient(TestServer(server._build_app()))
     await client.start_server()
+    await wait_for_health_snapshot(server)
 
     response = await client.get("/health?compact=market-data")
     payload = await response.json()
