@@ -994,13 +994,14 @@ class OpportunityScanner(AITOSModule):
                         extra={"aitos_extra": {"symbol": trade.symbol}},
                     )
 
-
     async def accept_live_order_book(self, book):
         await self._live_cache.accept_live_order_book(book)
         collector = getattr(self, "_aitos_symbol_telemetry_collector", None)
         if collector is not None:
             try:
-                depth = len(getattr(book, "bids", ())) + len(getattr(book, "asks", ()))
+                depth = len(getattr(book, "bids", ())) + len(
+                    getattr(book, "asks", ())
+                )
                 collector.record_book_depth(book.symbol, depth)
             except (AttributeError, TypeError, ValueError):
                 logger.debug(
@@ -1122,9 +1123,7 @@ class OpportunityScanner(AITOSModule):
         consumer_task = getattr(self._financial_ml_subscription, "_task", None)
         return {
             "financial_ml_consumer": {
-                "active": bool(
-                    consumer_task is not None and not consumer_task.done()
-                ),
+                "active": bool(consumer_task is not None and not consumer_task.done()),
                 "group": FINANCIAL_ML_CONSUMER_GROUP,
                 "events_processed": self._financial_ml_events_processed,
                 "errors": self._financial_ml_event_errors,
