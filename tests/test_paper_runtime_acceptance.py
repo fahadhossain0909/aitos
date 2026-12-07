@@ -196,7 +196,7 @@ def test_acceptance_gate_rejects_event_loop_and_storage_tail_latency(monkeypatch
     event_bus["runtime_contention"]["event_loop"].update(
         {"p95_ms": 250, "p99_ms": 1200}
     )
-    event_bus["publisher"]["total_latency"]["p95_ms"] = 400
+    event_bus["publisher"]["total_latency"]["p95"] = 400
     ingestion = health["modules"][0]["details"]
     ingestion["canonical_persistence"]["queue_wait"]["p95_ms"] = 600
     ingestion["canonical_persistence"]["batch_write"]["p95_ms"] = 5000
@@ -207,7 +207,7 @@ def test_acceptance_gate_rejects_event_loop_and_storage_tail_latency(monkeypatch
 
     assert any("event-loop p95_ms" in item for item in blockers)
     assert any("event-loop p99_ms" in item for item in blockers)
-    assert any("Redis publisher p95_ms" in item for item in blockers)
+    assert any("Redis publisher p95" in item for item in blockers)
     assert any("canonical persistence queue p95_ms" in item for item in blockers)
     assert any("canonical persistence batch p95_ms" in item for item in blockers)
     assert any("analytics persistence p95_ms" in item for item in blockers)
