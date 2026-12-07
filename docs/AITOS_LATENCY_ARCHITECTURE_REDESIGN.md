@@ -115,6 +115,10 @@ The scanner uses a spawned process pool with bounded concurrency and separate sl
 
 The canonical market persistence sink and Market OS telemetry already batch eligible events. Deep order-book archival is now batched. Several domain stores still use immediate one-row inserts; they must be classified individually. OMS, position, risk, execution and journal writes remain excluded from generic batching until transaction/idempotency semantics are proven.
 
+### F-10 — Mutable live-state views and receive-time freshness
+
+`LiveScannerCache.snapshot` exposes the mutable per-symbol cache object. The scanner previously copied the trade deque but retained the live book reference and used receive time for its local freshness decision, while the cache's own freshness API used exchange source time. The scanner now consumes a frozen, versioned snapshot and uses source timestamps consistently. The mutable cache remains internal to the state owner.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
@@ -124,7 +128,7 @@ The canonical market persistence sink and Market OS telemetry already batch elig
 - [ ] Document every queue's capacity, owner, producers/consumers, retry, ACK and shutdown semantics.
 
 ### P1 — Scanner and feature-state redesign
-- [ ] Publish immutable, versioned per-symbol market snapshots consumed atomically by scanner/risk/execution.
+- [x] Publish immutable, versioned per-symbol market snapshots for scanner feature input capture; risk/execution consumers still need migration and audit.
 - [ ] Separate market-state freshness from funding/OI/kline context freshness.
 - [x] Centralize REST recovery per symbol/resource, coalesce concurrent requests and keep REST values out of canonical live state.
 - [x] Add content-addressed feature-bundle caching for identical WebSocket snapshots and include previous AMT profile in the cache identity.
