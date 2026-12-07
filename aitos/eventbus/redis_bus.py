@@ -539,7 +539,10 @@ class EventBus(AITOSModule):
     ) -> Subscription:
         """Subscribe to a Redis Stream.
 
-        ``start_id='0'`` preserves replay/durable semantics. ``start_id='
+        ``start_id='0'`` preserves replay/durable semantics. ``start_id='$'``
+        starts a newly created group at the live tail. By default it is live-only
+        and clears abandoned PEL ownership; ``recover_pending=True`` preserves an
+        existing group's cursor and reclaims pending entries after restart.
         """
         self._require_initialized()
         if (
@@ -1012,11 +1015,6 @@ async def _await_cancelled(task: asyncio.Task) -> None:
         await task
     except asyncio.CancelledError:
         pass
-``
-        starts a newly created group at the live tail. By default it is live-only
-        and clears abandoned PEL ownership; ``recover_pending=True`` preserves an
-        existing group's cursor and reclaims pending entries after restart.
-        """
         self._require_initialized()
         if (
             isinstance(max_in_flight, bool)
