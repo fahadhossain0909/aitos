@@ -680,3 +680,46 @@ async def test_iter_candidate_batches_records_timeout_and_queue_latency(event_bu
     assert runtime["semaphore_wait"]["count"] == 1
     assert runtime["batch_execution"]["count"] == 1
     await scanner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_live_trade_analytics_runs_off_market_callback(event_bus):
+    import threading
+    import time
+
+    from aitos.models.market import TradeTick
+
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+        footprint_tick_sizes={"BTCUSDT": 0.01},
+    )
+    await scanner.initialize({})
+    analytics_started = threading.Event()
+
+    def slow_analytics(_work_item):
+        time.sleep(0.1)
+        analytics_started.set()
+
+    scanner._process_live_trade_analytics = slow_analytics
+    trade = TradeTick(
+        symbol="BTCUSDT",
+        trade_id=1,
+        price=100.0,
+        quantity=0.5,
+        side=TradeSide.BUY,
+        is_buyer_maker=False,
+        timestamp=datetime.now(timezone.utc),
+    )
+
+    started = time.perf_counter()
+    await scanner.accept_live_trade(trade)
+    callback_elapsed = time.perf_counter() - started
+
+    assert callback_elapsed < 0.05
+    await asyncio.wait_for(scanner._live_trade_analytics_queue.join(), timeout=1.0)
+    assert analytics_started.is_set()
+    assert scanner.live_trade_analytics_snapshot()["processed"] == 1
+    await scanner.shutdown()
