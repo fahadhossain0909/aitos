@@ -314,9 +314,6 @@ class BoundedMarketQueue(Generic[T]):
         # put_nowait accounts for unfinished tasks and wakes any waiter; move
         # only the just-appended item to the head while still on the event loop.
         self._queue._queue.appendleft(self._queue._queue.pop())
-        token = self._queue._queue.last_added_token
-        if token is not None:
-            self._legacy_unindexed_tokens.add(token)
         self.stats.accepted += 1
         self.stats.depth = self._queue.qsize()
         return True
