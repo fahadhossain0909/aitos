@@ -147,18 +147,19 @@ def _insert_worker(
     *,
     async_insert: bool,
     flush_window_ms: int,
+    log_comment: str,
 ) -> tuple[int, float]:
     client = _worker_client(config)
     rows = _make_batch(start, count)
-    settings = (
-        {
-            "async_insert": 1,
-            "wait_for_async_insert": 1,
-            "async_insert_busy_timeout_ms": flush_window_ms,
-        }
-        if async_insert
-        else {}
-    )
+    settings = {"log_comment": log_comment}
+    if async_insert:
+        settings.update(
+            {
+                "async_insert": 1,
+                "wait_for_async_insert": 1,
+                "async_insert_busy_timeout_ms": flush_window_ms,
+            }
+        )
     started = time.perf_counter()
     client.insert(
         table,
@@ -186,6 +187,7 @@ def _run_mode(
     workers: int,
     async_insert: bool,
     flush_window_ms: int,
+    log_comment: str,
 ) -> dict[str, Any]:
     latencies: list[float] = []
     inserted = 0
@@ -201,6 +203,7 @@ def _run_mode(
                 count,
                 async_insert=async_insert,
                 flush_window_ms=flush_window_ms,
+                log_comment=log_comment,
             )
             for start, count in batches
         ]
@@ -217,6 +220,75 @@ def _run_mode(
         "wall_time_seconds": round(wall_seconds, 4),
         "throughput_rows_per_second": round(inserted / wall_seconds, 2),
         "flush_window_ms": flush_window_ms if async_insert else None,
+    }
+
+
+def _server_query_summary(client: Any, log_comment: str) -> dict[str, Any]:
+    rows = client.query(
+        """
+        SELECT
+            count(),
+            quantile(0.50)(query_duration_ms),
+            quantile(0.95)(query_duration_ms),
+            quantile(0.99)(query_duration_ms),
+            max(query_duration_ms),
+            countIf(exception_code != 0),
+            sum(written_rows),
+            sum(written_bytes)
+        FROM system.query_log
+        WHERE type = 'QueryFinish'
+          AND query_kind = 'Insert'
+          AND log_comment = {log_comment:String}
+        """,
+        parameters={"log_comment": log_comment},
+    ).result_rows
+    if not rows or int(rows[0][0]) == 0:
+        raise RuntimeError(
+            f"ClickHouse query_log has no INSERT records for {log_comment}"
+        )
+    row = rows[0]
+    return {
+        "insert_queries": int(row[0]),
+        "p50_query_ms": round(float(row[1] or 0.0), 3),
+        "p95_query_ms": round(float(row[2] or 0.0), 3),
+        "p99_query_ms": round(float(row[3] or 0.0), 3),
+        "max_query_ms": round(float(row[4] or 0.0), 3),
+        "exceptions": int(row[5]),
+        "written_rows": int(row[6] or 0),
+        "written_bytes": int(row[7] or 0),
+    }
+
+
+def _server_async_flush_summary(
+    client: Any, database: str, table: str
+) -> dict[str, Any]:
+    rows = client.query(
+        """
+        SELECT
+            count(),
+            countIf(status != 'Ok'),
+            sum(rows),
+            quantile(0.95)(
+                dateDiff('microsecond', event_time_microseconds, flush_time_microseconds)
+            ) / 1000,
+            max(
+                dateDiff('microsecond', event_time_microseconds, flush_time_microseconds)
+            ) / 1000
+        FROM system.asynchronous_insert_log
+        WHERE database = {database:String}
+          AND table = {table:String}
+        """,
+        parameters={"database": database, "table": table},
+    ).result_rows
+    if not rows or int(rows[0][0]) == 0:
+        raise RuntimeError(f"ClickHouse async insert log has no flushes for {table}")
+    row = rows[0]
+    return {
+        "flushes": int(row[0]),
+        "failures": int(row[1]),
+        "rows_flushed": int(row[2] or 0),
+        "p95_flush_ms": round(float(row[3] or 0.0), 3),
+        "max_flush_ms": round(float(row[4] or 0.0), 3),
     }
 
 
@@ -273,6 +345,8 @@ def main() -> int:
             try:
                 for table in tables:
                     client.command(create_sql.format(table=table))
+                bulk_comment = f"aitos_latency_benchmark:{suffix}:{index}:bulk"
+                async_comment = f"aitos_latency_benchmark:{suffix}:{index}:async"
                 bulk = _run_mode(
                     config,
                     bulk_table,
@@ -281,6 +355,7 @@ def main() -> int:
                     workers=args.workers,
                     async_insert=False,
                     flush_window_ms=flush_window_ms,
+                    log_comment=bulk_comment,
                 )
                 async_result = _run_mode(
                     config,
@@ -290,7 +365,18 @@ def main() -> int:
                     workers=args.workers,
                     async_insert=True,
                     flush_window_ms=flush_window_ms,
+                    log_comment=async_comment,
                 )
+                client.command("SYSTEM FLUSH LOGS")
+                bulk["server"] = {
+                    "query_log": _server_query_summary(client, bulk_comment)
+                }
+                async_result["server"] = {
+                    "query_log": _server_query_summary(client, async_comment),
+                    "async_insert_log": _server_async_flush_summary(
+                        client, config["database"], async_table
+                    ),
+                }
                 bulk_count = int(
                     client.query(f"SELECT count() FROM {bulk_table}").result_rows[0][0]
                 )
@@ -309,9 +395,15 @@ def main() -> int:
                     "results": [bulk, async_result],
                 }
                 results.append(result)
-                if bulk_count != rows or async_count != rows:
+                async_flush = async_result["server"]["async_insert_log"]
+                if (
+                    bulk_count != rows
+                    or async_count != rows
+                    or async_flush["rows_flushed"] != rows
+                    or async_flush["failures"] != 0
+                ):
                     raise RuntimeError(
-                        "row-count verification failed; benchmark results are invalid"
+                        "row-count/async-flush verification failed; benchmark results are invalid"
                     )
             finally:
                 for table in tables:
