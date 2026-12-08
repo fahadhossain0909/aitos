@@ -28,3 +28,46 @@ def test_stream_state_is_per_stream():
     assert trades["errors"] == 2
     assert books["errors"] == 1
     assert set(runtime._stream_telemetry) == {"trades", "orderbook"}
+
+@pytest.mark.asyncio
+async def test_reconnect_sleep_uses_bounded_jitter_and_reports_actual_delay(
+    monkeypatch,
+):
+    import aitos.market_data.runtime as runtime_module
+
+    runtime = CanonicalMarketDataRuntime.__new__(CanonicalMarketDataRuntime)
+    runtime._stream_telemetry = {}
+    runtime._stopped = False
+
+    class FakeHealth:
+        def record_error(self, *_args):
+            return None
+
+    class FakeGateway:
+        health = FakeHealth()
+
+        def mark_reconnecting(self):
+            return None
+
+    runtime.gateway = FakeGateway()
+
+    async def failing_stream():
+        raise RuntimeError("injected stream failure")
+        yield None
+
+    observed_delays = []
+
+    async def stop_after_delay(delay):
+        observed_delays.append(delay)
+        runtime._stopped = True
+
+    monkeypatch.setattr(runtime_module.random, "uniform", lambda low, high: high)
+    monkeypatch.setattr(runtime_module.asyncio, "sleep", stop_after_delay)
+
+    await runtime._run("trades", failing_stream)
+
+    state = runtime._stream_state("trades")
+    assert observed_delays == [1.2]
+    assert state["last_reconnect_delay_seconds"] == 1.2
+    assert state["consecutive_failures"] == 1
+
