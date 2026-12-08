@@ -71,6 +71,10 @@ class LiveMarketSnapshot:
     last_trade_source_at: datetime | None
     last_book_source_at: datetime | None
     order_flow: object | None
+    last_trade_trace_id: str | None
+    last_book_trace_id: str | None
+    last_trade_event_id: str | None
+    last_book_event_id: str | None
     depth_event_history: tuple[Any, ...]
 
 
@@ -192,6 +196,10 @@ class LiveScannerCache:
             last_trade_source_at=state.last_trade_source_at,
             last_book_source_at=state.last_book_source_at,
             order_flow=flow,
+            last_trade_trace_id=state.last_trade_trace_id,
+            last_book_trace_id=state.last_book_trace_id,
+            last_trade_event_id=state.last_trade_event_id,
+            last_book_event_id=state.last_book_event_id,
             depth_event_history=tuple(
                 freeze_value(event) for event in state.depth_event_history
             ),
