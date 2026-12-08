@@ -68,7 +68,7 @@ def test_runtime_callgraph_records_async_task_and_thread_identity(tmp_path):
 
     run_profiled(invoke(), callgraph_path=output)
     raw = output.read_text(encoding="utf-8")
-    assert raw.endswith("\\n")
+    assert raw.endswith("\n")
     report = json.loads(raw)
     assert any(
         edge["asyncio_task"] == "p0-runtime-probe"
