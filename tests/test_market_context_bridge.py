@@ -191,6 +191,7 @@ def test_live_state_context_exposes_immutable_snapshot_provenance():
     assert context.snapshot_book_trace_id == "trace-book-41"
     assert context.snapshot_trade_source_at == "2026-12-08T08:00:00+00:00"
     assert context.snapshot_book_source_at == "2026-12-08T08:00:01+00:00"
+    assert context.source_time_complete is True
     assert "snapshot_version" not in context.as_kwargs()
 
 
@@ -322,3 +323,37 @@ async def test_kline_bridge_fails_closed_for_unprovenanced_composite_context():
 
     assert lifecycle.updates[0][1] == 65001.0
     assert lifecycle.updates[0][2]["order_flow"] is None
+
+
+@pytest.mark.asyncio
+async def test_kline_bridge_keeps_context_when_source_times_are_aligned():
+    live_features = object()
+
+    class VersionedProvider:
+        def get_context(self, symbol: str) -> MarketContext:
+            return MarketContext(
+                order_flow=live_features,
+                source="live_state",
+                snapshot_version=11,
+                snapshot_symbol=symbol,
+                snapshot_trade_source_at="2026-12-08T10:00:00+00:00",
+                snapshot_book_source_at="2026-12-08T10:00:01+00:00",
+                source_time_complete=True,
+            )
+
+    lifecycle = _Lifecycle()
+    event = Event(
+        topic="market.kline.BTCUSDT.1m",
+        event_id="kline-3",
+        payload={
+            "symbol": "BTCUSDT",
+            "close": 65002.0,
+            "event_time": "2026-12-08T10:00:02+00:00",
+        },
+        source_module="test",
+    )
+
+    await handle_position_market_event(lifecycle, VersionedProvider(), event)
+
+    assert lifecycle.updates[0][1] == 65002.0
+    assert lifecycle.updates[0][2]["order_flow"] is live_features
