@@ -228,3 +228,25 @@ def test_callgraph_marks_dynamic_instance_capacity_as_unresolved(tmp_path, monke
     assert resource["capacity_expression"] == "self.queue_limit"
     assert resource["capacity_value"] is None
     assert resource["capacity_source"] == "unresolved_instance_attribute"
+
+
+
+def test_callgraph_reports_unresolved_instance_dispatch_candidates(tmp_path, monkeypatch):
+    (tmp_path / "fixture.py").write_text(
+        "class Worker:\\n"
+        "    async def start(self, event):\\n"
+        "        await self.handler(event)\\n"
+        "        await self.resolve_handler()(event)\\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+
+    report = audit.collect(["fixture.py"])
+
+    candidates = report["dynamic_dispatch_candidates"]
+    assert len(candidates) == 2
+    assert {item["reason"] for item in candidates} == {
+        "instance_or_class_attribute_call",
+        "call_result_invocation",
+    }
+    assert report["summary"]["dynamic_dispatch_candidates"] == 2
