@@ -41,6 +41,14 @@ class MarketContext:
     extra_features: dict[str, float] = field(default_factory=dict)
     source: str = "none"
     liquidity_levels: tuple[LiquidityLevel, ...] = ()
+    snapshot_version: int | None = None
+    snapshot_symbol: str | None = None
+    snapshot_trade_event_id: str | None = None
+    snapshot_book_event_id: str | None = None
+    snapshot_trade_trace_id: str | None = None
+    snapshot_book_trace_id: str | None = None
+    snapshot_trade_source_at: Any = None
+    snapshot_book_source_at: Any = None
 
     def as_kwargs(self) -> dict[str, Any]:
         return {
@@ -73,11 +81,21 @@ class LiveStateContextProvider:
         except Exception as exc:  # noqa: BLE001
             logger.debug("live state context unavailable: %s", exc)
             return MarketContext(source="live_state_error")
+        if snap is None:
+            return MarketContext(source="live_state_missing")
         return MarketContext(
             order_flow=snap.order_flow,
             liquidity_events=snap.liquidity_events,
             liquidity_levels=tuple(getattr(snap, "liquidity_levels", ()) or ()),
             source="live_state",
+            snapshot_version=getattr(snap, "version", None),
+            snapshot_symbol=getattr(snap, "symbol", symbol.upper()),
+            snapshot_trade_event_id=getattr(snap, "last_trade_event_id", None),
+            snapshot_book_event_id=getattr(snap, "last_book_event_id", None),
+            snapshot_trade_trace_id=getattr(snap, "last_trade_trace_id", None),
+            snapshot_book_trace_id=getattr(snap, "last_book_trace_id", None),
+            snapshot_trade_source_at=getattr(snap, "last_trade_source_at", None),
+            snapshot_book_source_at=getattr(snap, "last_book_source_at", None),
         )
 
 
@@ -99,6 +117,7 @@ class CompositeContextProvider:
         vp = None
         extra: dict[str, float] = {}
         sources: list[str] = []
+        snapshot_metadata: dict[str, Any] = {}
 
         for p in self._providers:
             try:
@@ -129,6 +148,17 @@ class CompositeContextProvider:
             if ctx.volume_profile is not None:
                 vp = ctx.volume_profile
             extra.update(ctx.extra_features)
+            if ctx.snapshot_version is not None:
+                snapshot_metadata = {
+                    "snapshot_version": ctx.snapshot_version,
+                    "snapshot_symbol": ctx.snapshot_symbol,
+                    "snapshot_trade_event_id": ctx.snapshot_trade_event_id,
+                    "snapshot_book_event_id": ctx.snapshot_book_event_id,
+                    "snapshot_trade_trace_id": ctx.snapshot_trade_trace_id,
+                    "snapshot_book_trace_id": ctx.snapshot_book_trace_id,
+                    "snapshot_trade_source_at": ctx.snapshot_trade_source_at,
+                    "snapshot_book_source_at": ctx.snapshot_book_source_at,
+                }
 
         return MarketContext(
             order_flow=of,
@@ -144,6 +174,7 @@ class CompositeContextProvider:
             volume_profile=vp,
             extra_features=extra,
             source="+".join(sources) if sources else "empty",
+            **snapshot_metadata,
         )
 
 
@@ -210,6 +241,16 @@ async def handle_position_market_event(
                         "symbol": symbol,
                         "price": current_price,
                         "topic": event.topic,
+                        "market_event_id": event.event_id,
+                        "context_source": ctx.source if provider else "none",
+                        "snapshot_version": ctx.snapshot_version if provider else None,
+                        "snapshot_symbol": ctx.snapshot_symbol if provider else None,
+                        "snapshot_trade_event_id": (
+                            ctx.snapshot_trade_event_id if provider else None
+                        ),
+                        "snapshot_book_event_id": (
+                            ctx.snapshot_book_event_id if provider else None
+                        ),
                         "matched_positions": len(matching_trades),
                     }
                 },
