@@ -57,3 +57,26 @@ Scope: manually reviewed hot-path boundaries and their queue/ACK semantics for t
 3. Queue capacities above are source defaults. Runtime occupancy, oldest age, producer/consumer rates, retry pressure, memory cost and shutdown recovery must be sampled under a representative workload before changing limits.
 4. The currently running staging paper image is older than this PR and has severe event-loop lag and stale persisted market data. It cannot validate this inventory or a PR-image soak.
 5. Captured real exchange events with continuous trade/book/kline coverage are not yet available as a contiguous golden replay. Synthetic fixtures and CI benchmark payloads are not production-equivalence evidence.
+
+
+## Runtime evidence instrumentation (P0 follow-up)
+
+The paper and live CLI entrypoints call `aitos.forensics.runtime_callgraph.run_profiled`. Enable it for a bounded acceptance run with:
+
+- `AITOS_RUNTIME_CALLGRAPH_PATH=/artifacts/paper-runtime-callgraph.json`
+- `AITOS_CPU_PROFILE_PATH=/artifacts/paper-runtime.prof`
+
+Use corresponding `live-runtime` filenames only in an explicitly approved non-trading/dry-run harness; do not enable live order submission to collect a call graph. The call-edge artifact records caller/callee, thread identity and asyncio task name, and is bounded by a maximum unique-edge count. The CPU profile is a separate cProfile artifact. Both are opt-in because profiling changes runtime overhead.
+
+At trace shutdown the resource snapshot records live asyncio/stdlib queue and synchronization objects, actual configured queue maxsize and semaphore constructor capacity, current queue size/available permits/waiters, and best-effort owner-attribute candidates. The owner candidate is not treated as authoritative if no direct owning attribute can be proven. Constructor instrumentation is restored at trace shutdown. It does not infer producers, consumers, retry/ACK or shutdown policy from object identity; those contracts remain source-reviewed in the tables above.
+
+The AST report now emits paper/live-root reachable unresolved calls with heuristic operation classes (I/O/network, serialization, synchronization, logging, dynamic dispatch or unresolved external/injected). Every heuristic label includes `classification_confidence=name_heuristic_requires_source_review`; this is triage, not proof. The runtime edge artifact is the evidence used to resolve actual callback/factory/DI dispatch under the selected workload.
+
+## P0 closure protocol
+
+1. Run the static inventory on the exact tested commit and retain the JSON artifact.
+2. Run a bounded paper-only trace on the exact immutable image, with representative market-data traffic; retain runtime call edges, CPU profile and runtime resource snapshot.
+3. Join runtime edges back to the static report. Every reachable runtime edge absent from static direct edges must be classified by source review. Every reachable unresolved call must be either resolved by observed runtime edges or explicitly documented as a non-hot-path/dead/optional path with evidence.
+4. Compare the runtime resource snapshot with this queue table and runtime configuration. Every hot-path queue/semaphore must have a concrete capacity, owner, producer, consumer, backpressure, retry, ACK and shutdown contract. Any owner candidate ambiguity remains open.
+5. Repeat in a safe live-entrypoint dry-run harness with order submission disabled. A production/live trading run is not an acceptable P0 discovery method.
+6. P0 is closed only when the paper and safe live-entrypoint traces have no unexplained hot-path call edges or resource capacities, and all evidence artifacts are attached to the PR.
