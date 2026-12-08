@@ -375,8 +375,7 @@ def test_callgraph_classifies_unresolved_calls_per_paper_and_live_root(
     assert "serialization_candidate" in live_classes
     assert "io_or_network_candidate" in live_classes
     assert all(
-        call["classification_confidence"]
-        == "name_heuristic_requires_source_review"
+        call["classification_confidence"] == "name_heuristic_requires_source_review"
         for calls in by_root.values()
         for call in calls
     )
