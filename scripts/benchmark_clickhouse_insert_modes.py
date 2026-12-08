@@ -447,7 +447,7 @@ def main() -> int:
                 async_result["server"] = {
                     "query_log": _server_query_summary(client, async_comment),
                     "async_insert_log": _server_async_flush_summary(
-                        client, config["database"], async_table
+                        client, config["database"], async_table, async_comment
                     ),
                 }
                 bulk_count = int(
