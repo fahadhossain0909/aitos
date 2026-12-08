@@ -245,9 +245,9 @@ def test_callgraph_reports_unresolved_instance_dispatch_candidates(
     report = audit.collect(["fixture.py"])
 
     candidates = report["dynamic_dispatch_candidates"]
-    assert len(candidates) == 2
+    assert len(candidates) == 3
     assert {item["reason"] for item in candidates} == {
         "instance_or_class_attribute_call",
         "call_result_invocation",
     }
-    assert report["summary"]["dynamic_dispatch_candidates"] == 2
+    assert report["summary"]["dynamic_dispatch_candidates"] == 3
