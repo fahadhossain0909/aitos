@@ -216,6 +216,10 @@ The call-graph generator now seeds the two required paper/live CLI roots plus th
 
 For `market.trade.*` position updates, the canonical bridge now checks the immutable snapshot symbol and `last_trade_event_id` against the triggering Event ID. If the snapshot is newer or belongs to another symbol, the price update still proceeds but order-flow/liquidity context is omitted and a bounded mismatch counter/log is recorded. This prevents a delayed trade event from being combined with later market context. It does not yet prove source-time freshness for kline-driven updates or non-live composite providers; those remain in the P1 acceptance gate.
 
+### F-31 — ClickHouse client query-ID extraction now supports both summary API shapes
+
+The async repository insert path previously captured a query ID only when `summary.query_id` was callable. Client versions that expose the same field as a string property would silently lose the join key while still recording client round-trip latency. Extraction now accepts either a callable or a property value, with regression coverage for both shapes. This closes a client-side compatibility gap only; joining those IDs to ClickHouse async-insert and query logs remains an open P3 acceptance item.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
