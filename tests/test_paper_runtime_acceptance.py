@@ -7,7 +7,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from paper_runtime_acceptance import (\n    _cpu_profile_summary,\n    _stack_summary,\n    evaluate,\n)  # noqa: E402
+from paper_runtime_acceptance import (
+    _cpu_profile_summary,
+    _stack_summary,
+    evaluate,
+)  # noqa: E402
 
 
 def _healthy_payload():
