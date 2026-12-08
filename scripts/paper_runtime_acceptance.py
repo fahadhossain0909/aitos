@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,53 @@ def _records(path: Path, message: str | None = None) -> list[dict[str, Any]]:
         ):
             rows.append(item)
     return rows
+
+
+def _stack_summary(path: Path) -> dict[str, Any]:
+    """Summarize faulthandler timer dumps emitted during event-loop stalls."""
+    if not path.exists():
+        return {"sample_count": 0, "current_thread_top_frames": []}
+    all_frames: dict[str, int] = {}
+    current_frames: dict[str, int] = {}
+    sample_count = 0
+    in_sample = False
+    current_thread = False
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if "Timeout (" in line:
+            sample_count += 1
+            in_sample = True
+            current_thread = False
+            continue
+        if not in_sample:
+            continue
+        if '"logger":' in line or '"timestamp":' in line:
+            in_sample = False
+            current_thread = False
+            continue
+        if "Current thread" in line:
+            current_thread = True
+            continue
+        if re.search(r"Thread 0x[0-9a-fA-F]+", line):
+            current_thread = False
+            continue
+        match = re.search(r'File "([^"]+)", line (\d+), in ([^\s]+)', line)
+        if match is None:
+            continue
+        frame = f"{match.group(1)}:{match.group(2)}:{match.group(3)}"
+        all_frames[frame] = all_frames.get(frame, 0) + 1
+        if current_thread:
+            current_frames[frame] = current_frames.get(frame, 0) + 1
+    top_frames = lambda values: [
+        {"frame": frame, "count": count}
+        for frame, count in sorted(
+            values.items(), key=lambda item: (-item[1], item[0])
+        )[:10]
+    ]
+    return {
+        "sample_count": sample_count,
+        "top_frames": top_frames(all_frames),
+        "current_thread_top_frames": top_frames(current_frames),
+    }
 
 
 def _module(health: dict[str, Any], module_id: str) -> dict[str, Any]:
@@ -145,6 +193,7 @@ def evaluate(
     redis_groups: list[dict[str, Any]] | None = None,
     *,
     http_status: str = "200",
+    stack_summary: dict[str, Any] | None = None,
 ) -> tuple[list[str], list[str]]:
     blockers: list[str] = []
     notes: list[str] = []
@@ -423,6 +472,27 @@ def evaluate(
                 f"event-loop max lag {float(lag):.1f}ms exceeds "
                 f"{max_event_loop_lag:.1f}ms"
             )
+            stack_samples = (
+                stack_summary.get("sample_count", 0)
+                if isinstance(stack_summary, dict)
+                else 0
+            )
+            if not isinstance(stack_samples, int) or stack_samples <= 0:
+                blockers.append(
+                    "event-loop lag exceeded its threshold but no faulthandler "
+                    "stall-stack samples were captured"
+                )
+
+    if isinstance(stack_summary, dict):
+        stack_samples = stack_summary.get("sample_count", 0)
+        if isinstance(stack_samples, int) and stack_samples > 0:
+            notes.append(f"event_loop_stall_stack_samples={stack_samples}")
+            for frame in stack_summary.get("current_thread_top_frames", [])[:5]:
+                if isinstance(frame, dict) and frame.get("frame"):
+                    notes.append(
+                        f"event_loop_current_thread_frame={frame['frame']} "
+                        f"count={frame.get('count', 0)}"
+                    )
 
     contention = event_bus.get("runtime_contention", {})
     contention_loop = (
@@ -608,6 +678,7 @@ def main() -> int:
         runtime_events,
         redis_groups,
         http_status=str(args.http_status),
+        stack_summary=_stack_summary(args.runtime_log),
     )
     if redis_error:
         blockers.append(f"Redis consumer-group telemetry unavailable: {redis_error}")
