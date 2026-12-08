@@ -215,3 +215,41 @@ def test_composite_context_preserves_live_snapshot_provenance():
     assert context.snapshot_symbol == "BTCUSDT"
     assert context.snapshot_trade_event_id == "trade-7"
     assert context.snapshot_book_event_id == "book-6"
+
+
+@pytest.mark.asyncio
+async def test_position_bridge_skips_newer_snapshot_features_for_older_trade_event():
+    newer_order_flow = object()
+    newer_liquidity = object()
+
+    class VersionedProvider:
+        def get_context(self, symbol: str) -> MarketContext:
+            assert symbol == "BTCUSDT"
+            return MarketContext(
+                order_flow=newer_order_flow,
+                liquidity_events=(newer_liquidity,),
+                source="live_state",
+                snapshot_version=9,
+                snapshot_symbol="BTCUSDT",
+                snapshot_trade_event_id="newer-trade-event",
+            )
+
+    lifecycle = _Lifecycle()
+    event = Event(
+        topic="market.trade.BTCUSDT",
+        event_id="older-trade-event",
+        payload={"symbol": "BTCUSDT", "price": 65000.25},
+        source_module="test",
+    )
+
+    consumed = await handle_position_market_event(
+        lifecycle, VersionedProvider(), event
+    )
+
+    assert consumed is True
+    assert len(lifecycle.updates) == 1
+    _trade_id, price, kwargs = lifecycle.updates[0]
+    assert price == 65000.25
+    assert kwargs["order_flow"] is None
+    assert kwargs["liquidity_events"] == ()
+    assert kwargs["liquidity_levels"] == ()
