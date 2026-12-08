@@ -29,14 +29,23 @@ def test_capture_uses_seed_snapshot_time_for_contiguous_depth_warmup():
             if "FROM market_ohlcv" in sql:
                 return SimpleNamespace(
                     result_rows=[
-                        (start, 99.0, 102.0, 98.0, 101.0, 1000.0, 100100.0, 50, 600.0, 60060.0)
+                        (
+                            start,
+                            99.0,
+                            102.0,
+                            98.0,
+                            101.0,
+                            1000.0,
+                            100100.0,
+                            50,
+                            600.0,
+                            60060.0,
+                        )
                     ]
                 )
             if "FROM order_book_snapshots" in sql:
                 return SimpleNamespace(
-                    result_rows=[
-                        (seed_time, "[[100.0, 5.0]]", "[[101.0, 4.0]]", 500)
-                    ]
+                    result_rows=[(seed_time, "[[100.0, 5.0]]", "[[101.0, 4.0]]", 500)]
                 )
             if "FROM depth_events" in sql:
                 return SimpleNamespace(
