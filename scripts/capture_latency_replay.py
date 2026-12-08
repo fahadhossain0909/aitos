@@ -33,6 +33,37 @@ def _rows(result: Any) -> list[tuple[Any, ...]]:
     return list(getattr(result, "result_rows", ()) or ())
 
 
+def _as_utc_datetime(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    else:
+        raise ValueError(f"unsupported market-data timestamp: {value!r}")
+    if parsed.tzinfo is None:
+        raise ValueError("market-data timestamps must include a timezone")
+    return parsed.astimezone(timezone.utc)
+
+
+def _timeframe_delta(timeframe: str) -> timedelta:
+    value = timeframe.strip().lower()
+    if len(value) < 2 or not value[:-1].isdigit():
+        raise ValueError(f"unsupported kline timeframe: {timeframe!r}")
+    amount = int(value[:-1])
+    if amount < 1:
+        raise ValueError(f"unsupported kline timeframe: {timeframe!r}")
+    units = {
+        "s": timedelta(seconds=amount),
+        "m": timedelta(minutes=amount),
+        "h": timedelta(hours=amount),
+        "d": timedelta(days=amount),
+        "w": timedelta(weeks=amount),
+    }
+    if value[-1] not in units:
+        raise ValueError(f"unsupported kline timeframe: {timeframe!r}")
+    return units[value[-1]]
+
+
 def _build_symbol_capture(
     symbol: str,
     start: datetime,
@@ -113,6 +144,45 @@ def _build_symbol_capture(
         )
         if not present
     ]
+    kline_gaps = []
+    expected_kline_delta = _timeframe_delta(timeframe)
+    kline_times = [_as_utc_datetime(row["time"]) for row in klines]
+    for index, (previous, current) in enumerate(zip(kline_times, kline_times[1:])):
+        actual_delta = current - previous
+        if actual_delta != expected_kline_delta:
+            kline_gaps.append(
+                {
+                    "index": index + 1,
+                    "previous_time": previous.isoformat(),
+                    "current_time": current.isoformat(),
+                    "expected_delta_seconds": expected_kline_delta.total_seconds(),
+                    "actual_delta_seconds": actual_delta.total_seconds(),
+                }
+            )
+    misaligned_sources = []
+    for source_name, source_rows, time_index in (
+        ("trade_ticks", trades, "time"),
+        ("depth_events", depth, "event_time"),
+        ("market_ohlcv", klines, "time"),
+    ):
+        for index, row in enumerate(source_rows):
+            source_time = _as_utc_datetime(row[time_index])
+            if not start <= source_time <= end:
+                misaligned_sources.append(
+                    {
+                        "source": source_name,
+                        "index": index,
+                        "source_time": source_time.isoformat(),
+                    }
+                )
+    if seed is not None and _as_utc_datetime(seed["time"]) >= start:
+        misaligned_sources.append(
+            {
+                "source": "pre_window_order_book_seed",
+                "index": 0,
+                "source_time": _as_utc_datetime(seed["time"]).isoformat(),
+            }
+        )
     truncated_sources = [
         name
         for name, count in (
@@ -135,8 +205,14 @@ def _build_symbol_capture(
         "missing_sources": missing_sources,
         "truncated_sources": truncated_sources,
         "depth_sequence_gaps": sequence_gaps,
+        "kline_gaps": kline_gaps,
+        "misaligned_sources": misaligned_sources,
         "complete_for_replay": (
-            not missing_sources and not truncated_sources and not sequence_gaps
+            not missing_sources
+            and not truncated_sources
+            and not sequence_gaps
+            and not kline_gaps
+            and not misaligned_sources
         ),
         "book_seed": seed,
         "trade_ticks": trades,
