@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import cProfile
+import gc
 import json
+import queue
 import sys
 import threading
 import time
@@ -85,6 +87,64 @@ class RuntimeCallGraph:
         else:
             self._dropped += 1
 
+
+    @staticmethod
+    def _resource_snapshot() -> list[dict[str, Any]]:
+        """Inspect live queue/synchronization objects at opt-in trace shutdown."""
+        resource_types = (
+            asyncio.Queue,
+            asyncio.PriorityQueue,
+            asyncio.LifoQueue,
+            asyncio.Semaphore,
+            asyncio.Lock,
+            asyncio.Event,
+            asyncio.Condition,
+            queue.Queue,
+            queue.PriorityQueue,
+            queue.LifoQueue,
+        )
+        resources: list[dict[str, Any]] = []
+        for resource in gc.get_objects():
+            if not isinstance(resource, resource_types):
+                continue
+            kind = type(resource).__name__
+            record: dict[str, Any] = {"kind": kind}
+            if isinstance(resource, (asyncio.Queue, queue.Queue)):
+                record.update(
+                    capacity=getattr(resource, "maxsize", None),
+                    size=resource.qsize(),
+                )
+            elif isinstance(resource, asyncio.Semaphore):
+                record.update(
+                    configured_capacity=getattr(resource, "_initial_value", None),
+                    available=getattr(resource, "_value", None),
+                    waiters=len(getattr(resource, "_waiters", None) or ()),
+                )
+            else:
+                record["waiters"] = len(getattr(resource, "_waiters", None) or ())
+            owners: set[str] = set()
+            for reference in gc.get_referrers(resource):
+                if not isinstance(reference, dict):
+                    continue
+                for owner_name, value in reference.items():
+                    if value is not resource or owner_name.startswith("__"):
+                        continue
+                    for owner in gc.get_referrers(reference):
+                        owner_type = type(owner)
+                        if hasattr(owner, "__dict__") and owner.__dict__ is reference:
+                            owners.add(
+                                f"{owner_type.__module__}.{owner_type.__qualname__}.{owner_name}"
+                            )
+                            break
+            record["owner_attributes"] = sorted(owners)
+            resources.append(record)
+            if len(resources) >= 1000:
+                break
+        return sorted(
+            resources,
+            key=lambda item: (item["kind"], item.get("owner_attributes", [])),
+        )
+
     def __enter__(self) -> "RuntimeCallGraph":
         self._started = time.perf_counter()
         self._previous_sys_profile = sys.getprofile()
@@ -106,6 +166,7 @@ class RuntimeCallGraph:
             "runtime_exception": (
                 f"{exc_type.__name__}: {exc}" if exc_type is not None else None
             ),
+            "runtime_resources": self._resource_snapshot(),
             "edges": [
                 {
                     "caller": caller,
