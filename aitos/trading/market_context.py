@@ -199,7 +199,7 @@ async def handle_position_market_event(
     canonical position bridge. This prevents a second native price path from
     racing the canonical ``update_price`` call.
     """
-    global _BRIDGE_DELIVERIES
+    global _BRIDGE_DELIVERIES, _BRIDGE_SNAPSHOT_MISMATCHES
 
     if not (
         event.topic.startswith("market.kline.")
@@ -223,8 +223,6 @@ async def handle_position_market_event(
     ]
     if not matching_trades:
         return True
-
-    global _BRIDGE_SNAPSHOT_MISMATCHES
 
     ctx = MarketContext(source="none")
     try:
