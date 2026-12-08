@@ -1,8 +1,8 @@
 import asyncio
+from datetime import datetime, timedelta, timezone
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from types import SimpleNamespace
-from datetime import datetime, timedelta, timezone
 
 import pytest
 
