@@ -76,6 +76,7 @@ class FunctionScan(ast.NodeVisitor):
         self.awaits: list[int] = []
         self.operations: list[dict[str, object]] = []
         self.resource_sites: list[dict[str, object]] = []
+        self.module_constants: dict[str, object] = {}
 
     def visit_Await(self, node: ast.Await) -> None:
         self.awaits.append(node.lineno)
@@ -120,12 +121,13 @@ class FunctionScan(ast.NodeVisitor):
                 ),
                 node.args[0] if node.args else None,
             )
-            capacity_value = (
-                capacity_node.value
-                if isinstance(capacity_node, ast.Constant)
-                and isinstance(capacity_node.value, (int, float, str, bool))
-                else None
-            )
+            capacity_value = None
+            if isinstance(capacity_node, ast.Constant) and isinstance(
+                capacity_node.value, (int, float, str, bool)
+            ):
+                capacity_value = capacity_node.value
+            elif isinstance(capacity_node, ast.Name):
+                capacity_value = self.module_constants.get(capacity_node.id)
             self.resource_sites.append(
                 {
                     "name": name,
@@ -174,6 +176,28 @@ def collect(paths: list[str]) -> dict[str, object]:
                     imports[alias.asname or alias.name] = f"{base}.{alias.name}".strip(
                         "."
                     )
+        module_constants: dict[str, object] = {}
+        for statement in tree.body:
+            if isinstance(statement, ast.Assign):
+                try:
+                    value = ast.literal_eval(statement.value)
+                except (ValueError, TypeError, SyntaxError):
+                    continue
+                for target in statement.targets:
+                    if isinstance(target, ast.Name) and isinstance(
+                        value, (int, float, str, bool)
+                    ):
+                        module_constants[target.id] = value
+            elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
+                try:
+                    value = ast.literal_eval(statement.value)
+                except (ValueError, TypeError, SyntaxError):
+                    continue
+                if isinstance(statement.target, ast.Name) and isinstance(
+                    value, (int, float, str, bool)
+                ):
+                    module_constants[statement.target.id] = value
+
         functions = []
 
         def collect_definitions(
@@ -189,6 +213,7 @@ def collect(paths: list[str]) -> dict[str, object]:
                 elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     qualified = f"{scope}.{node.name}"
                     scan = FunctionScan(module, qualified, class_scope)
+                    scan.module_constants = module_constants
                     for child in node.body:
                         if isinstance(
                             child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
