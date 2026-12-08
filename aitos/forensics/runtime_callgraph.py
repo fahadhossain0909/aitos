@@ -88,7 +88,6 @@ class RuntimeCallGraph:
         else:
             self._dropped += 1
 
-
     @staticmethod
     def _resource_snapshot() -> list[dict[str, Any]]:
         """Inspect live queue/synchronization objects at opt-in trace shutdown."""
@@ -171,8 +170,13 @@ class RuntimeCallGraph:
             (asyncio.Semaphore, "value"),
         ):
             original = resource_type.__init__
-            def traced_init(instance: Any, *args: Any, _original=original,
-                            _capacity_arg=capacity_arg, **kwargs: Any) -> None:
+            def traced_init(
+                instance: Any,
+                *args: Any,
+                _original=original,
+                _capacity_arg=capacity_arg,
+                **kwargs: Any,
+            ) -> None:
                 _original(instance, *args, **kwargs)
                 if _capacity_arg == "maxsize":
                     capacity = kwargs.get("maxsize", args[0] if args else 0)
