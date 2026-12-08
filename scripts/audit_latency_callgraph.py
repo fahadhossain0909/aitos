@@ -540,6 +540,8 @@ def collect(paths: list[str]) -> dict[str, object]:
         "class_index": class_index,
         "direct_edges": edges,
         "unresolved_calls": unresolved,
+        "reachable_unresolved_calls": reachable_unresolved_classified,
+        "reachable_unresolved_calls_by_root": unresolved_by_root,
         "external_call_candidates": external_call_candidates,
         "dynamic_dispatch_candidates": dynamic_dispatch_candidates,
         "root_reachability": {
