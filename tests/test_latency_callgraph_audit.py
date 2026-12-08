@@ -1,5 +1,3 @@
-from pathlib import Path
-
 from scripts import audit_latency_callgraph as audit
 
 
