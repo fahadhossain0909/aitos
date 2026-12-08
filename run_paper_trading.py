@@ -885,11 +885,10 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    callgraph_path = os.getenv("AITOS_RUNTIME_CALLGRAPH_PATH")
-    if callgraph_path:
-        from aitos.forensics.runtime_callgraph import RuntimeCallGraph
+    from aitos.forensics.runtime_callgraph import run_profiled
 
-        with RuntimeCallGraph(callgraph_path):
-            asyncio.run(main())
-    else:
-        asyncio.run(main())
+    run_profiled(
+        main(),
+        cpu_profile_path=os.getenv("AITOS_CPU_PROFILE_PATH"),
+        callgraph_path=os.getenv("AITOS_RUNTIME_CALLGRAPH_PATH"),
+    )
