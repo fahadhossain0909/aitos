@@ -67,6 +67,7 @@ def _stack_summary(path: Path) -> dict[str, Any]:
         all_frames[frame] = all_frames.get(frame, 0) + 1
         if current_thread:
             current_frames[frame] = current_frames.get(frame, 0) + 1
+
     def top_frames(values: dict[str, int]) -> list[dict[str, Any]]:
         return [
             {"frame": frame, "count": count}
