@@ -3,7 +3,9 @@ from threading import Barrier
 
 from scripts import benchmark_clickhouse_concurrent_load as concurrent_benchmark
 from scripts.benchmark_clickhouse_insert_modes import (
+    _batch_ranges,
     _make_batch,
+    _parse_int_list,
     _percentile,
     _summary,
 )
@@ -25,11 +27,13 @@ def test_latency_summary_reports_tail_and_sample_count():
 def test_benchmark_batches_have_unique_ids_and_valid_market_payloads():
     rows = _make_batch(100, 3)
     assert [row[0] for row in rows] == [100, 101, 102]
-    assert [row[1] for row in rows] == ["BTCUSDT", "ETHUSDT", "BTCUSDT"]
-    assert all(isinstance(row[2], datetime) for row in rows)
-    assert all(row[2].tzinfo is None for row in rows)
-    assert all(row[3] > 0 and row[4] > 0 for row in rows)
-    assert '"sequence":100' in rows[0][5]
+    assert [row[1] for row in rows] == ["BTCUSDT", "LTCUSDT", "BTCUSDT"]
+    assert [row[2] for row in rows] == ["depth", "trade", "trade"]
+    assert all(isinstance(row[3], datetime) for row in rows)
+    assert all(row[3].tzinfo is None for row in rows)
+    assert all(row[4] > 0 and row[5] > 0 for row in rows)
+    assert '"sequence":100' in rows[0][6]
+    assert '"event_type":"depth"' in rows[0][6]
 
 
 def test_benchmark_batch_is_deterministic_except_for_timestamp():
@@ -182,3 +186,11 @@ def test_resource_report_summarizes_metrics_and_caps_timeline_points():
         ]
         == 69
     )
+
+
+def test_batch_sweep_uses_exact_rows_and_partial_final_batch():
+    assert _batch_ranges(1050, 500) == [(0, 500), (500, 500), (1000, 50)]
+
+
+def test_batch_and_flush_window_cli_lists_are_parsed():
+    assert _parse_int_list("100, 500,1000") == [100, 500, 1000]
