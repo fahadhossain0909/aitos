@@ -53,6 +53,13 @@ class RuntimeCallGraph:
         return f"{module}.{function}"
 
     def _profile(self, frame: FrameType, event: str, arg: Any) -> None:
+        previous = (
+            self._previous_sys_profile
+            if threading.get_ident() == threading.main_thread().ident
+            else self._previous_thread_profile
+        )
+        if callable(previous) and previous is not self._profile:
+            previous(frame, event, arg)
         if event != "call" or not self._in_checkout(frame.f_code.co_filename):
             return
         self._calls += 1
