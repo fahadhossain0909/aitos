@@ -170,6 +170,7 @@ class RuntimeCallGraph:
             (asyncio.Semaphore, "value"),
         ):
             original = resource_type.__init__
+
             def traced_init(
                 instance: Any,
                 *args: Any,
@@ -183,6 +184,7 @@ class RuntimeCallGraph:
                 else:
                     capacity = kwargs.get("value", args[0] if args else 1)
                 instance._aitos_runtime_capacity = capacity
+
             resource_type.__init__ = traced_init
             self._patched_initializers.append((resource_type, original))
         sys.setprofile(self._profile)
