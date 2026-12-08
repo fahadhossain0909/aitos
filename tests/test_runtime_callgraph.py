@@ -53,3 +53,25 @@ def test_run_profiled_writes_cpu_and_runtime_call_edge_artifacts(tmp_path):
     report = json.loads(callgraph.read_text(encoding="utf-8"))
     assert report["mode"] == "runtime_call_edges"
     assert report["unique_edge_count"] > 0
+
+
+
+def test_runtime_callgraph_records_async_task_and_thread_identity(tmp_path):
+    output = tmp_path / "async-runtime-callgraph.json"
+
+    async def invoke():
+        async def leaf():
+            return "ok"
+
+        task = asyncio.create_task(leaf(), name="p0-runtime-probe")
+        assert await task == "ok"
+
+    run_profiled(invoke(), callgraph_path=output)
+    raw = output.read_text(encoding="utf-8")
+    assert raw.endswith("\\n")
+    report = json.loads(raw)
+    assert any(
+        edge["asyncio_task"] == "p0-runtime-probe"
+        and edge["thread_name"] == "MainThread"
+        for edge in report["edges"]
+    )
