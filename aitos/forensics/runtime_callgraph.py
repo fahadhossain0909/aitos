@@ -133,11 +133,7 @@ def run_profiled(
     profiler = cProfile.Profile() if cpu_profile_path else None
     if profiler is not None:
         profiler.enable()
-    context = (
-        RuntimeCallGraph(callgraph_path)
-        if callgraph_path
-        else nullcontext()
-    )
+    context = RuntimeCallGraph(callgraph_path) if callgraph_path else nullcontext()
     try:
         with context:
             asyncio.run(coroutine)
