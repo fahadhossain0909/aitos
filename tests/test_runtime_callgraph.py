@@ -103,3 +103,9 @@ def test_runtime_callgraph_reports_live_queue_capacity_and_owner(tmp_path):
         any("QueueOwner.ingress" in owner_name for owner_name in item["owner_attributes"])
         for item in queues
     )
+    semaphores = [
+        item
+        for item in report["runtime_resources"]
+        if item["kind"] == "Semaphore" and item.get("configured_capacity") == 3
+    ]
+    assert semaphores
