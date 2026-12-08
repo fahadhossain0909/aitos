@@ -198,6 +198,16 @@ Added `tests/fixtures/market_data/binance_btcusdt_trade_tail_2026-12-08.json`, a
 
 The BTCUSDT trade-tail replay test now compares the optimized `OrderFlowEngine` against an independent straightforward aggregate reference for buy/sell volume, delta/CVD, buy ratio, aggression, imbalance, VWAP and last price, with numeric tolerances and exact direction equality. A second test feeds the same captured tail through a five-trade rolling window and verifies eviction parity against the reference. This validates OrderFlow/CVD only; it does not certify AMT, OFI, footprint, liquidity, ATR, structure, MTF, direction/risk gates or exchange sequence recovery.
 
+### F-27 — ClickHouse server-side async-insert execution is currently fast; client/server correlation remains incomplete
+
+A read-only ClickHouse sample at 09:02 UTC showed, over the preceding 30 minutes: `market_event_versions` 30 flushes / 146 rows / 0 failures / p50 11.5 ms / p95 63.25 ms / max 300 ms; `trade_ticks` 26 flushes / 128 rows / 0 failures / p50 7 ms / p95 36.75 ms / max 111 ms; `depth_events` p95 34.2 ms; and `order_book_snapshots` p95 50.6 ms. No active merges or long-running ClickHouse queries were present in the sampled `system.processes`; disk was 69.66% used with 58.46 GiB free. The corresponding server query-log flush records were tens of milliseconds and successful. This is evidence against ClickHouse server execution being the dominant bottleneck in that sample, not a claim that all historical insert paths are fast.
+
+The repository currently attaches a generated `log_comment` correlation token to inserts, but the sampled `system.query_log.log_comment` values were empty. ClickHouse exposes initial and flush query IDs in `system.asynchronous_insert_log`; the client token is not yet joined to those IDs. Exact per-insert client-round-trip versus server execution attribution therefore remains open.
+
+### F-28 — Application lifecycle roots added to the static call graph
+
+The call-graph generator now seeds the two required paper/live CLI roots plus the production lifecycle boundaries `aitos.app.build_system`, `initialize_all`, `run_scan_and_trade_cycle` and `shutdown_all` when present in the scanned source tree. This expands root coverage into actual application orchestration without treating missing optional roots in isolated unit-test scopes as errors. It does not resolve callback/decorator/DI/monkey-patch edges; P0 remains open pending regenerated artifact review.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
@@ -236,7 +246,8 @@ The BTCUSDT trade-tail replay test now compares the optimized `OrderFlowEngine` 
 - [x] Batch deep order-book delta/checkpoint inserts and drain on graceful shutdown.
 - [x] Inventory the principal ClickHouse insert call sites and classify them by durability before moving additional writers.
 - [x] Collect read-only server-side Redis commandstats and ClickHouse query/async-flush/part-log/active-merge snapshots; sampled Redis command execution and ClickHouse flush/merge latency are sub-second with zero recorded server-side failures.
-- [ ] Correlate each slow client write/publish to server query/command execution using the same trace/query ID and observation window; current client/server samples are not yet joined.
+- [x] Collect ClickHouse server-side async-insert flush p50/p95/max/failure counts, query-log flush durations, active merge/process state and disk headroom from staging.
+- [ ] Join each repository client round-trip to its exact ClickHouse initial/flush query IDs; the current `log_comment` token is absent from the observed server query log, so client/server samples are not yet joined.
 - [x] Build a synthetic BTC/LTC mixed trade/depth benchmark sweep across batch sizes and durable async-insert flush windows, with exact row-count verification.
 - [ ] Replay captured exchange events for a representative BTC/LTC workload; synthetic payloads are not acceptance evidence.
 
