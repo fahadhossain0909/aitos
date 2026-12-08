@@ -253,7 +253,7 @@ async def _main(args: argparse.Namespace) -> int:
         await client.close()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
-        json.dumps(report, indent=2, sort_keys=True, default=str) + "\\n",
+        json.dumps(report, indent=2, sort_keys=True, default=str) + "\n",
         encoding="utf-8",
     )
     print(
