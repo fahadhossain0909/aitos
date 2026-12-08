@@ -147,7 +147,7 @@ async def test_tail_start_with_recovery_skips_history_but_reclaims_pending(
 
     async def deterministic_xautoclaim(*_args, **_kwargs):
         if "pending" not in handled:
-            return "0-0", [pending_entry]
+            return "1-0", [pending_entry]
         return "0-0", []
 
     monkeypatch.setattr(event_bus._redis, "xautoclaim", deterministic_xautoclaim)
