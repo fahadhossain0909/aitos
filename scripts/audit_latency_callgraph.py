@@ -75,6 +75,7 @@ class FunctionScan(ast.NodeVisitor):
         self.calls: list[dict[str, object]] = []
         self.awaits: list[int] = []
         self.operations: list[dict[str, object]] = []
+        self.resource_sites: list[dict[str, object]] = []
 
     def visit_Await(self, node: ast.Await) -> None:
         self.awaits.append(node.lineno)
@@ -98,6 +99,43 @@ class FunctionScan(ast.NodeVisitor):
         if kinds:
             self.operations.append(
                 {"name": name, "line": node.lineno, "classes": kinds}
+            )
+        resource_kind = {
+            "Queue": "queue",
+            "PriorityQueue": "queue",
+            "LifoQueue": "queue",
+            "Semaphore": "semaphore",
+            "BoundedSemaphore": "semaphore",
+            "Lock": "lock",
+            "RLock": "lock",
+            "Event": "event",
+            "Condition": "condition",
+        }.get(name.rsplit(".", 1)[-1])
+        if resource_kind is not None:
+            capacity_node = next(
+                (
+                    keyword.value
+                    for keyword in node.keywords
+                    if keyword.arg in {"maxsize", "value"}
+                ),
+                node.args[0] if node.args else None,
+            )
+            capacity_value = (
+                capacity_node.value
+                if isinstance(capacity_node, ast.Constant)
+                and isinstance(capacity_node.value, (int, float, str, bool))
+                else None
+            )
+            self.resource_sites.append(
+                {
+                    "name": name,
+                    "line": node.lineno,
+                    "kind": resource_kind,
+                    "capacity_expression": (
+                        ast.unparse(capacity_node) if capacity_node is not None else None
+                    ),
+                    "capacity_value": capacity_value,
+                }
             )
         self.generic_visit(node)
 
@@ -164,6 +202,7 @@ def collect(paths: list[str]) -> dict[str, object]:
                             "await_lines": sorted(set(scan.awaits)),
                             "calls": scan.calls,
                             "operations": scan.operations,
+                            "resource_sites": scan.resource_sites,
                         }
                     )
                     function_index[qualified] = str(path.relative_to(ROOT))
@@ -273,6 +312,11 @@ def collect(paths: list[str]) -> dict[str, object]:
             ),
             "operation_candidates": sum(
                 len(f.get("operations", []))
+                for m in modules.values()
+                for f in m.get("functions", [])
+            ),
+            "resource_sites": sum(
+                len(f.get("resource_sites", []))
                 for m in modules.values()
                 for f in m.get("functions", [])
             ),
