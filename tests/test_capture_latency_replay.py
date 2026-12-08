@@ -86,6 +86,53 @@ def test_capture_uses_seed_snapshot_time_for_contiguous_depth_warmup():
     assert symbol["depth_sequence_gaps"] == []
 
 
+def test_capture_accepts_contiguous_pre_window_depth_warmup():
+    from capture_latency_replay import _build_symbol_capture
+
+    start = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
+    end = start + timedelta(minutes=1)
+    report = _build_symbol_capture(
+        "BTCUSDT",
+        start,
+        end,
+        "1m",
+        trade_rows=[
+            (start + timedelta(seconds=1), 1001, 100.0, 0.5, "BUY", 0),
+        ],
+        depth_rows=[
+            (
+                start - timedelta(seconds=2),
+                501,
+                500,
+                '{"U":501,"u":501,"pu":500}',
+            ),
+            (
+                start + timedelta(seconds=1),
+                502,
+                501,
+                '{"U":502,"u":502,"pu":501}',
+            ),
+        ],
+        kline_rows=[
+            (start, 99.0, 102.0, 98.0, 101.0, 1000.0, 100100.0, 50, 600.0, 60060.0),
+        ],
+        seed_rows=[
+            (
+                start - timedelta(seconds=5),
+                "[[100.0, 5.0]]",
+                "[[101.0, 4.0]]",
+                500,
+            ),
+        ],
+        limit=100,
+    )
+
+    assert report["complete_for_replay"] is True
+    assert report["misaligned_sources"] == []
+    assert report["depth_sequence_gaps"] == []
+    assert report["counts"]["depth_events"] == 2
+
+
 def test_capture_fails_closed_on_depth_sequence_gap_and_missing_sources():
     from capture_latency_replay import _build_symbol_capture
 
