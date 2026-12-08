@@ -41,6 +41,7 @@ async def main():
     assert report["root_reachability"]["missing_roots"] == []
     assert report["summary"]["external_call_candidates"] >= 0
 
+
 def test_callgraph_resolves_class_constructor_edges(tmp_path, monkeypatch):
     (tmp_path / "fixture.py").write_text(
         "class Worker:\\n"
