@@ -45,6 +45,7 @@ class FakeClient:
         # Match clickhouse-connect AsyncClient.insert(): no query_id keyword.
         self.inserts.append((table, rows, column_names))
         self.insert_settings.append(settings)
+        return SimpleNamespace(query_id=lambda: f"query-{len(self.inserts)}")
 
 
 @pytest.mark.asyncio
@@ -250,5 +251,16 @@ async def test_insert_rows_records_client_round_trip_latency():
     correlation_id = metrics["trade_ticks"]["last_correlation_id"]
     assert correlation_id.startswith("aitos:trade_ticks:")
     assert metrics["trade_ticks"]["recent_correlation_ids"] == [correlation_id]
+    assert metrics["trade_ticks"]["last_query_id"] == "query-1"
+    assert metrics["trade_ticks"]["recent_query_ids"] == ["query-1"]
+    assert metrics["trade_ticks"]["recent_insert_correlations"] == [
+        {
+            "correlation_id": correlation_id,
+            "query_id": "query-1",
+            "client_round_trip_ms": metrics["trade_ticks"][
+                "recent_insert_correlations"
+            ][0]["client_round_trip_ms"],
+        }
+    ]
     assert repo._client.insert_settings[0]["log_comment"] == correlation_id
     assert "query_id" not in repo._client.insert_settings[0]
