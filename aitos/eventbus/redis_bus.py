@@ -484,13 +484,54 @@ class EventBus(AITOSModule):
         for sub in self._subscriptions:
             sub.cancel()
         if self._subscriptions:
-            await asyncio.wait(
-                [
-                    asyncio.ensure_future(_await_cancelled(s._task))
-                    for s in self._subscriptions
-                ],
-                timeout=min(grace_period_seconds, 2.0),
+            waiters = [
+                asyncio.create_task(_await_cancelled(sub._task))
+                for sub in self._subscriptions
+            ]
+            _, pending = await asyncio.wait(
+                waiters,
+                timeout=min(max(0.0, grace_period_seconds), 2.0),
             )
+            if pending:
+                # A cancelled XREADGROUP can remain blocked inside a Redis
+                # transport write/read (notably with fake or degraded clients).
+                # Force-close only this client's in-use connections after the
+                # graceful cancellation window, then retry cancellation. This
+                # does not alter server-side stream/PEL state; unacked entries
+                # remain recoverable by the next consumer.
+                logger.warning(
+                    "EventBus consumers did not stop within the graceful window; "
+                    "disconnecting their Redis client connections",
+                    extra={
+                        "aitos_extra": {
+                            "pending_consumer_tasks": len(pending),
+                            "grace_period_seconds": grace_period_seconds,
+                        }
+                    },
+                )
+                pool = getattr(self._redis, "connection_pool", None)
+                disconnect = getattr(pool, "disconnect", None)
+                if callable(disconnect):
+                    try:
+                        result = disconnect(inuse_connections=True)
+                        if asyncio.iscoroutine(result):
+                            await asyncio.wait_for(result, timeout=1.0)
+                    except Exception:
+                        logger.warning(
+                            "Redis connection-pool disconnect during EventBus shutdown failed",
+                            exc_info=True,
+                        )
+                for sub in self._subscriptions:
+                    sub.cancel()
+                _, pending = await asyncio.wait(pending, timeout=1.0)
+            if pending:
+                for waiter in pending:
+                    waiter.cancel()
+                logger.error(
+                    "EventBus shutdown left consumers pending after forced disconnect",
+                    extra={"aitos_extra": {"pending_consumer_tasks": len(pending)}},
+                )
+            await asyncio.gather(*waiters, return_exceptions=True)
         self._subscriptions.clear()
         logger.info("EventBus shut down")
 
