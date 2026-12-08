@@ -74,3 +74,44 @@ def test_callgraph_resolves_class_constructor_edges(tmp_path, monkeypatch):
     assert method["target"] == "fixture.Worker.process"
     assert method["target_kind"] == "function"
     assert report["class_index"] == {"fixture.Worker": "fixture.py"}
+
+def test_callgraph_inventories_queue_and_synchronization_capacities(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "fixture.py").write_text(
+        "import asyncio\\n"
+        "async def start():\\n"
+        "    queue = asyncio.Queue(maxsize=64)\\n"
+        "    semaphore = asyncio.Semaphore(4)\\n"
+        "    lock = asyncio.Lock()\\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+
+    report = audit.collect(["fixture.py"])
+    resources = report["modules"]["fixture.py"]["functions"][0]["resource_sites"]
+
+    assert resources == [
+        {
+            "name": "asyncio.Queue",
+            "line": 3,
+            "kind": "queue",
+            "capacity_expression": "64",
+            "capacity_value": 64,
+        },
+        {
+            "name": "asyncio.Semaphore",
+            "line": 4,
+            "kind": "semaphore",
+            "capacity_expression": "4",
+            "capacity_value": 4,
+        },
+        {
+            "name": "asyncio.Lock",
+            "line": 5,
+            "kind": "lock",
+            "capacity_expression": None,
+            "capacity_value": None,
+        },
+    ]
+    assert report["summary"]["resource_sites"] == 3
