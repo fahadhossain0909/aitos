@@ -1086,7 +1086,7 @@ def test_scanner_reports_kline_to_live_source_time_skew():
     assert alignment["kline_source_at"] == kline_close.isoformat()
     assert alignment["kline_trade_source_skew_ms"] == 125.0
     assert alignment["kline_book_source_skew_ms"] == 250.0
-    assert alignment["alignment_status"] == "aligned"
+    assert alignment["alignment_status"] == "source_times_available"
 
 
 def test_scanner_marks_missing_kline_source_time():
