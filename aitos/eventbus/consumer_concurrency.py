@@ -205,9 +205,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     # Exhaust the original entry in place. The helper writes
                     # the DLQ record before ACKing the source, preserving order.
                     exhausted_fields = dict(fields)
-                    exhausted_fields["_delivery_attempts"] = (
-                        MAX_DELIVERY_ATTEMPTS - 1
-                    )
+                    exhausted_fields["_delivery_attempts"] = MAX_DELIVERY_ATTEMPTS - 1
                     await self._handle_failed_event(
                         stream_key, group, entry_id, exhausted_fields, last_error
                     )
@@ -229,25 +227,17 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                 ack_started = time.perf_counter()
                 try:
                     if callable(ack_helper):
-                        ack_latency_ms = await ack_helper(
-                            stream_key, group, entry_id
-                        )
+                        ack_latency_ms = await ack_helper(stream_key, group, entry_id)
                     else:
                         await self._redis.xack(stream_key, group, entry_id)
-                        ack_latency_ms = (
-                            time.perf_counter() - ack_started
-                        ) * 1000.0
+                        ack_latency_ms = (time.perf_counter() - ack_started) * 1000.0
                     break
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
-                    ack_samples = getattr(
-                        self, "_consumer_ack_samples_ms", None
-                    )
+                    ack_samples = getattr(self, "_consumer_ack_samples_ms", None)
                     if ack_samples is not None:
-                        ack_samples.append(
-                            (time.perf_counter() - ack_started) * 1000.0
-                        )
+                        ack_samples.append((time.perf_counter() - ack_started) * 1000.0)
                     self._last_error = str(exc)[:500]
                     logger.warning(
                         "event ACK failed; retaining and retrying the same pending entry",
