@@ -29,7 +29,6 @@ def test_runtime_callgraph_bounds_unique_edges_and_counts_dropped_edges(tmp_path
 
     with RuntimeCallGraph(output, max_edges=1) as graph:
         graph._in_checkout(str(Path(__file__).resolve()))
-        graph._qualified_name.__func__ if hasattr(graph._qualified_name, "__func__") else None
         graph._in_checkout(str(Path(__file__).resolve()))
 
     report = json.loads(output.read_text(encoding="utf-8"))
