@@ -75,6 +75,7 @@ def test_callgraph_resolves_class_constructor_edges(tmp_path, monkeypatch):
     assert method["target_kind"] == "function"
     assert report["class_index"] == {"fixture.Worker": "fixture.py"}
 
+
 def test_callgraph_inventories_queue_and_synchronization_capacities(
     tmp_path, monkeypatch
 ):
