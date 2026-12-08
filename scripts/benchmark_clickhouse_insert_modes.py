@@ -260,8 +260,15 @@ def _server_query_summary(client: Any, log_comment: str) -> dict[str, Any]:
 
 
 def _server_async_flush_summary(
-    client: Any, database: str, table: str
+    client: Any, database: str, table: str, log_comment: str
 ) -> dict[str, Any]:
+    """Correlate original async inserts to their flush and flush-query records.
+
+    Filtering only by table mixes this benchmark with unrelated writers. The
+    initial INSERT query_id is selected from query_log by its unique log_comment,
+    then joined to asynchronous_insert_log.query_id. flush_query_id identifies
+    the server-side flush query and is correlated back to query_log separately.
+    """
     rows = client.query(
         """
         SELECT
@@ -273,22 +280,88 @@ def _server_async_flush_summary(
             ) / 1000,
             max(
                 dateDiff('microsecond', event_time_microseconds, flush_time_microseconds)
-            ) / 1000
+            ) / 1000,
+            uniqExact(query_id),
+            uniqExact(flush_query_id),
+            groupUniqArray(flush_query_id)
         FROM system.asynchronous_insert_log
         WHERE database = {database:String}
           AND `table` = {table:String}
+          AND query_id IN (
+              SELECT query_id
+              FROM system.query_log
+              WHERE type = 'QueryFinish'
+                AND query_kind = 'Insert'
+                AND log_comment = {log_comment:String}
+          )
         """,
-        parameters={"database": database, "table": table},
+        parameters={
+            "database": database,
+            "table": table,
+            "log_comment": log_comment,
+        },
     ).result_rows
     if not rows or int(rows[0][0]) == 0:
-        raise RuntimeError(f"ClickHouse async insert log has no flushes for {table}")
+        raise RuntimeError(
+            f"ClickHouse async insert log has no correlated flushes for {table} "
+            f"and log_comment={log_comment}"
+        )
     row = rows[0]
+    flush_query_ids = [str(value) for value in (row[7] or []) if value]
+    flush_query_summary = {
+        "flush_queries": 0,
+        "p95_flush_query_ms": 0.0,
+        "max_flush_query_ms": 0.0,
+        "flush_query_errors": 0,
+    }
+    if flush_query_ids:
+        flush_rows = client.query(
+            """
+            SELECT
+                count(),
+                quantile(0.95)(query_duration_ms),
+                max(query_duration_ms),
+                countIf(exception_code != 0)
+            FROM system.query_log
+            WHERE type = 'QueryFinish'
+              AND query_id IN (
+                  SELECT DISTINCT flush_query_id
+                  FROM system.asynchronous_insert_log
+                  WHERE database = {database:String}
+                    AND `table` = {table:String}
+                    AND query_id IN (
+                        SELECT query_id
+                        FROM system.query_log
+                        WHERE type = 'QueryFinish'
+                          AND query_kind = 'Insert'
+                          AND log_comment = {log_comment:String}
+                    )
+              )
+            """,
+            parameters={
+                "database": database,
+                "table": table,
+                "log_comment": log_comment,
+            },
+        ).result_rows
+        if flush_rows:
+            flush_row = flush_rows[0]
+            flush_query_summary = {
+                "flush_queries": int(flush_row[0]),
+                "p95_flush_query_ms": round(float(flush_row[1] or 0.0), 3),
+                "max_flush_query_ms": round(float(flush_row[2] or 0.0), 3),
+                "flush_query_errors": int(flush_row[3]),
+            }
     return {
         "flushes": int(row[0]),
         "failures": int(row[1]),
         "rows_flushed": int(row[2] or 0),
         "p95_flush_ms": round(float(row[3] or 0.0), 3),
         "max_flush_ms": round(float(row[4] or 0.0), 3),
+        "correlated_source_queries": int(row[5]),
+        "distinct_flush_queries": int(row[6]),
+        "flush_query_ids": flush_query_ids,
+        **flush_query_summary,
     }
 
 
