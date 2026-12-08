@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Protocol
 
 from aitos.core.contracts import Event
@@ -47,8 +48,8 @@ class MarketContext:
     snapshot_book_event_id: str | None = None
     snapshot_trade_trace_id: str | None = None
     snapshot_book_trace_id: str | None = None
-    snapshot_trade_source_at: Any = None
-    snapshot_book_source_at: Any = None
+    snapshot_trade_source_at: datetime | None = None
+    snapshot_book_source_at: datetime | None = None
 
     def as_kwargs(self) -> dict[str, Any]:
         return {
