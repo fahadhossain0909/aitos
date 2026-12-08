@@ -38,7 +38,6 @@ def test_runtime_callgraph_bounds_unique_edges_and_counts_dropped_edges(tmp_path
     assert report["dropped_edge_count"] >= 0
 
 
-
 def test_run_profiled_writes_cpu_and_runtime_call_edge_artifacts(tmp_path):
     cpu_profile = tmp_path / "paper-runtime.prof"
     callgraph = tmp_path / "paper-runtime-callgraph.json"
