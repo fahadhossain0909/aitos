@@ -129,7 +129,7 @@ The first real-Redis recovery run exposed that the consumer concurrency installe
 
 ### P0 static inventory tooling
 
-Added `scripts/audit_latency_callgraph.py` to enumerate Python functions, await sites, direct in-repository call edges, unresolved calls, and likely I/O/serialization/queue/logging operations across exchange, market-data, eventbus, intelligence, trading and execution packages. This is a reproducible static inventory aid, not a complete dynamic call graph: runtime dispatch, decorators, injected dependencies and monkey-patching still require manual review. Its generated report must be attached to the architecture audit before the P0 checklist can be marked complete.
+Added `scripts/audit_latency_callgraph.py` to inventory the full `aitos` package plus the `run_paper_trading.py` and `run_live_trading.py` entrypoints. The report includes function/await inventories, class-qualified direct-call edges (including `self`/`cls` methods), paper/live root reachability, unresolved calls, external I/O candidates, and serialization/queue/logging candidates. This is a reproducible static inventory aid, not a complete dynamic call graph: runtime dispatch, decorators, injected dependencies and monkey-patching still require manual review. The generated report must be attached to the architecture audit, and reachable unresolved calls still require classification, before the P0 checklist can be marked complete.
 
 ### F-13 — Frozen snapshot envelope retained mutable nested depth payloads
 
@@ -139,13 +139,13 @@ The versioned `LiveMarketSnapshot` envelope and its `OrderBookSnapshot` dataclas
 
 The persistence sink updated its per-symbol book-snapshot sampling timestamp before queue admission and before the ClickHouse batch had committed. If the bounded queue was full, or a later durable write failed, the Redis handler retried the source event but the sampling gate could classify that same unpersisted snapshot as already sampled and ACK it without a durable write. The sink now separates an in-flight admission marker from the last successful durable-persist timestamp. Queue rejection never reserves the sample; worker failure/cancellation clears the in-flight marker; only successful batch completion advances the sampling timestamp. Regression tests cover both queue-full retry and ClickHouse failure followed by retry.
 
-### F-16 — Scanner provenance could be read from a newer mutable state version
-
-The scanner captured an immutable live-market snapshot and its version, but later read trace/event IDs from the mutable live cache when recording feature provenance. A market event arriving during feature calculation could therefore attach a newer event's trace identity to a candidate calculated from an older snapshot version. Trace and event IDs now travel inside the immutable snapshot and the scanner reads provenance from that same snapshot. Regression coverage confirms later events cannot rewrite an earlier snapshot's identity.
-
 ### F-15 — Market-data reconnect backoff lacked jitter
 
 Stream reconnects used exponential backoff but identical tasks/instances could retry at the same deterministic intervals after a shared outage. Reconnect sleeps now apply bounded ±20% jitter, cap at the configured maximum, and expose the actual selected delay in per-stream telemetry. A deterministic regression test verifies the jitter bound and reported delay. Per-venue recovery-time evidence under live exchange conditions remains a runtime acceptance gate.
+
+### F-16 — Scanner provenance could be read from a newer mutable state version
+
+The scanner captured an immutable live-market snapshot and its version, but later read trace/event IDs from the mutable live cache when recording feature provenance. A market event arriving during feature calculation could therefore attach a newer event's trace identity to a candidate calculated from an older snapshot version. Trace and event IDs now travel inside the immutable snapshot and the scanner reads provenance from that same snapshot. Regression coverage confirms later events cannot rewrite an earlier snapshot's identity.
 
 ## Required workstreams
 
@@ -168,7 +168,9 @@ Stream reconnects used exponential backoff but identical tasks/instances could r
 - [x] Remove the redundant post-XREADGROUP sleep.
 - [x] Support live-tail creation with pending-entry recovery for existing durable consumer groups.
 - [x] Reserve processing capacity for critical live-state consumers while keeping a global concurrency cap.
-- [ ] Verify per-symbol order under retries, reclaim, reconnect and concurrent consumers with real Redis tests.
+- [x] Verify serial-consumer retry/ACK ordering and pending-before-live reclaim ordering with real Redis tests.
+- [x] Add a deterministic pending-reclaim regression proving the consumer does not fetch another reclaim page before ACKing the current page.
+- [ ] Verify per-symbol order across reconnect and concurrent consumers with real Redis tests.
 - [x] Expose bounded unread/PEL count and age snapshots; read, semaphore-wait, handler and ACK latency summaries include p50/p95/p99/max, with retry/DLQ counters.
 
 ### P3 — Persistence and ClickHouse
