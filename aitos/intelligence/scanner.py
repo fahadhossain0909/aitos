@@ -476,7 +476,7 @@ def _source_time_alignment(
         "kline_trade_source_skew_ms": skew_ms(trade_time),
         "kline_book_source_skew_ms": skew_ms(book_time),
         "alignment_status": (
-            "aligned"
+            "source_times_available"
             if trade_time is not None and book_time is not None
             else "partial_live_source_timestamps"
         ),
