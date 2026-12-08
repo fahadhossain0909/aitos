@@ -319,8 +319,7 @@ def test_callgraph_reports_root_reachable_unresolved_and_dynamic_calls(
         encoding="utf-8",
     )
     (tmp_path / "run_live_trading.py").write_text(
-        "async def main():\\n"
-        "    await missing_live_dependency()\\n",
+        "async def main():\\n" "    await missing_live_dependency()\\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
