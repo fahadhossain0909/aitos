@@ -49,7 +49,7 @@ class MarketContext:
     snapshot_book_event_id: str | None = None
     snapshot_trade_trace_id: str | None = None
     snapshot_book_trace_id: str | None = None
-    snapshot_trade_source_at: datetime | None = None
+    snapshot_trade_source_at: datetime | str | None = None
     snapshot_book_source_at: datetime | str | None = None
     source_time_complete: bool = False
 
