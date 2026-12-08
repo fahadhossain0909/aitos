@@ -108,7 +108,9 @@ async def test_tail_start_with_recovery_skips_history_but_reclaims_pending(
 ):
     from aitos.eventbus import redis_bus as redis_bus_module
 
-    monkeypatch.setattr(redis_bus_module, "PENDING_RECLAIM_IDLE_MS", 0)
+    # A tiny non-zero idle threshold exercises immediate reclaim without
+    # triggering fakeredis edge cases for XAUTOCLAIM with min_idle_time=0.
+    monkeypatch.setattr(redis_bus_module, "PENDING_RECLAIM_IDLE_MS", 1)
     received = []
     topic = "market.trade.DURABLESTARTUSDT"
     group = "durable-live-start-v1"
@@ -140,6 +142,8 @@ async def test_tail_start_with_recovery_skips_history_but_reclaims_pending(
         block=1,
     )
     assert abandoned
+    # Ensure the abandoned delivery is reclaimable under the 1ms threshold.
+    await asyncio.sleep(0.01)
 
     await event_bus.subscribe(
         topic,
