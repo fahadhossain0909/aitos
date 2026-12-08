@@ -1,8 +1,10 @@
+import asyncio
 import json
+import pstats
 import sys
 from pathlib import Path
 
-from aitos.forensics.runtime_callgraph import RuntimeCallGraph
+from aitos.forensics.runtime_callgraph import RuntimeCallGraph, run_profiled
 
 
 def test_runtime_callgraph_records_dynamic_python_call_edges(tmp_path):
@@ -34,3 +36,21 @@ def test_runtime_callgraph_bounds_unique_edges_and_counts_dropped_edges(tmp_path
     report = json.loads(output.read_text(encoding="utf-8"))
     assert report["unique_edge_count"] <= 1
     assert report["dropped_edge_count"] >= 0
+
+
+
+def test_run_profiled_writes_cpu_and_runtime_call_edge_artifacts(tmp_path):
+    cpu_profile = tmp_path / "paper-runtime.prof"
+    callgraph = tmp_path / "paper-runtime-callgraph.json"
+
+    run_profiled(
+        asyncio.sleep(0),
+        cpu_profile_path=cpu_profile,
+        callgraph_path=callgraph,
+    )
+
+    assert cpu_profile.is_file()
+    assert pstats.Stats(str(cpu_profile)).total_calls > 0
+    report = json.loads(callgraph.read_text(encoding="utf-8"))
+    assert report["mode"] == "runtime_call_edges"
+    assert report["unique_edge_count"] > 0
