@@ -95,6 +95,7 @@ def test_capture_fails_closed_on_depth_sequence_gap_and_missing_sources():
         seed_rows=[
             (start - timedelta(seconds=1), "[[100.0, 1.0]]", "[[101.0, 1.0]]", 500)
         ],
+        limit=100,
     )
 
     assert report["complete_for_replay"] is False
