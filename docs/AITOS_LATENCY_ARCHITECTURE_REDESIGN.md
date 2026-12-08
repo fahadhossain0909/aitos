@@ -212,6 +212,10 @@ The call-graph generator now seeds the two required paper/live CLI roots plus th
 
 `MarketDataRepository._insert_rows` now reads the query ID from the `QuerySummary` returned by `clickhouse-connect AsyncClient.insert()` when the installed client exposes it. For each recent insert it retains the existing AITOS correlation token, returned query ID and client round-trip milliseconds in the repository latency snapshot. This creates the client-side join key for `system.asynchronous_insert_log.query_id` and its `flush_query_id` link into `system.query_log`; server-side join execution and end-to-end staging validation remain open. The insert API is still called without an unsupported `query_id` keyword, and durable async-insert settings are unchanged.
 
+### F-30 — Position trade updates now fail closed on newer/mismatched live snapshot context
+
+For `market.trade.*` position updates, the canonical bridge now checks the immutable snapshot symbol and `last_trade_event_id` against the triggering Event ID. If the snapshot is newer or belongs to another symbol, the price update still proceeds but order-flow/liquidity context is omitted and a bounded mismatch counter/log is recorded. This prevents a delayed trade event from being combined with later market context. It does not yet prove source-time freshness for kline-driven updates or non-live composite providers; those remain in the P1 acceptance gate.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
@@ -226,7 +230,8 @@ The call-graph generator now seeds the two required paper/live CLI roots plus th
 ### P1 — Scanner and feature-state redesign
 - [x] Publish deeply immutable, versioned per-symbol market snapshots for scanner feature input capture, including nested depth-event/history payloads.
 - [x] Carry immutable snapshot version/event/trace/source-time provenance into position-monitor context and bridge logs without changing exit calculations.
-- [ ] Prove event-to-snapshot identity/freshness alignment for risk and execution consumers before treating contextual features as decision-grade.
+- [x] For trade-driven position updates, require snapshot symbol and last-trade event ID to match the triggering Event; mismatches keep the price update but omit newer order-flow/liquidity context.
+- [ ] Prove source-time freshness alignment for kline-driven updates and non-live composite providers before treating all contextual features as decision-grade.
 - [x] Carry the WebSocket snapshot version and matching trace/event identity into scanner candidates and rejection/audit metadata; REST fallback candidates do not claim a live snapshot version.
 - [x] Keep live trade/book source-age separate from funding/OI/kline TTL-cache age and expose context-cache p95/oldest age, expired-entry and in-flight metrics.
 - [x] Centralize REST recovery per symbol/resource, coalesce concurrent requests and keep REST values out of canonical live state.
