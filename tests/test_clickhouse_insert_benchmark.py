@@ -4,6 +4,7 @@ from threading import Barrier
 from scripts import benchmark_clickhouse_concurrent_load as concurrent_benchmark
 from scripts.benchmark_clickhouse_insert_modes import (
     _batch_ranges,
+    _insert_worker,
     _make_batch,
     _parse_int_list,
     _percentile,
@@ -194,3 +195,39 @@ def test_batch_sweep_uses_exact_rows_and_partial_final_batch():
 
 def test_batch_and_flush_window_cli_lists_are_parsed():
     assert _parse_int_list("100, 500,1000") == [100, 500, 1000]
+
+
+def test_durable_async_insert_uses_selected_flush_window(monkeypatch):
+    captured = {}
+
+    class FakeClient:
+        def insert(self, table, rows, *, column_names, settings):
+            captured.update(
+                {
+                    "table": table,
+                    "rows": rows,
+                    "column_names": column_names,
+                    "settings": settings,
+                }
+            )
+
+    monkeypatch.setattr(
+        "scripts.benchmark_clickhouse_insert_modes._worker_client",
+        lambda _config: FakeClient(),
+    )
+    count, latency = _insert_worker(
+        {},
+        "benchmark_table",
+        0,
+        2,
+        async_insert=True,
+        flush_window_ms=250,
+    )
+
+    assert count == 2
+    assert latency >= 0
+    assert captured["settings"] == {
+        "async_insert": 1,
+        "wait_for_async_insert": 1,
+        "async_insert_busy_timeout_ms": 250,
+    }
