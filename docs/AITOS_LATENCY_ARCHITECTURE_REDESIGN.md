@@ -208,6 +208,10 @@ The repository currently attaches a generated `log_comment` correlation token to
 
 The call-graph generator now seeds the two required paper/live CLI roots plus the production lifecycle boundaries `aitos.app.build_system`, `initialize_all`, `run_scan_and_trade_cycle` and `shutdown_all` when present in the scanned source tree. This expands root coverage into actual application orchestration without treating missing optional roots in isolated unit-test scopes as errors. It does not resolve callback/decorator/DI/monkey-patch edges; P0 remains open pending regenerated artifact review.
 
+### F-29 — Client insert query IDs are now retained with per-insert round-trip timing
+
+`MarketDataRepository._insert_rows` now reads the query ID from the `QuerySummary` returned by `clickhouse-connect AsyncClient.insert()` when the installed client exposes it. For each recent insert it retains the existing AITOS correlation token, returned query ID and client round-trip milliseconds in the repository latency snapshot. This creates the client-side join key for `system.asynchronous_insert_log.query_id` and its `flush_query_id` link into `system.query_log`; server-side join execution and end-to-end staging validation remain open. The insert API is still called without an unsupported `query_id` keyword, and durable async-insert settings are unchanged.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
@@ -247,7 +251,8 @@ The call-graph generator now seeds the two required paper/live CLI roots plus th
 - [x] Inventory the principal ClickHouse insert call sites and classify them by durability before moving additional writers.
 - [x] Collect read-only server-side Redis commandstats and ClickHouse query/async-flush/part-log/active-merge snapshots; sampled Redis command execution and ClickHouse flush/merge latency are sub-second with zero recorded server-side failures.
 - [x] Collect ClickHouse server-side async-insert flush p50/p95/max/failure counts, query-log flush durations, active merge/process state and disk headroom from staging.
-- [ ] Join each repository client round-trip to its exact ClickHouse initial/flush query IDs; the current `log_comment` token is absent from the observed server query log, so client/server samples are not yet joined.
+- [x] Retain the ClickHouse query ID returned by `AsyncClient.insert()` alongside the AITOS correlation token and per-insert client round-trip timing.
+- [ ] Join those client query IDs to `system.asynchronous_insert_log.query_id`, `flush_query_id` and `system.query_log` durations; the `log_comment` token is absent from the observed server query log.
 - [x] Build a synthetic BTC/LTC mixed trade/depth benchmark sweep across batch sizes and durable async-insert flush windows, with exact row-count verification.
 - [ ] Replay captured exchange events for a representative BTC/LTC workload; synthetic payloads are not acceptance evidence.
 
