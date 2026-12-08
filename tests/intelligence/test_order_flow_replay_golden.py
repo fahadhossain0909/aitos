@@ -113,9 +113,7 @@ def test_optimized_order_flow_matches_independent_reference_on_captured_window()
         "vwap",
         "last_price",
     ):
-        assert getattr(optimized, field) == pytest.approx(
-            reference[field], abs=1e-9
-        )
+        assert getattr(optimized, field) == pytest.approx(reference[field], abs=1e-9)
     assert optimized.trade_count == reference["trade_count"]
     assert optimized.direction == reference["direction"]
 
@@ -132,3 +130,4 @@ def test_rolling_window_eviction_matches_reference_on_captured_trades():
     assert optimized.buy_volume == pytest.approx(reference["buy_volume"], abs=1e-12)
     assert optimized.sell_volume == pytest.approx(reference["sell_volume"], abs=1e-12)
     assert optimized.direction == reference["direction"]
+}
