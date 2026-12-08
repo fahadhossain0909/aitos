@@ -4,6 +4,7 @@ Enable with AITOS_RUNTIME_CALLGRAPH_PATH=/path/report.json when launching a
 paper or live runtime. Profiling is disabled by default because sys.setprofile
 adds overhead to Python call dispatch.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -116,7 +117,6 @@ class RuntimeCallGraph:
             json.dumps(report, indent=2, sort_keys=True) + "\\n",
             encoding="utf-8",
         )
-
 
 
 def run_profiled(
