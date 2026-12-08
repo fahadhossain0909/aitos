@@ -10,17 +10,20 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import json
+from collections import defaultdict, deque
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PATHS = (
-    "aitos/exchange",
-    "aitos/market_data",
-    "aitos/eventbus",
-    "aitos/intelligence",
-    "aitos/trading",
-    "aitos/execution",
+    "aitos",
+    "run_paper_trading.py",
+    "run_live_trading.py",
+)
+DEFAULT_ROOTS = (
+    "run_paper_trading.main",
+    "run_live_trading.main",
 )
 
 IO_MARKERS = (
@@ -63,9 +66,12 @@ def dotted(node: ast.AST) -> str:
 
 
 class FunctionScan(ast.NodeVisitor):
-    def __init__(self, module: str, function: str) -> None:
+    def __init__(
+        self, module: str, function: str, class_scope: str | None = None
+    ) -> None:
         self.module = module
         self.function = function
+        self.class_scope = class_scope
         self.calls: list[dict[str, object]] = []
         self.awaits: list[int] = []
         self.operations: list[dict[str, object]] = []
@@ -86,7 +92,9 @@ class FunctionScan(ast.NodeVisitor):
             kinds.append("queue_or_lock_candidate")
         if any(marker in lower for marker in LOG_MARKERS):
             kinds.append("logging_candidate")
-        self.calls.append({"name": name, "line": node.lineno})
+        self.calls.append(
+            {"name": name, "line": node.lineno, "class": self.class_scope}
+        )
         if kinds:
             self.operations.append(
                 {"name": name, "line": node.lineno, "classes": kinds}
@@ -126,23 +134,42 @@ def collect(paths: list[str]) -> dict[str, object]:
                         "."
                     )
         functions = []
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                qualified = f"{module}.{node.name}"
-                scan = FunctionScan(module, qualified)
-                for child in node.body:
-                    scan.visit(child)
-                functions.append(
-                    {
-                        "name": qualified,
-                        "line": node.lineno,
-                        "async": isinstance(node, ast.AsyncFunctionDef),
-                        "await_lines": sorted(set(scan.awaits)),
-                        "calls": scan.calls,
-                        "operations": scan.operations,
-                    }
-                )
-                function_index[qualified] = str(path.relative_to(ROOT))
+
+        def collect_definitions(
+            body: list[ast.stmt],
+            scope: str,
+            class_scope: str | None = None,
+        ) -> None:
+            for node in body:
+                if isinstance(node, ast.ClassDef):
+                    class_name = f"{scope}.{node.name}"
+                    collect_definitions(node.body, class_name, class_name)
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    qualified = f"{scope}.{node.name}"
+                    scan = FunctionScan(module, qualified, class_scope)
+                    for child in node.body:
+                        if isinstance(
+                            child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                        ):
+                            continue
+                        scan.visit(child)
+                    functions.append(
+                        {
+                            "name": qualified,
+                            "line": node.lineno,
+                            "async": isinstance(node, ast.AsyncFunctionDef),
+                            "class": class_scope,
+                            "await_lines": sorted(set(scan.awaits)),
+                            "calls": scan.calls,
+                            "operations": scan.operations,
+                        }
+                    )
+                    function_index[qualified] = str(path.relative_to(ROOT))
+                    collect_definitions(
+                        node.body, f"{qualified}.<locals>", class_scope
+                    )
+
+        collect_definitions(tree.body, module)
         modules[str(path.relative_to(ROOT))] = {
             "module": module,
             "imports": imports,
@@ -159,8 +186,13 @@ def collect(paths: list[str]) -> dict[str, object]:
         for fn in payload["functions"]:
             for call in fn["calls"]:
                 name = str(call["name"])
-                candidates = [name, f"{payload['module']}.{name}"]
                 head, dot, tail = name.partition(".")
+                candidates = [name, f"{payload['module']}.{name}"]
+                class_scope = fn.get("class")
+                if class_scope and head in {"self", "cls"} and dot:
+                    candidates.append(f"{class_scope}.{tail}")
+                elif class_scope and not dot:
+                    candidates.append(f"{class_scope}.{name}")
                 if head in imports:
                     candidates.append(
                         f"{imports[head]}.{tail}" if dot else imports[head]
@@ -174,6 +206,32 @@ def collect(paths: list[str]) -> dict[str, object]:
                 elif name:
                     unresolved.append(record)
 
+    external_markers = tuple(
+        marker
+        for marker in IO_MARKERS
+        if marker not in {"get"}
+    )
+    builtin_names = set(dir(builtins))
+    external_call_candidates = [
+        item
+        for item in unresolved
+        if str(item["call"]).rsplit(".", 1)[-1] not in builtin_names
+        and any(marker in str(item["call"]).lower() for marker in external_markers)
+    ]
+
+    edges_by_source: dict[str, set[str]] = defaultdict(set)
+    for edge in edges:
+        edges_by_source[str(edge["source"])].add(str(edge["target"]))
+    present_roots = [root for root in DEFAULT_ROOTS if root in known]
+    reachable: set[str] = set()
+    pending = deque(present_roots)
+    while pending:
+        current = pending.popleft()
+        if current in reachable:
+            continue
+        reachable.add(current)
+        pending.extend(edges_by_source.get(current, ()))
+
     return {
         "schema_version": 1,
         "scope": paths,
@@ -185,6 +243,14 @@ def collect(paths: list[str]) -> dict[str, object]:
         "modules": modules,
         "direct_edges": edges,
         "unresolved_calls": unresolved,
+        "external_call_candidates": external_call_candidates,
+        "root_reachability": {
+            "requested_roots": list(DEFAULT_ROOTS),
+            "resolved_roots": present_roots,
+            "missing_roots": [root for root in DEFAULT_ROOTS if root not in known],
+            "reachable_function_count": len(reachable),
+            "reachable_functions": sorted(reachable),
+        },
         "summary": {
             "modules": len(modules),
             "functions": sum(len(m.get("functions", [])) for m in modules.values()),
@@ -200,6 +266,8 @@ def collect(paths: list[str]) -> dict[str, object]:
             ),
             "direct_edges": len(edges),
             "unresolved_calls": len(unresolved),
+            "external_call_candidates": len(external_call_candidates),
+            "root_reachable_functions": len(reachable),
         },
     }
 
