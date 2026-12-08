@@ -10,6 +10,7 @@ VALIDATION_WORKFLOWS = (
     ".github/workflows/console-quality.yml",
     ".github/workflows/isolated-redis-recovery.yml",
     ".github/workflows/ledger-quality.yml",
+    ".github/workflows/market-data-contract-audit.yml",
     ".github/workflows/linux-console.yml",
     ".github/workflows/operator-quality.yml",
     ".github/workflows/paper-canary.yml",
