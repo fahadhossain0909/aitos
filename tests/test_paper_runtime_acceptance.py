@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import cProfile
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from paper_runtime_acceptance import _stack_summary, evaluate  # noqa: E402
+from paper_runtime_acceptance import (\n    _cpu_profile_summary,\n    _stack_summary,\n    evaluate,\n)  # noqa: E402
 
 
 def _healthy_payload():
@@ -309,3 +310,24 @@ def test_stack_summary_extracts_current_event_loop_frames(tmp_path):
             "count": 1,
         },
     ]
+
+
+
+def test_cpu_profile_summary_reports_function_level_cpu_cost(tmp_path):
+    profile_path = tmp_path / "runtime.prof"
+
+    def profiled_work():
+        return sum(range(10_000))
+
+    profiler = cProfile.Profile()
+    profiler.runcall(profiled_work)
+    profiler.dump_stats(str(profile_path))
+
+    report = _cpu_profile_summary(profile_path, limit=5)
+
+    assert report["total_calls"] > 0
+    assert report["primitive_calls"] > 0
+    assert report["total_cpu_seconds"] >= 0
+    assert report["scope"].startswith("profiled Python thread")
+    assert report["top_functions"]
+    assert any(item["function"] == "profiled_work" for item in report["top_functions"])
