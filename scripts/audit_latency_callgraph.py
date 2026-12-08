@@ -434,6 +434,7 @@ def collect(paths: list[str]) -> dict[str, object]:
     optional_roots = [root for root in OPTIONAL_RUNTIME_ROOTS if root in known]
     requested_roots = [*DEFAULT_ROOTS, *optional_roots]
     present_roots = [root for root in requested_roots if root in known]
+
     def reachable_from(root: str) -> set[str]:
         found: set[str] = set()
         pending = deque([root])
@@ -448,18 +449,15 @@ def collect(paths: list[str]) -> dict[str, object]:
     reachable_by_root = {
         root: reachable_from(root) for root in present_roots
     }
-    reachable: set[str] = set().union(*reachable_by_root.values()) if reachable_by_root else set()
+    reachable: set[str] = (
+        set().union(*reachable_by_root.values()) if reachable_by_root else set()
+    )
     reachable_unresolved_calls = [
         item for item in unresolved if item["source"] in reachable
     ]
     reachable_external_call_candidates = [
         item for item in external_call_candidates if item["source"] in reachable
     ]
-    reachable_dynamic_dispatch_candidates = [
-        item
-        for item in dynamic_dispatch_candidates
-        if item["source"] in reachable
-    ] if "dynamic_dispatch_candidates" in locals() else []
     reachable_resource_sites = [
         resource
         for module in modules.values()
