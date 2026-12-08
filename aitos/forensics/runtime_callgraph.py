@@ -1,0 +1,108 @@
+"""Opt-in runtime call-edge tracing for latency acceptance runs.
+
+Enable with AITOS_RUNTIME_CALLGRAPH_PATH=/path/report.json when launching a
+paper or live runtime. Profiling is disabled by default because sys.setprofile
+adds overhead to Python call dispatch.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+from collections import Counter
+from pathlib import Path
+from types import FrameType
+from typing import Any
+
+
+class RuntimeCallGraph:
+    """Collect bounded Python call edges for code executing in this checkout."""
+
+    def __init__(self, output_path: str | Path, *, max_edges: int = 200_000) -> None:
+        self.output_path = Path(output_path)
+        self.max_edges = max(1, int(max_edges))
+        self.root = Path(__file__).resolve().parents[2]
+        self._path_cache: dict[str, bool] = {}
+        self._edges: Counter[tuple[str, str, int]] = Counter()
+        self._calls = 0
+        self._dropped = 0
+        self._started = 0.0
+        self._previous_sys_profile: Any = None
+        self._previous_thread_profile: Any = None
+
+    def _in_checkout(self, filename: str) -> bool:
+        cached = self._path_cache.get(filename)
+        if cached is not None:
+            return cached
+        try:
+            Path(filename).resolve().relative_to(self.root)
+            found = True
+        except (OSError, ValueError):
+            found = False
+        self._path_cache[filename] = found
+        return found
+
+    @staticmethod
+    def _qualified_name(frame: FrameType) -> str:
+        module = str(frame.f_globals.get("__name__", "<unknown>"))
+        function = getattr(frame.f_code, "co_qualname", frame.f_code.co_name)
+        return f"{module}.{function}"
+
+    def _profile(self, frame: FrameType, event: str, arg: Any) -> None:
+        if event != "call" or not self._in_checkout(frame.f_code.co_filename):
+            return
+        self._calls += 1
+        caller_frame = frame.f_back
+        caller = (
+            self._qualified_name(caller_frame)
+            if caller_frame is not None
+            and self._in_checkout(caller_frame.f_code.co_filename)
+            else "<external>"
+        )
+        callee = self._qualified_name(frame)
+        key = (caller, callee, threading.get_ident())
+        if key in self._edges or len(self._edges) < self.max_edges:
+            self._edges[key] += 1
+        else:
+            self._dropped += 1
+
+    def __enter__(self) -> "RuntimeCallGraph":
+        self._started = time.perf_counter()
+        self._previous_sys_profile = sys.getprofile()
+        self._previous_thread_profile = threading.getprofile()
+        sys.setprofile(self._profile)
+        threading.setprofile(self._profile)
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+        sys.setprofile(self._previous_sys_profile)
+        threading.setprofile(self._previous_thread_profile)
+        report = {
+            "schema_version": 1,
+            "mode": "runtime_call_edges",
+            "duration_seconds": round(time.perf_counter() - self._started, 6),
+            "call_count": self._calls,
+            "unique_edge_count": len(self._edges),
+            "dropped_edge_count": self._dropped,
+            "runtime_exception": (
+                f"{exc_type.__name__}: {exc}" if exc_type is not None else None
+            ),
+            "edges": [
+                {
+                    "caller": caller,
+                    "callee": callee,
+                    "thread_id": thread_id,
+                    "calls": count,
+                }
+                for (caller, callee, thread_id), count in sorted(
+                    self._edges.items(),
+                    key=lambda item: (-item[1], item[0]),
+                )
+            ],
+        }
+        self.output_path.parent.mkdir(parents=True, exist_ok=True)
+        self.output_path.write_text(
+            json.dumps(report, indent=2, sort_keys=True) + "\\n",
+            encoding="utf-8",
+        )
