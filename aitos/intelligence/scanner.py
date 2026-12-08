@@ -444,6 +444,45 @@ def _timestamp_iso(value: Any, fallback: str) -> str:
         return fallback
 
 
+def _source_time_alignment(
+    latest_kline: Any, snapshot: LiveMarketSnapshot | None
+) -> dict[str, Any]:
+    """Report source-clock skew without conflating context freshness domains."""
+    kline_time = getattr(latest_kline, "close_time", None)
+    if not isinstance(kline_time, datetime):
+        return {
+            "kline_source_at": None,
+            "kline_trade_source_skew_ms": None,
+            "kline_book_source_skew_ms": None,
+            "alignment_status": "missing_kline_source_time",
+        }
+    if kline_time.tzinfo is None:
+        kline_time = kline_time.replace(tzinfo=timezone.utc)
+    kline_time = kline_time.astimezone(timezone.utc)
+
+    def skew_ms(other: datetime | None) -> float | None:
+        if other is None:
+            return None
+        if other.tzinfo is None:
+            other = other.replace(tzinfo=timezone.utc)
+        return round(abs((kline_time - other.astimezone(timezone.utc)).total_seconds()) * 1000, 3)
+
+    trade_time = snapshot.last_trade_source_at if snapshot is not None else None
+    book_time = snapshot.last_book_source_at if snapshot is not None else None
+    return {
+        "kline_source_at": kline_time.isoformat(),
+        "trade_source_at": trade_time.isoformat() if trade_time else None,
+        "book_source_at": book_time.isoformat() if book_time else None,
+        "kline_trade_source_skew_ms": skew_ms(trade_time),
+        "kline_book_source_skew_ms": skew_ms(book_time),
+        "alignment_status": (
+            "aligned"
+            if trade_time is not None and book_time is not None
+            else "partial_live_source_timestamps"
+        ),
+    }
+
+
 @dataclass(frozen=True)
 class ScanCandidate:
     symbol: str
@@ -1525,6 +1564,12 @@ class OpportunityScanner(AITOSModule):
             )
             return None
         live_snapshot = self._live_cache.snapshot_immutable(symbol)
+        _record_scanner_stage(
+            "scanner_source_time_alignment",
+            symbol,
+            0.0,
+            extra=_source_time_alignment(klines[-1], live_snapshot),
+        )
         live_snapshot_version = (
             live_snapshot.version if live_snapshot is not None else None
         )
