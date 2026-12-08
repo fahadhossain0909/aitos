@@ -153,7 +153,7 @@ A read-only staging baseline found the running `aitos-paper` container on image 
 
 In two short log samples, event-loop scheduling lag repeatedly reached roughly 4.6–12 seconds, Redis connection timeouts occurred across many stream consumers, one Binance trade WebSocket hit a keepalive ping timeout, and ClickHouse trade writes took about 39–41 seconds for batches of only 5–7 rows. The health/metrics HTTP ports accepted TCP connections but HTTP requests reset or timed out. This strongly indicates a CPU-bound synchronous path on the paper process's event-loop thread; Redis and ClickHouse delays may be downstream effects, not proven server-side bottlenecks.
 
-Function-level attribution is still blocked: the running image predates the PR's faulthandler stall-stack instrumentation, `py-spy` and `gdb` are absent, and host `perf_event_paranoid=4` prevents unprivileged perf sampling. No sudo access, deployment, restart, or live-trading action was used. A function-level profile and soak must be performed only after the PR image is approved for staging or temporary privileged profiling is explicitly authorized.
+Function-level attribution is still blocked: the running image predates the PR's faulthandler stall-stack instrumentation and acceptance parser, `py-spy` and `gdb` are absent, and host `perf_event_paranoid=4` prevents unprivileged perf sampling. The PR now emits a synchronous stack dump when an event-loop stall exceeds its configured threshold and summarizes current-thread frames in the paper acceptance report; this evidence can only be collected after the PR image is approved for staging or temporary privileged profiling is explicitly authorized. No sudo access, deployment, restart, or live-trading action was used.
 
 ## Required workstreams
 
@@ -206,6 +206,7 @@ Function-level attribution is still blocked: the running image predates the PR's
 ### P6 — Runtime isolation and acceptance
 - [x] Expose scanner process-pool slot wait, compute and round-trip timing.
 - [x] Collect a read-only staging baseline for paper CPU/thread usage, cgroup throttling, event-loop lag, Redis timeouts, ClickHouse write latency, and health-endpoint responsiveness; the baseline is on an older image, not the PR image.
+- [x] Add stall-triggered faulthandler stack dumps and acceptance parsing of current-thread frames; runtime evidence awaits the approved PR image.
 - [ ] Attribute the hot Python thread to an exact function and profile Paper, scanner, Redis, ClickHouse, learning and maintenance CPU/memory/I/O separately.
 - [ ] Measure event-loop lag, scheduler delay, Redis RTT vs server execution, ClickHouse insert/merge pressure, WebSocket reconnect and data freshness.
 - [ ] Report p50/p95/p99/max with sample count under a representative paper workload.
