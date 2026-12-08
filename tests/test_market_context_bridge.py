@@ -7,6 +7,8 @@ from aitos.core.contracts import Event
 from aitos.eventbus.redis_bus import EventBus
 from aitos.trading.lifecycle import TradeLifecycle
 from aitos.trading.market_context import (
+    CompositeContextProvider,
+    LiveStateContextProvider,
     MarketContext,
     handle_position_market_event,
 )
@@ -157,3 +159,59 @@ async def test_eventbus_binds_canonical_position_handler():
     assert lifecycle.updates
     assert lifecycle.updates[0][0] == "trade-1"
     assert lifecycle.updates[0][1] == 65001.5
+
+
+def test_live_state_context_exposes_immutable_snapshot_provenance():
+    snapshot = SimpleNamespace(
+        symbol="BTCUSDT",
+        version=42,
+        order_flow=object(),
+        liquidity_events=(),
+        liquidity_levels=(),
+        last_trade_event_id="trade-event-42",
+        last_book_event_id="book-event-41",
+        last_trade_trace_id="trace-trade-42",
+        last_book_trace_id="trace-book-41",
+        last_trade_source_at="2026-12-08T08:00:00+00:00",
+        last_book_source_at="2026-12-08T08:00:01+00:00",
+    )
+
+    class Store:
+        def snapshot_model(self, symbol):
+            assert symbol == "BTCUSDT"
+            return snapshot
+
+    context = LiveStateContextProvider(Store()).get_context("BTCUSDT")
+
+    assert context.snapshot_version == 42
+    assert context.snapshot_symbol == "BTCUSDT"
+    assert context.snapshot_trade_event_id == "trade-event-42"
+    assert context.snapshot_book_event_id == "book-event-41"
+    assert context.snapshot_trade_trace_id == "trace-trade-42"
+    assert context.snapshot_book_trace_id == "trace-book-41"
+    assert context.snapshot_trade_source_at == "2026-12-08T08:00:00+00:00"
+    assert context.snapshot_book_source_at == "2026-12-08T08:00:01+00:00"
+    assert "snapshot_version" not in context.as_kwargs()
+
+
+def test_composite_context_preserves_live_snapshot_provenance():
+    live = MarketContext(
+        source="live_state",
+        snapshot_version=7,
+        snapshot_symbol="BTCUSDT",
+        snapshot_trade_event_id="trade-7",
+        snapshot_book_event_id="book-6",
+    )
+    context = CompositeContextProvider(
+        _Provider(),
+        type(
+            "LiveProvider",
+            (),
+            {"get_context": lambda self, _symbol: live},
+        )(),
+    ).get_context("BTCUSDT")
+
+    assert context.snapshot_version == 7
+    assert context.snapshot_symbol == "BTCUSDT"
+    assert context.snapshot_trade_event_id == "trade-7"
+    assert context.snapshot_book_event_id == "book-6"
