@@ -24,9 +24,27 @@ DEFAULT_PATHS = (
 )
 
 IO_MARKERS = (
-    "redis", "xadd", "xread", "xack", "clickhouse", "sqlite", "execute",
-    "commit", "insert", "select", "fetch", "request", "get", "post",
-    "websocket", "connect", "publish", "send", "recv", "write", "flush",
+    "redis",
+    "xadd",
+    "xread",
+    "xack",
+    "clickhouse",
+    "sqlite",
+    "execute",
+    "commit",
+    "insert",
+    "select",
+    "fetch",
+    "request",
+    "get",
+    "post",
+    "websocket",
+    "connect",
+    "publish",
+    "send",
+    "recv",
+    "write",
+    "flush",
 )
 SERIAL_MARKERS = ("dumps", "loads", "encode", "decode", "json", "pickle", "msgpack")
 LOCK_MARKERS = ("lock", "semaphore", "condition", "event", "queue", "put", "get")
@@ -70,7 +88,9 @@ class FunctionScan(ast.NodeVisitor):
             kinds.append("logging_candidate")
         self.calls.append({"name": name, "line": node.lineno})
         if kinds:
-            self.operations.append({"name": name, "line": node.lineno, "classes": kinds})
+            self.operations.append(
+                {"name": name, "line": node.lineno, "classes": kinds}
+            )
         self.generic_visit(node)
 
 
@@ -102,7 +122,9 @@ def collect(paths: list[str]) -> dict[str, object]:
             elif isinstance(node, ast.ImportFrom):
                 base = node.module or ""
                 for alias in node.names:
-                    imports[alias.asname or alias.name] = f"{base}.{alias.name}".strip(".")
+                    imports[alias.asname or alias.name] = f"{base}.{alias.name}".strip(
+                        "."
+                    )
         functions = []
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -110,14 +132,16 @@ def collect(paths: list[str]) -> dict[str, object]:
                 scan = FunctionScan(module, qualified)
                 for child in node.body:
                     scan.visit(child)
-                functions.append({
-                    "name": qualified,
-                    "line": node.lineno,
-                    "async": isinstance(node, ast.AsyncFunctionDef),
-                    "await_lines": sorted(set(scan.awaits)),
-                    "calls": scan.calls,
-                    "operations": scan.operations,
-                })
+                functions.append(
+                    {
+                        "name": qualified,
+                        "line": node.lineno,
+                        "async": isinstance(node, ast.AsyncFunctionDef),
+                        "await_lines": sorted(set(scan.awaits)),
+                        "calls": scan.calls,
+                        "operations": scan.operations,
+                    }
+                )
                 function_index[qualified] = str(path.relative_to(ROOT))
         modules[str(path.relative_to(ROOT))] = {
             "module": module,
@@ -138,8 +162,12 @@ def collect(paths: list[str]) -> dict[str, object]:
                 candidates = [name, f"{payload['module']}.{name}"]
                 head, dot, tail = name.partition(".")
                 if head in imports:
-                    candidates.append(f"{imports[head]}.{tail}" if dot else imports[head])
-                target = next((candidate for candidate in candidates if candidate in known), None)
+                    candidates.append(
+                        f"{imports[head]}.{tail}" if dot else imports[head]
+                    )
+                target = next(
+                    (candidate for candidate in candidates if candidate in known), None
+                )
                 record = {"source": fn["name"], "line": call["line"], "call": name}
                 if target:
                     edges.append({**record, "target": target})
@@ -160,8 +188,16 @@ def collect(paths: list[str]) -> dict[str, object]:
         "summary": {
             "modules": len(modules),
             "functions": sum(len(m.get("functions", [])) for m in modules.values()),
-            "await_sites": sum(len(f.get("await_lines", [])) for m in modules.values() for f in m.get("functions", [])),
-            "operation_candidates": sum(len(f.get("operations", [])) for m in modules.values() for f in m.get("functions", [])),
+            "await_sites": sum(
+                len(f.get("await_lines", []))
+                for m in modules.values()
+                for f in m.get("functions", [])
+            ),
+            "operation_candidates": sum(
+                len(f.get("operations", []))
+                for m in modules.values()
+                for f in m.get("functions", [])
+            ),
             "direct_edges": len(edges),
             "unresolved_calls": len(unresolved),
         },
