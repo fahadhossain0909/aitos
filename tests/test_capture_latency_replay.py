@@ -155,7 +155,7 @@ def test_capture_fails_closed_on_depth_sequence_gap_and_missing_sources():
     )
 
     assert report["complete_for_replay"] is False
-    assert report["missing_sources"] == ["trade_ticks", "market_ohlcv"]
+    assert report["missing_sources"] == ["trade_ticks", "closed_websocket_klines"]
     assert report["truncated_sources"] == ["depth_events"]
     assert report["depth_sequence_gaps"] == [
         {
