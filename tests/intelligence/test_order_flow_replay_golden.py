@@ -130,4 +130,3 @@ def test_rolling_window_eviction_matches_reference_on_captured_trades():
     assert optimized.buy_volume == pytest.approx(reference["buy_volume"], abs=1e-12)
     assert optimized.sell_volume == pytest.approx(reference["sell_volume"], abs=1e-12)
     assert optimized.direction == reference["direction"]
-}
