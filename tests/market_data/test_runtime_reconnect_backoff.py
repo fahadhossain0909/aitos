@@ -39,6 +39,7 @@ async def test_reconnect_sleep_uses_bounded_jitter_and_reports_actual_delay(
     runtime = CanonicalMarketDataRuntime.__new__(CanonicalMarketDataRuntime)
     runtime._stream_telemetry = {}
     runtime._stopped = False
+    runtime.stream_idle_timeout_seconds = 30.0
 
     class FakeHealth:
         def record_error(self, *_args):
