@@ -276,7 +276,7 @@ def _server_async_flush_summary(
             ) / 1000
         FROM system.asynchronous_insert_log
         WHERE database = {database:String}
-          AND table = {table:String}
+          AND `table` = {table:String}
         """,
         parameters={"database": database, "table": table},
     ).result_rows
