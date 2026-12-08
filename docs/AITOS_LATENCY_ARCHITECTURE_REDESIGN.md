@@ -165,9 +165,13 @@ The same paper log window still contained a 6.67-second client-side `save_trade_
 
 ### F-19 — AST call-graph inventory is generated but not complete enough for P0 sign-off
 
-The uploaded `latency-callgraph-inventory` artifact for commit `d5e6771178126a1510f5d8e4b87343edafec7f8a` contains 541 modules, 4,334 functions, 2,110 await sites, 8,649 operation candidates, 4,304 direct edges, 1,089 classes and 158 queue/synchronization resource sites. Both requested roots resolve (`run_paper_trading.main`, `run_live_trading.main`); class-constructor edges increased root reachability from 79 to 209 functions. It still reports 35,965 unresolved calls and 1,470 external I/O candidates. The artifact is therefore a useful whole-repository inventory and triage aid, not a complete live/paper call graph. Attribute calls through runtime objects, factories, callbacks, decorators and dependency injection before using root reachability as proof of the hot path. P0 remains open until those unresolved hot-path edges and operation classes are reviewed and documented.
+The uploaded `latency-callgraph-inventory` artifact for commit `c84f2a6d62241f61456be3afda0b1ac5d00ffc6f` contains 541 modules, 4,334 functions, 2,110 await sites, 8,649 operation candidates, 4,304 direct edges, 1,089 classes and 158 queue/synchronization resource sites. Both requested roots resolve (`run_paper_trading.main`, `run_live_trading.main`); class-constructor edges increased root reachability from 79 to 209 functions. It still reports 35,965 unresolved calls and 1,470 external I/O candidates. The artifact is therefore a useful whole-repository inventory and triage aid, not a complete live/paper call graph. Attribute calls through runtime objects, factories, callbacks, decorators and dependency injection before using root reachability as proof of the hot path. P0 remains open until those unresolved hot-path edges and operation classes are reviewed and documented.
 
-### F-20 — Synthetic ClickHouse batch/flush benchmark now runs against an isolated CI service
+### F-20 — Queue and synchronization capacity inventory is now emitted
+
+The updated AST artifact enumerates 158 resource sites: 11 queues, 15 semaphores, 52 locks, 79 events and one condition. It resolves module-level literal constants for six queue sites, including 50,000 entries for the legacy trade-persistence queue, 10,000 for the legacy trade-stream queue, 5,000 for the Binance order-book bootstrap queue, 20,000 for the managed-stream queue, and 4,096 each for the scanner candidate queue and local market-data dispatch queue. Several other capacities remain constructor arguments or instance-derived expressions and are not resolved statically. These values are inventory evidence, not a recommendation to increase or decrease limits: high queue capacities can hide queue-age latency and increase memory exposure. Runtime occupancy/age, owner, producer/consumer, retry/ACK and shutdown behavior still require a manual hot-path audit.
+
+### F-21 — Synthetic ClickHouse batch/flush benchmark now runs against an isolated CI service
 
 Market Data Contract Audit run `47995056971` (commit `a8f1b15ae09a5623b406553afbd6f41f569005d0`) ran the benchmark against isolated ClickHouse `24.12.6.70`. It swept batch sizes 100/500 and durable async flush windows 50/100 ms with two workers; all four configurations verified exactly 2,000 inserted rows in each mode. At batch size 500, client bulk insert measured 55.9–58.5k rows/s with p95 8.7–9.2 ms, while `async_insert=1, wait_for_async_insert=1` measured 13.4–13.8k rows/s with p95 68.0–68.1 ms. At batch size 100, durable async p95 was 60.6–61.3 ms; the client-bulk p95 varied substantially (11.3–438.9 ms) in this small CI sample. These results validate the benchmark harness, row-count checks and durability settings, not a production tuning choice: the payload is synthetic, the sample is small, and CI hardware is not the staging host. The downloadable `clickhouse-insert-benchmark` artifact preserves the complete report.
 
@@ -176,10 +180,10 @@ Market Data Contract Audit run `47995056971` (commit `a8f1b15ae09a5623b406553afb
 ### P0 — Complete dependency and I/O inventory
 - [x] Identify the primary WebSocket -> gateway -> Redis -> scanner-feed -> canonical state -> scanner -> decision/risk/execution boundaries.
 - [x] Generate and upload a repository-wide AST inventory of functions, await sites, direct edges and I/O/queue/serialization/logging candidates.
-- [ ] Resolve dynamic/runtime call edges from both live and paper entrypoints and manually classify every hot-path operation; current artifact reaches only 79 functions and has 36,312 unresolved calls.
+- [ ] Resolve dynamic/runtime call edges from both live and paper entrypoints and manually classify every hot-path operation; latest artifact reaches 209 functions but still has 35,965 unresolved calls.
 - [ ] Classify every operation as critical synchronous, critical async, optional async or durable async.
-- [x] Add AST inventory for Queue, Semaphore, Lock, Event and Condition constructors with source line and capacity expression/value.
-- [ ] Resolve dynamic capacity expressions and document each hot-path queue's owner, producers/consumers, retry, ACK and shutdown semantics.
+- [x] Add AST inventory for Queue, Semaphore, Lock, Event and Condition constructors with source line and capacity expression/value; resolve literal module constants where statically available.
+- [ ] Resolve instance-derived capacity expressions and document each hot-path queue's owner, producers/consumers, retry, ACK and shutdown semantics.
 
 ### P1 — Scanner and feature-state redesign
 - [x] Publish deeply immutable, versioned per-symbol market snapshots for scanner feature input capture, including nested depth-event/history payloads; risk/execution consumers still need migration and audit.
