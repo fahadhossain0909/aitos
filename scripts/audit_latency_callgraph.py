@@ -104,8 +104,20 @@ class FunctionScan(ast.NodeVisitor):
             kinds.append("queue_or_lock_candidate")
         if any(marker in lower for marker in LOG_MARKERS):
             kinds.append("logging_candidate")
+        receiver = (
+            dotted(node.func.value)
+            if isinstance(node.func, ast.Attribute)
+            else None
+        )
         self.calls.append(
-            {"name": name, "line": node.lineno, "class": self.class_scope}
+            {
+                "name": name,
+                "line": node.lineno,
+                "class": self.class_scope,
+                "receiver": receiver,
+                "dynamic_dispatch_candidate": receiver in {"self", "cls"}
+                or isinstance(node.func, ast.Call),
+            }
         )
         if kinds:
             self.operations.append(
@@ -374,6 +386,18 @@ def collect(paths: list[str]) -> dict[str, object]:
         if str(item["call"]).rsplit(".", 1)[-1] not in builtin_names
         and any(marker in str(item["call"]).lower() for marker in external_markers)
     ]
+    dynamic_dispatch_candidates = [
+        {
+            **item,
+            "reason": (
+                "instance_or_class_attribute_call"
+                if item.get("receiver") in {"self", "cls"}
+                else "call_result_invocation"
+            ),
+        }
+        for item in unresolved
+        if item.get("dynamic_dispatch_candidate")
+    ]
 
     edges_by_source: dict[str, set[str]] = defaultdict(set)
     for edge in edges:
@@ -404,6 +428,7 @@ def collect(paths: list[str]) -> dict[str, object]:
         "direct_edges": edges,
         "unresolved_calls": unresolved,
         "external_call_candidates": external_call_candidates,
+        "dynamic_dispatch_candidates": dynamic_dispatch_candidates,
         "root_reachability": {
             "requested_roots": requested_roots,
             "resolved_roots": present_roots,
@@ -432,6 +457,15 @@ def collect(paths: list[str]) -> dict[str, object]:
             "direct_edges": len(edges),
             "unresolved_calls": len(unresolved),
             "external_call_candidates": len(external_call_candidates),
+            "dynamic_dispatch_candidates": len(dynamic_dispatch_candidates),
+            "unresolved_resource_capacities": sum(
+                1
+                for module in modules.values()
+                for function in module.get("functions", [])
+                for resource in function.get("resource_sites", [])
+                if resource.get("capacity_source", "").startswith("unresolved")
+                or resource.get("capacity_source") == "dynamic_expression"
+            ),
             "root_reachable_functions": len(reachable),
         },
     }
