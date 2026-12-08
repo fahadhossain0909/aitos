@@ -105,9 +105,7 @@ class FunctionScan(ast.NodeVisitor):
         if any(marker in lower for marker in LOG_MARKERS):
             kinds.append("logging_candidate")
         receiver = (
-            dotted(node.func.value)
-            if isinstance(node.func, ast.Attribute)
-            else None
+            dotted(node.func.value) if isinstance(node.func, ast.Attribute) else None
         )
         self.calls.append(
             {
@@ -153,7 +151,9 @@ class FunctionScan(ast.NodeVisitor):
             elif isinstance(capacity_node, ast.Name):
                 capacity_value = self.module_constants.get(capacity_node.id)
                 capacity_source = (
-                    "module_constant" if capacity_value is not None else "unresolved_name"
+                    "module_constant"
+                    if capacity_value is not None
+                    else "unresolved_name"
                 )
             elif (
                 isinstance(capacity_node, ast.Attribute)
@@ -244,7 +244,9 @@ def collect(paths: list[str]) -> dict[str, object]:
         # assignments (self.queue_limit = 128; asyncio.Queue(maxsize=self.queue_limit)).
         # Non-literal expressions remain explicitly unresolved in the inventory.
         class_instance_constants: dict[str, dict[str, object]] = {}
-        for class_node in (node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)):
+        for class_node in (
+            node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)
+        ):
             values: dict[str, object] = {}
             initializer = next(
                 (
