@@ -222,10 +222,14 @@ async def handle_position_market_event(
     if not matching_trades:
         return True
 
+    ctx = MarketContext(source="none")
     try:
-        ctx_kwargs = provider.get_context(symbol).as_kwargs() if provider else {}
+        if provider is not None:
+            ctx = provider.get_context(symbol)
+        ctx_kwargs = ctx.as_kwargs()
     except Exception as exc:  # noqa: BLE001
         logger.debug("position market context unavailable: %s", exc)
+        ctx = MarketContext(source="context_error")
         ctx_kwargs = {}
 
     for trade in matching_trades:
