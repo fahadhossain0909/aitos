@@ -255,3 +255,50 @@ def test_callgraph_reports_unresolved_instance_dispatch_candidates(
     assert report["summary"]["dynamic_dispatch_candidates"] == 4
     assert any(item["statically_resolved"] for item in candidates)
     assert any(not item["statically_resolved"] for item in candidates)
+
+
+def test_callgraph_resolves_arithmetic_module_capacity_expressions(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "fixture.py").write_text(
+        "import asyncio\\n"
+        "BASE_CAPACITY = 32\\n"
+        "QUEUE_LIMIT = BASE_CAPACITY * 2 + 16\\n"
+        "async def start():\\n"
+        "    queue = asyncio.Queue(maxsize=QUEUE_LIMIT)\\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+
+    report = audit.collect(["fixture.py"])
+    resource = report["modules"]["fixture.py"]["functions"][0]["resource_sites"][0]
+
+    assert resource["capacity_expression"] == "QUEUE_LIMIT"
+    assert resource["capacity_value"] == 80
+    assert resource["capacity_source"] == "module_constant"
+
+
+def test_callgraph_resolves_arithmetic_instance_capacity_expressions(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "fixture.py").write_text(
+        "import asyncio\\n"
+        "class Worker:\\n"
+        "    def __init__(self):\\n"
+        "        self.queue_limit = 64 * 2\\n"
+        "    async def start(self):\\n"
+        "        queue = asyncio.Queue(maxsize=self.queue_limit)\\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+
+    report = audit.collect(["fixture.py"])
+    worker = next(
+        fn
+        for fn in report["modules"]["fixture.py"]["functions"]
+        if fn["name"] == "fixture.Worker.start"
+    )
+    resource = worker["resource_sites"][0]
+
+    assert resource["capacity_value"] == 128
+    assert resource["capacity_source"] == "instance_attribute"
