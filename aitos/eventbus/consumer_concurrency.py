@@ -12,7 +12,11 @@ from typing import Any
 
 from aitos.logging_setup import get_logger
 
-from .redis_bus import CONSUMER_BLOCK_MS, PENDING_RECLAIM_BATCH_SIZE
+from .redis_bus import (
+    CONSUMER_BLOCK_MS,
+    MAX_DELIVERY_ATTEMPTS,
+    PENDING_RECLAIM_BATCH_SIZE,
+)
 
 logger = get_logger("aitos.eventbus")
 
@@ -126,70 +130,52 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                 event = Event.from_wire(fields)
 
             handler_started = time.perf_counter()
-            try:
+            response = None
+            last_error: Exception | None = None
+            for attempt in range(MAX_DELIVERY_ATTEMPTS):
                 wait_token = _PERSISTENCE_WAIT_SECONDS.set(0.0)
+                attempt_started = time.perf_counter()
                 try:
                     response = await handler(event)
+                    last_error = None
+                except Exception as exc:
+                    last_error = exc
                 finally:
-                    handler_completion_ms = (
-                        time.perf_counter() - handler_started
-                    ) * 1000.0
+                    completion_ms = (time.perf_counter() - attempt_started) * 1000.0
                     persistence_wait_ms = _PERSISTENCE_WAIT_SECONDS.get() * 1000.0
                     _PERSISTENCE_WAIT_SECONDS.reset(wait_token)
-                    handler_latency_ms = max(
-                        0.0, handler_completion_ms - persistence_wait_ms
-                    )
-                    handler_samples = getattr(
-                        self, "_consumer_handler_samples_ms", None
-                    )
-                    if handler_samples is not None:
-                        handler_samples.append(handler_latency_ms)
                     completion_samples = getattr(
                         self, "_consumer_handler_completion_samples_ms", None
                     )
                     if completion_samples is not None:
-                        completion_samples.append(handler_completion_ms)
-                _record_consumer_timing(
-                    "redis_consumer_handler",
-                    handler_latency_ms,
-                    event=event,
-                    stream=stream_key,
-                    group=group,
-                )
-                ack_helper = getattr(self, "_ack_with_telemetry", None)
-                if callable(ack_helper):
-                    ack_latency_ms = await ack_helper(stream_key, group, entry_id)
-                else:
-                    ack_started = time.perf_counter()
-                    try:
-                        await self._redis.xack(stream_key, group, entry_id)
-                    except BaseException:
-                        ack_samples = getattr(self, "_consumer_ack_samples_ms", None)
-                        if ack_samples is not None:
-                            ack_samples.append(
-                                (time.perf_counter() - ack_started) * 1000.0
-                            )
-                        raise
-                    ack_latency_ms = (time.perf_counter() - ack_started) * 1000.0
-                ack_samples = getattr(self, "_consumer_ack_samples_ms", None)
-                if ack_samples is not None:
-                    ack_samples.append(ack_latency_ms)
-                _record_consumer_timing(
-                    "redis_consumer_ack",
-                    ack_latency_ms,
-                    event=event,
-                    stream=stream_key,
-                    group=group,
-                )
-                self._acked_events += 1
-                self._last_acked_at = datetime.now(timezone.utc).isoformat()
-                if (
-                    response is not None
-                    and hasattr(response, "success")
-                    and hasattr(self, "_maybe_publish_response")
-                ):
-                    await self._maybe_publish_response(event, response)
-            except Exception as exc:
+                        completion_samples.append(completion_ms)
+                    handler_samples = getattr(
+                        self, "_consumer_handler_samples_ms", None
+                    )
+                    if handler_samples is not None:
+                        handler_samples.append(
+                            max(0.0, completion_ms - persistence_wait_ms)
+                        )
+                if last_error is None:
+                    break
+                if attempt + 1 < MAX_DELIVERY_ATTEMPTS:
+                    self._retry_events += 1
+                    logger.warning(
+                        "event handler failed; retrying the same pending stream entry",
+                        extra={
+                            "aitos_extra": {
+                                "stream": stream_key,
+                                "group": group,
+                                "entry_id": entry_id,
+                                "attempt": attempt + 1,
+                                "max_attempts": MAX_DELIVERY_ATTEMPTS,
+                                "error": str(last_error),
+                            }
+                        },
+                    )
+                    await asyncio.sleep(min(0.05 * (2**attempt), 0.5))
+
+            if last_error is not None:
                 _record_consumer_error(
                     "redis_consumer_processing_error",
                     (time.perf_counter() - handler_started) * 1000.0,
@@ -198,24 +184,114 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     group=group,
                 )
                 self._handler_failures += 1
-                self._last_error = str(exc)[:500]
+                self._last_error = str(last_error)[:500]
                 logger.exception(
-                    "event handler failed",
+                    "event handler failed after in-place retries",
+                    exc_info=(
+                        type(last_error),
+                        last_error,
+                        last_error.__traceback__,
+                    ),
                     extra={
                         "aitos_extra": {
                             "stream": stream_key,
                             "group": group,
                             "entry_id": entry_id,
-                            "error": str(exc),
+                            "error": str(last_error),
                         }
                     },
                 )
                 if hasattr(self, "_handle_failed_event"):
-                    await self._handle_failed_event(
-                        stream_key, group, entry_id, fields, exc
+                    # Exhaust the original entry in place. The helper writes
+                    # the DLQ record before ACKing the source, preserving order.
+                    exhausted_fields = dict(fields)
+                    exhausted_fields["_delivery_attempts"] = (
+                        MAX_DELIVERY_ATTEMPTS - 1
                     )
-                else:
+                    await self._handle_failed_event(
+                        stream_key, group, entry_id, exhausted_fields, last_error
+                    )
+                    return
+                raise last_error
+
+            handler_latency_ms = max(
+                0.0, (time.perf_counter() - handler_started) * 1000.0
+            )
+            _record_consumer_timing(
+                "redis_consumer_handler",
+                handler_latency_ms,
+                event=event,
+                stream=stream_key,
+                group=group,
+            )
+            ack_helper = getattr(self, "_ack_with_telemetry", None)
+            while True:
+                ack_started = time.perf_counter()
+                try:
+                    if callable(ack_helper):
+                        ack_latency_ms = await ack_helper(
+                            stream_key, group, entry_id
+                        )
+                    else:
+                        await self._redis.xack(stream_key, group, entry_id)
+                        ack_latency_ms = (
+                            time.perf_counter() - ack_started
+                        ) * 1000.0
+                    break
+                except asyncio.CancelledError:
                     raise
+                except Exception as exc:
+                    ack_samples = getattr(
+                        self, "_consumer_ack_samples_ms", None
+                    )
+                    if ack_samples is not None:
+                        ack_samples.append(
+                            (time.perf_counter() - ack_started) * 1000.0
+                        )
+                    self._last_error = str(exc)[:500]
+                    logger.warning(
+                        "event ACK failed; retaining and retrying the same pending entry",
+                        extra={
+                            "aitos_extra": {
+                                "stream": stream_key,
+                                "group": group,
+                                "entry_id": entry_id,
+                                "error": str(exc),
+                            }
+                        },
+                    )
+                    await asyncio.sleep(0.05)
+            ack_samples = getattr(self, "_consumer_ack_samples_ms", None)
+            if ack_samples is not None:
+                ack_samples.append(ack_latency_ms)
+            _record_consumer_timing(
+                "redis_consumer_ack",
+                ack_latency_ms,
+                event=event,
+                stream=stream_key,
+                group=group,
+            )
+            self._acked_events += 1
+            self._last_acked_at = datetime.now(timezone.utc).isoformat()
+            if (
+                response is not None
+                and hasattr(response, "success")
+                and hasattr(self, "_maybe_publish_response")
+            ):
+                try:
+                    await self._maybe_publish_response(event, response)
+                except Exception as exc:
+                    self._last_error = str(exc)[:500]
+                    logger.exception(
+                        "event response publication failed after source ACK",
+                        extra={
+                            "aitos_extra": {
+                                "stream": stream_key,
+                                "group": group,
+                                "entry_id": entry_id,
+                            }
+                        },
+                    )
 
         event_bus_cls._process_message = _process_message
 
