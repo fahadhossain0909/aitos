@@ -155,6 +155,14 @@ In two short log samples, event-loop scheduling lag repeatedly reached roughly 4
 
 Function-level attribution is still blocked: the running image predates the PR's faulthandler stall-stack instrumentation and acceptance parser, `py-spy` and `gdb` are absent, and host `perf_event_paranoid=4` prevents unprivileged perf sampling. The PR now emits a synchronous stack dump when an event-loop stall exceeds its configured threshold and summarizes current-thread frames in the paper acceptance report; this evidence can only be collected after the PR image is approved for staging or temporary privileged profiling is explicitly authorized. No sudo access, deployment, restart, or live-trading action was used.
 
+### F-18 — Read-only Redis and ClickHouse server-side latency baseline
+
+A second read-only staging sample separates server execution from the client-side stalls. Redis `INFO commandstats` deltas over a 12-second interval showed average server execution of approximately 0.0215 ms for XADD (57 calls), 0.4991 ms for XREADGROUP (55 calls), 0.0486 ms for XACK (5 calls), and 0.0185 ms for XAUTOCLAIM (13 calls). These are server-side command execution averages, not client round-trip times. In the same staging observation window, the paper logs still showed repeated 8.0–9.5 second event-loop scheduling lag and many `Timeout connecting to server` errors on XREADGROUP/pending reclaim. This strongly supports client event-loop/scheduling delay as the dominant source of the Redis timeouts; it does not prove every timeout has the same cause.
+
+ClickHouse server-side telemetry over the last 30 minutes showed 311 completed INSERT query-log entries (p50 12 ms, p95 118.5 ms, p99 210.9 ms, max 300 ms, zero query-log exceptions). `system.asynchronous_insert_log` showed zero failed flushes across the sampled AITOS tables: market_event_versions p95 84.9 ms (114 flushes), trade_ticks 48.7 ms (79), depth_events 21.2 ms (49), order_book_snapshots 88.0 ms (48), live_analytics_events 177.2 ms (12), and portfolio_drawdown_state 171.9 ms (9). `system.part_log` showed 0 merge errors, 0 active merges at sample time, and per-table merge p95s mostly 74–135 ms (portfolio_drawdown_state 278.7 ms). This does not show a sustained merge backlog or a server-side ClickHouse outage in this sample.
+
+The same paper log window still contained a 6.67-second client-side `save_trade_ticks` call for 8 rows and one persistence-batch warning. The client write and ClickHouse query-log records have not yet been correlated by query ID/trace ID and are not guaranteed to be the same request/window; treat the gap as a strong investigation lead, not a measured decomposition. The server metrics are a staging snapshot on the currently running older image and do not validate the PR image or a representative soak.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
@@ -186,7 +194,8 @@ Function-level attribution is still blocked: the running image predates the PR's
 - [x] Batch Market OS telemetry and canonical market persistence using existing bounded writers.
 - [x] Batch deep order-book delta/checkpoint inserts and drain on graceful shutdown.
 - [x] Inventory the principal ClickHouse insert call sites and classify them by durability before moving additional writers.
-- [ ] Correlate client round-trip with server query log, async insert flush, merge backlog, part creation, disk I/O and query contention.
+- [x] Collect read-only server-side Redis commandstats and ClickHouse query/async-flush/part-log/active-merge snapshots; sampled Redis command execution and ClickHouse flush/merge latency are sub-second with zero recorded server-side failures.
+- [ ] Correlate each slow client write/publish to server query/command execution using the same trace/query ID and observation window; current client/server samples are not yet joined.
 - [x] Build a synthetic BTC/LTC mixed trade/depth benchmark sweep across batch sizes and durable async-insert flush windows, with exact row-count verification.
 - [ ] Replay captured exchange events for a representative BTC/LTC workload; synthetic payloads are not acceptance evidence.
 
