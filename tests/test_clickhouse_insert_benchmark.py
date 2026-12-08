@@ -9,6 +9,7 @@ from scripts.benchmark_clickhouse_insert_modes import (
     _parse_int_list,
     _percentile,
     _summary,
+    _server_async_flush_summary,
 )
 
 
@@ -233,3 +234,71 @@ def test_durable_async_insert_uses_selected_flush_window(monkeypatch):
         "wait_for_async_insert": 1,
         "async_insert_busy_timeout_ms": 250,
     }
+
+
+
+def test_async_flush_audit_correlates_source_and_flush_query_ids():
+    calls = []
+
+    class FakeClient:
+        def query(self, sql, *, parameters):
+            calls.append((sql, parameters))
+            if len(calls) == 1:
+                return type(
+                    "Result",
+                    (),
+                    {
+                        "result_rows": [
+                            (3, 0, 1050, 12.5, 20.0, 3, 2, ["flush-1", "flush-2"])
+                        ]
+                    },
+                )()
+            return type(
+                "Result",
+                (),
+                {"result_rows": [(2, 4.5, 8.0, 0)]},
+            )()
+
+    result = _server_async_flush_summary(
+        FakeClient(),
+        "default",
+        "aitos_latency_async_test",
+        "aitos_latency_benchmark:test:0:async",
+    )
+
+    assert len(calls) == 2
+    assert "query_id IN" in calls[0][0]
+    assert "log_comment = {log_comment:String}" in calls[0][0]
+    assert "flush_query_id" in calls[1][0]
+    assert calls[0][1] == {
+        "database": "default",
+        "table": "aitos_latency_async_test",
+        "log_comment": "aitos_latency_benchmark:test:0:async",
+    }
+    assert result == {
+        "flushes": 3,
+        "failures": 0,
+        "rows_flushed": 1050,
+        "p95_flush_ms": 12.5,
+        "max_flush_ms": 20.0,
+        "correlated_source_queries": 3,
+        "distinct_flush_queries": 2,
+        "flush_query_ids": ["flush-1", "flush-2"],
+        "flush_queries": 2,
+        "p95_flush_query_ms": 4.5,
+        "max_flush_query_ms": 8.0,
+        "flush_query_errors": 0,
+    }
+
+
+def test_async_flush_audit_fails_when_no_source_query_is_correlated():
+    class FakeClient:
+        def query(self, _sql, *, parameters):
+            return type("Result", (), {"result_rows": [(0, 0, 0, 0, 0, 0, 0, [])]})()
+
+    import pytest
+
+    with pytest.raises(RuntimeError, match="no correlated flushes"):
+        _server_async_flush_summary(
+            FakeClient(), "default", "benchmark_table", "missing-correlation"
+        )
