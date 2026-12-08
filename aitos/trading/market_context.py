@@ -25,6 +25,7 @@ from aitos.logging_setup import get_logger
 
 logger = get_logger("aitos.trading.market_context")
 _BRIDGE_DELIVERIES = 0
+_BRIDGE_SNAPSHOT_MISMATCHES = 0
 
 
 @dataclass(frozen=True)
@@ -223,10 +224,42 @@ async def handle_position_market_event(
     if not matching_trades:
         return True
 
+    global _BRIDGE_SNAPSHOT_MISMATCHES
+
     ctx = MarketContext(source="none")
     try:
         if provider is not None:
             ctx = provider.get_context(symbol)
+        if (
+            event.topic.startswith("market.trade.")
+            and ctx.snapshot_version is not None
+            and (
+                ctx.snapshot_symbol != symbol
+                or ctx.snapshot_trade_event_id != event.event_id
+            )
+        ):
+            # Never combine an older triggering trade price with order-flow or
+            # liquidity context from a newer per-symbol snapshot. Keep the
+            # price update itself, but fail closed on mismatched live features.
+            _BRIDGE_SNAPSHOT_MISMATCHES += 1
+            if (
+                _BRIDGE_SNAPSHOT_MISMATCHES == 1
+                or _BRIDGE_SNAPSHOT_MISMATCHES % 100 == 0
+            ):
+                logger.warning(
+                    "position market context skipped due to snapshot event mismatch",
+                    extra={
+                        "aitos_extra": {
+                            "symbol": symbol,
+                            "trigger_event_id": event.event_id,
+                            "snapshot_version": ctx.snapshot_version,
+                            "snapshot_symbol": ctx.snapshot_symbol,
+                            "snapshot_trade_event_id": ctx.snapshot_trade_event_id,
+                            "mismatch_count": _BRIDGE_SNAPSHOT_MISMATCHES,
+                        }
+                    },
+                )
+            ctx = MarketContext(source="snapshot_event_mismatch")
         ctx_kwargs = ctx.as_kwargs()
     except Exception as exc:  # noqa: BLE001
         logger.debug("position market context unavailable: %s", exc)
