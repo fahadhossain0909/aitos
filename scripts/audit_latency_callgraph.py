@@ -63,6 +63,44 @@ LOCK_MARKERS = ("lock", "semaphore", "condition", "event", "queue", "put", "get"
 LOG_MARKERS = ("logger", "logging", "log")
 
 
+def _static_value(node: ast.AST, constants: dict[str, object]) -> object | None:
+    """Evaluate side-effect-free literal capacity expressions for the inventory."""
+    if isinstance(node, ast.Constant) and isinstance(
+        node.value, (int, float, str, bool)
+    ):
+        return node.value
+    if isinstance(node, ast.Name):
+        return constants.get(node.id)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+        value = _static_value(node.operand, constants)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value if isinstance(node.op, ast.UAdd) else -value
+    if isinstance(node, ast.BinOp):
+        left = _static_value(node.left, constants)
+        right = _static_value(node.right, constants)
+        if (
+            isinstance(left, (int, float))
+            and not isinstance(left, bool)
+            and isinstance(right, (int, float))
+            and not isinstance(right, bool)
+        ):
+            operations = {
+                ast.Add: lambda: left + right,
+                ast.Sub: lambda: left - right,
+                ast.Mult: lambda: left * right,
+                ast.FloorDiv: lambda: left // right,
+                ast.Div: lambda: left / right,
+                ast.Mod: lambda: left % right,
+            }
+            operation = operations.get(type(node.op))
+            if operation is not None:
+                try:
+                    return operation()
+                except (ArithmeticError, OverflowError):
+                    return None
+    return None
+
+
 def dotted(node: ast.AST) -> str:
     if isinstance(node, ast.Name):
         return node.id
@@ -221,9 +259,8 @@ def collect(paths: list[str]) -> dict[str, object]:
         module_constants: dict[str, object] = {}
         for statement in tree.body:
             if isinstance(statement, ast.Assign):
-                try:
-                    value = ast.literal_eval(statement.value)
-                except (ValueError, TypeError, SyntaxError):
+                value = _static_value(statement.value, {})
+                if value is None:
                     continue
                 for target in statement.targets:
                     if isinstance(target, ast.Name) and isinstance(
@@ -231,9 +268,8 @@ def collect(paths: list[str]) -> dict[str, object]:
                     ):
                         module_constants[target.id] = value
             elif isinstance(statement, ast.AnnAssign) and statement.value is not None:
-                try:
-                    value = ast.literal_eval(statement.value)
-                except (ValueError, TypeError, SyntaxError):
+                value = _static_value(statement.value, {})
+                if value is None:
                     continue
                 if isinstance(statement.target, ast.Name) and isinstance(
                     value, (int, float, str, bool)
@@ -264,13 +300,9 @@ def collect(paths: list[str]) -> dict[str, object]:
                     value_node = statement.value
                     if value_node is None:
                         continue
-                    try:
-                        value = ast.literal_eval(value_node)
-                    except (ValueError, TypeError, SyntaxError):
-                        if isinstance(value_node, ast.Name):
-                            value = module_constants.get(value_node.id)
-                        else:
-                            continue
+                    value = _static_value(value_node, module_constants)
+                    if value is None:
+                        continue
                     if not isinstance(value, (int, float, str, bool)):
                         continue
                     targets = (
