@@ -303,7 +303,6 @@ def test_async_flush_audit_fails_when_no_source_query_is_correlated():
         )
 
 
-
 def test_async_flush_audit_rejects_missing_flush_query_ids():
     class FakeClient:
         def query(self, _sql, *, parameters):
