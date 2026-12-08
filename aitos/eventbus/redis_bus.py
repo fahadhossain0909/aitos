@@ -835,7 +835,8 @@ class EventBus(AITOSModule):
                 if not isinstance(result, (list, tuple)) or len(result) < 2:
                     self._pending_reclaim_cursors.pop(cursor_key, None)
                     break
-                reclaimed.extend(list(result[1]))
+                page_entries = list(result[1])
+                reclaimed.extend(page_entries)
                 next_cursor = result[0]
                 if isinstance(next_cursor, bytes):
                     next_cursor = next_cursor.decode()
@@ -845,6 +846,12 @@ class EventBus(AITOSModule):
                     break
                 cursor = str(next_cursor)
                 self._pending_reclaim_cursors[cursor_key] = cursor
+                if page_entries:
+                    # Do not issue another XAUTOCLAIM before these entries
+                    # are processed and ACKed. With a zero/small idle threshold,
+                    # Redis may return the same just-claimed IDs to this consumer
+                    # on the next page, causing duplicate handler execution.
+                    break
         except (AttributeError, TypeError):
             # Older Redis clients without XAUTOCLAIM retain the legacy no-op
             # behavior; do not silently fall back to unsafe XPENDING scans.
