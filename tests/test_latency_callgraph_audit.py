@@ -116,3 +116,19 @@ def test_callgraph_inventories_queue_and_synchronization_capacities(
         },
     ]
     assert report["summary"]["resource_sites"] == 3
+
+def test_callgraph_resolves_module_constant_queue_capacity(tmp_path, monkeypatch):
+    (tmp_path / "fixture.py").write_text(
+        "import asyncio\\n"
+        "QUEUE_LIMIT = 32\\n"
+        "async def start():\\n"
+        "    queue = asyncio.Queue(maxsize=QUEUE_LIMIT)\\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+
+    report = audit.collect(["fixture.py"])
+    resources = report["modules"]["fixture.py"]["functions"][0]["resource_sites"]
+
+    assert resources[0]["capacity_expression"] == "QUEUE_LIMIT"
+    assert resources[0]["capacity_value"] == 32
