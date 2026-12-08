@@ -123,6 +123,14 @@ The canonical market persistence sink and Market OS telemetry already batch elig
 
 Funding, open-interest and candle context already use independent TTL caches, but their retained age/expiry pressure was not exposed alongside live trade/book source-age metrics. `AsyncTTLCache.snapshot` now reports entry count, in-flight requests, expired entries, p95 age and oldest age; scanner health exposes the three context caches separately. This is telemetry-only and does not change feature values or TTL behavior.
 
+### F-12 — Stateful Redis retries must not append behind newer stream entries
+
+The first real-Redis recovery run exposed that the consumer concurrency installer delegated failed stateful messages to the generic retry helper. That helper appends a replacement entry at the stream tail, allowing later entries to overtake the failed event. The consumer now retries the same pending entry in place, with bounded exponential delay, before advancing the serial stream reader. ACK failures retain the original PEL entry and retry the ACK without re-running a successful handler. Exhausted handler attempts are written to the DLQ before the source entry is acknowledged. The isolated-Redis tests explicitly cover handler retry ordering and ACK retry ordering; exact-head CI must pass before this is accepted.
+
+### P0 static inventory tooling
+
+Added `scripts/audit_latency_callgraph.py` to enumerate Python functions, await sites, direct in-repository call edges, unresolved calls, and likely I/O/serialization/queue/logging operations across exchange, market-data, eventbus, intelligence, trading and execution packages. This is a reproducible static inventory aid, not a complete dynamic call graph: runtime dispatch, decorators, injected dependencies and monkey-patching still require manual review. Its generated report must be attached to the architecture audit before the P0 checklist can be marked complete.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
