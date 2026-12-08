@@ -341,9 +341,12 @@ def test_callgraph_classifies_unresolved_calls_per_paper_and_live_root(
     tmp_path, monkeypatch
 ):
     (tmp_path / "run_paper_trading.py").write_text(
-        "async def main(worker, client):\n"
-        "    await worker.dispatch()\n"
-        "    await client.execute()\n",
+        "class Worker:\\n"
+        "    async def dispatch(self):\\n"
+        "        await self.handler()\\n"
+        "async def main(client):\\n"
+        "    await Worker().dispatch()\\n"
+        "    await client.execute()\\n",
         encoding="utf-8",
     )
     (tmp_path / "run_live_trading.py").write_text(
