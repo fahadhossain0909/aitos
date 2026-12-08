@@ -145,8 +145,12 @@ async def test_tail_start_with_recovery_skips_history_but_reclaims_pending(
     assert abandoned
     pending_entry = abandoned[0][1][0]
 
+    reclaim_calls = 0
+
     async def deterministic_xautoclaim(*_args, **_kwargs):
-        if "pending" not in handled:
+        nonlocal reclaim_calls
+        reclaim_calls += 1
+        if "pending" not in handled and reclaim_calls <= 2:
             return "1-0", [pending_entry]
         return "0-0", []
 
