@@ -36,6 +36,7 @@ class RuntimeCallGraph:
         self._started = 0.0
         self._previous_sys_profile: Any = None
         self._previous_thread_profile: Any = None
+        self._patched_initializers: list[tuple[type, Any]] = []
 
     def _in_checkout(self, filename: str) -> bool:
         cached = self._path_cache.get(filename)
@@ -111,12 +112,20 @@ class RuntimeCallGraph:
             record: dict[str, Any] = {"kind": kind}
             if isinstance(resource, (asyncio.Queue, queue.Queue)):
                 record.update(
-                    capacity=getattr(resource, "maxsize", None),
+                    capacity=getattr(
+                        resource,
+                        "_aitos_runtime_capacity",
+                        getattr(resource, "maxsize", None),
+                    ),
                     size=resource.qsize(),
                 )
             elif isinstance(resource, asyncio.Semaphore):
                 record.update(
-                    configured_capacity=getattr(resource, "_initial_value", None),
+                    configured_capacity=getattr(
+                        resource,
+                        "_aitos_runtime_capacity",
+                        getattr(resource, "_initial_value", None),
+                    ),
                     available=getattr(resource, "_value", None),
                     waiters=len(getattr(resource, "_waiters", None) or ()),
                 )
@@ -149,6 +158,29 @@ class RuntimeCallGraph:
         self._started = time.perf_counter()
         self._previous_sys_profile = sys.getprofile()
         self._previous_thread_profile = threading.getprofile()
+        # Record constructor arguments without replacing queue/semaphore types.
+        # The original initializer is restored on exit; runtime objects keep
+        # the observed configured capacity for the final resource snapshot.
+        for resource_type, capacity_arg in (
+            (asyncio.Queue, "maxsize"),
+            (queue.Queue, "maxsize"),
+            (asyncio.Semaphore, "value"),
+        ):
+            original = resource_type.__init__
+            def traced_init(instance: Any, *args: Any, _original=original,
+                            _capacity_arg=capacity_arg, **kwargs: Any) -> None:
+                _original(instance, *args, **kwargs)
+                if _capacity_arg == "maxsize":
+                    capacity = kwargs.get(
+                        "maxsize", args[0] if args else 0
+                    )
+                else:
+                    capacity = kwargs.get(
+                        "value", args[0] if args else 1
+                    )
+                instance._aitos_runtime_capacity = capacity
+            resource_type.__init__ = traced_init
+            self._patched_initializers.append((resource_type, original))
         sys.setprofile(self._profile)
         threading.setprofile(self._profile)
         return self
@@ -156,6 +188,8 @@ class RuntimeCallGraph:
     def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
         sys.setprofile(self._previous_sys_profile)
         threading.setprofile(self._previous_thread_profile)
+        for resource_type, original in reversed(self._patched_initializers):
+            resource_type.__init__ = original
         report = {
             "schema_version": 1,
             "mode": "runtime_call_edges",
