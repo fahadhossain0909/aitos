@@ -135,6 +135,14 @@ Added `scripts/audit_latency_callgraph.py` to enumerate Python functions, await 
 
 The versioned `LiveMarketSnapshot` envelope and its `OrderBookSnapshot` dataclass were frozen, but nested `depth_event` mappings and the depth-attribution history still referenced mutable dictionaries/lists. A consumer could therefore mutate data visible to another consumer or to the canonical state owner despite the frozen outer dataclass. The snapshot boundary now freezes detached nested payload copies using the shared JSON-compatible `freeze_value` contract. Regression coverage asserts that nested mapping/list writes fail and that the caller-owned source book and canonical cache remain unchanged. Order-flow features and trade ticks are already frozen value objects.
 
+### F-14 — Book snapshot sampling state advanced before durable commit
+
+The persistence sink updated its per-symbol book-snapshot sampling timestamp before queue admission and before the ClickHouse batch had committed. If the bounded queue was full, or a later durable write failed, the Redis handler retried the source event but the sampling gate could classify that same unpersisted snapshot as already sampled and ACK it without a durable write. The sink now separates an in-flight admission marker from the last successful durable-persist timestamp. Queue rejection never reserves the sample; worker failure/cancellation clears the in-flight marker; only successful batch completion advances the sampling timestamp. Regression tests cover both queue-full retry and ClickHouse failure followed by retry.
+
+### F-15 — Market-data reconnect backoff lacked jitter
+
+Stream reconnects used exponential backoff but identical tasks/instances could retry at the same deterministic intervals after a shared outage. Reconnect sleeps now apply bounded ±20% jitter, cap at the configured maximum, and expose the actual selected delay in per-stream telemetry. A deterministic regression test verifies the jitter bound and reported delay. Per-venue recovery-time evidence under live exchange conditions remains a runtime acceptance gate.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
@@ -171,7 +179,8 @@ The versioned `LiveMarketSnapshot` envelope and its `OrderBookSnapshot` dataclas
 - [x] Retain bounded ingress, freshness checks, sequence-aware event policy and publication batching in the gateway.
 - [x] Isolate critical scanner feed consumers from default/bulk Redis consumers.
 - [ ] Verify FIFO per symbol across reconnect and recovery; prove depth sequence gap handling before freshness resumes.
-- [ ] Add controlled reconnect/jitter and recovery-time evidence for all active venue adapters.
+- [x] Add bounded reconnect jitter to stream retry backoff and expose the selected delay in telemetry.
+- [ ] Collect recovery-time and sequence-resynchronization evidence for all active venue adapters under representative exchange conditions.
 
 ### P5 — Calculation equivalence
 - [x] Add cache invalidation tests for candle, trade, book and previous AMT profile changes.
