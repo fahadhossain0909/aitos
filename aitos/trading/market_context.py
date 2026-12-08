@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from aitos.core.contracts import Event
@@ -50,7 +50,8 @@ class MarketContext:
     snapshot_trade_trace_id: str | None = None
     snapshot_book_trace_id: str | None = None
     snapshot_trade_source_at: datetime | None = None
-    snapshot_book_source_at: datetime | None = None
+    snapshot_book_source_at: datetime | str | None = None
+    source_time_complete: bool = False
 
     def as_kwargs(self) -> dict[str, Any]:
         return {
@@ -98,6 +99,10 @@ class LiveStateContextProvider:
             snapshot_book_trace_id=getattr(snap, "last_book_trace_id", None),
             snapshot_trade_source_at=getattr(snap, "last_trade_source_at", None),
             snapshot_book_source_at=getattr(snap, "last_book_source_at", None),
+            source_time_complete=bool(
+                getattr(snap, "last_trade_source_at", None)
+                and getattr(snap, "last_book_source_at", None)
+            ),
         )
 
 
@@ -120,6 +125,7 @@ class CompositeContextProvider:
         extra: dict[str, float] = {}
         sources: list[str] = []
         snapshot_metadata: dict[str, Any] = {}
+        source_time_complete = True
 
         for p in self._providers:
             try:
@@ -127,6 +133,8 @@ class CompositeContextProvider:
             except Exception:  # noqa: BLE001
                 continue
             sources.append(ctx.source)
+            if _has_context_features(ctx) and not ctx.source_time_complete:
+                source_time_complete = False
             if ctx.order_flow is not None:
                 of = ctx.order_flow
             if ctx.liquidity_events:
@@ -176,8 +184,78 @@ class CompositeContextProvider:
             volume_profile=vp,
             extra_features=extra,
             source="+".join(sources) if sources else "empty",
+            source_time_complete=source_time_complete,
             **snapshot_metadata,
         )
+
+
+def _has_context_features(context: MarketContext) -> bool:
+    return bool(
+        context.order_flow is not None
+        or context.liquidity_events
+        or context.liquidity_levels
+        or context.prior_highs
+        or context.prior_lows
+        or context.swing_highs
+        or context.swing_lows
+        or context.structure_break_level is not None
+        or context.atr is not None
+        or context.trend_strength is not None
+        or context.volume_profile is not None
+        or context.extra_features
+    )
+
+
+def _parse_source_time(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        seconds = float(value) / 1000.0 if abs(float(value)) >= 1e11 else float(value)
+        try:
+            parsed = datetime.fromtimestamp(seconds, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    elif isinstance(value, str) and value.strip():
+        raw = value.strip()
+        try:
+            numeric = float(raw)
+        except ValueError:
+            try:
+                parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+        else:
+            seconds = numeric / 1000.0 if abs(numeric) >= 1e11 else numeric
+            try:
+                parsed = datetime.fromtimestamp(seconds, tz=timezone.utc)
+            except (OverflowError, OSError, ValueError):
+                return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _event_source_time(event: Event) -> datetime | None:
+    payload = event.payload if isinstance(event.payload, dict) else {}
+    nested = payload.get("payload") if isinstance(payload.get("payload"), dict) else {}
+    for candidate in (
+        payload.get("event_time"),
+        payload.get("source_ts"),
+        payload.get("timestamp"),
+        payload.get("T"),
+        payload.get("close_time"),
+        nested.get("event_time"),
+        nested.get("source_ts"),
+        nested.get("timestamp"),
+        nested.get("T"),
+        nested.get("close_time"),
+    ):
+        parsed = _parse_source_time(candidate)
+        if parsed is not None:
+            return parsed
+    return None
 
 
 class CallableContextProvider:
@@ -228,17 +306,38 @@ async def handle_position_market_event(
     try:
         if provider is not None:
             ctx = provider.get_context(symbol)
-        if (
-            event.topic.startswith("market.trade.")
-            and ctx.snapshot_version is not None
-            and (
-                ctx.snapshot_symbol != symbol
-                or ctx.snapshot_trade_event_id != event.event_id
+        trade_event = event.topic.startswith("market.trade.")
+        kline_event = event.topic.startswith("market.kline.")
+        source_time_mismatch = False
+        if kline_event and _has_context_features(ctx):
+            event_source_time = _event_source_time(event)
+            snapshot_source_times = (
+                _parse_source_time(ctx.snapshot_trade_source_at),
+                _parse_source_time(ctx.snapshot_book_source_at),
             )
+            source_time_mismatch = (
+                not ctx.source_time_complete
+                or event_source_time is None
+                or any(value is None for value in snapshot_source_times)
+                or any(
+                    value is not None and value > event_source_time
+                    for value in snapshot_source_times
+                )
+            )
+        if (
+            (
+                trade_event
+                and ctx.snapshot_version is not None
+                and (
+                    ctx.snapshot_symbol != symbol
+                    or ctx.snapshot_trade_event_id != event.event_id
+                )
+            )
+            or source_time_mismatch
         ):
-            # Never combine an older triggering trade price with order-flow or
-            # liquidity context from a newer per-symbol snapshot. Keep the
-            # price update itself, but fail closed on mismatched live features.
+            # Never combine a triggering event with newer or unprovenanced
+            # context. Keep the price update itself, but fail closed on
+            # contextual features whose source-time alignment is unknown.
             _BRIDGE_SNAPSHOT_MISMATCHES += 1
             if (
                 _BRIDGE_SNAPSHOT_MISMATCHES == 1
@@ -253,6 +352,12 @@ async def handle_position_market_event(
                             "snapshot_version": ctx.snapshot_version,
                             "snapshot_symbol": ctx.snapshot_symbol,
                             "snapshot_trade_event_id": ctx.snapshot_trade_event_id,
+                            "event_source_time": (
+                                _event_source_time(event).isoformat()
+                                if kline_event and _event_source_time(event)
+                                else None
+                            ),
+                            "source_time_complete": ctx.source_time_complete,
                             "mismatch_count": _BRIDGE_SNAPSHOT_MISMATCHES,
                         }
                     },
