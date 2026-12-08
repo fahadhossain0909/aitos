@@ -302,3 +302,35 @@ def test_callgraph_resolves_arithmetic_instance_capacity_expressions(
 
     assert resource["capacity_value"] == 128
     assert resource["capacity_source"] == "instance_attribute"
+
+
+def test_callgraph_reports_root_reachable_unresolved_and_dynamic_calls(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "run_paper_trading.py").write_text(
+        "class Worker:\\n"
+        "    async def run(self):\\n"
+        "        await self.injected_handler()\\n"
+        "        await self.local_handler()\\n"
+        "    async def local_handler(self):\\n"
+        "        return None\\n"
+        "async def main():\\n"
+        "    await Worker().run()\\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "run_live_trading.py").write_text(
+        "async def main():\\n"
+        "    await missing_live_dependency()\\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+
+    report = audit.collect(["run_paper_trading.py", "run_live_trading.py"])
+    summary = report["summary"]
+    roots = report["root_reachability"]
+
+    assert summary["root_reachable_functions"] >= 4
+    assert summary["root_reachable_unresolved_calls"] == 2
+    assert summary["root_reachable_dynamic_dispatch_candidates"] == 2
+    assert roots["by_root"]["run_paper_trading.main"]["reachable_function_count"] >= 3
+    assert roots["by_root"]["run_live_trading.main"]["reachable_function_count"] == 1
