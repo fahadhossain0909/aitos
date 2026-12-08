@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import cProfile
 import json
 import os
+import pstats
 import re
 import shutil
 import subprocess
@@ -80,6 +82,41 @@ def _stack_summary(path: Path) -> dict[str, Any]:
         "sample_count": sample_count,
         "top_frames": top_frames(all_frames),
         "current_thread_top_frames": top_frames(current_frames),
+    }
+
+
+def _cpu_profile_summary(path: Path, limit: int = 25) -> dict[str, Any]:
+    """Return exact function-level cProfile CPU totals for the event-loop thread."""
+    stats = pstats.Stats(str(path))
+    functions = []
+    for (filename, line, function), values in stats.stats.items():
+        primitive_calls, calls, self_seconds, cumulative_seconds, _callers = values
+        functions.append(
+            {
+                "function": function,
+                "file": filename,
+                "line": line,
+                "primitive_calls": primitive_calls,
+                "calls": calls,
+                "self_cpu_seconds": round(self_seconds, 6),
+                "cumulative_cpu_seconds": round(cumulative_seconds, 6),
+            }
+        )
+    functions.sort(
+        key=lambda item: (
+            -item["cumulative_cpu_seconds"],
+            -item["self_cpu_seconds"],
+            item["file"],
+            item["line"],
+        )
+    )
+    return {
+        "profile_path": str(path),
+        "total_calls": stats.total_calls,
+        "primitive_calls": stats.prim_calls,
+        "total_cpu_seconds": round(stats.total_tt, 6),
+        "scope": "profiled Python thread; process-pool workers are not included",
+        "top_functions": functions[: max(1, int(limit))],
     }
 
 
@@ -663,6 +700,12 @@ def main() -> int:
     parser.add_argument("--diagnostics", required=True, type=Path)
     parser.add_argument("--runtime-log", required=True, type=Path)
     parser.add_argument("--http-status", default="200")
+    parser.add_argument(
+        "--cpu-profile",
+        type=Path,
+        help="Optional cProfile artifact produced with AITOS_CPU_PROFILE_PATH",
+    )
+    parser.add_argument("--cpu-profile-top", type=int, default=25)
     args = parser.parse_args()
     try:
         health = json.loads(args.health.read_text(encoding="utf-8"))
@@ -686,6 +729,13 @@ def main() -> int:
     if redis_error:
         blockers.append(f"Redis consumer-group telemetry unavailable: {redis_error}")
     print("=== Market-data runtime acceptance gate ===")
+    if args.cpu_profile is not None:
+        try:
+            profile = _cpu_profile_summary(args.cpu_profile, args.cpu_profile_top)
+        except (OSError, pstats.StatsError, ValueError) as exc:
+            blockers.append(f"CPU profile could not be read: {exc}")
+        else:
+            print("CPU PROFILE: " + json.dumps(profile, sort_keys=True))
     for note in notes:
         print(f"OBSERVATION: {note}")
     for blocker in blockers:
