@@ -147,7 +147,7 @@ def _build_symbol_capture(
         for name, present in (
             ("trade_ticks", bool(trades)),
             ("depth_events", bool(depth)),
-            ("market_ohlcv", bool(klines)),
+            ("closed_websocket_klines", bool(klines)),
             ("pre_window_order_book_seed", seed is not None),
         )
         if not present
@@ -171,7 +171,7 @@ def _build_symbol_capture(
     for source_name, source_rows, time_index in (
         ("trade_ticks", trades, "time"),
         ("depth_events", depth, "event_time"),
-        ("market_ohlcv", klines, "time"),
+        ("closed_websocket_klines", klines, "time"),
     ):
         for index, row in enumerate(source_rows):
             source_time = _as_utc_datetime(row[time_index])
@@ -205,7 +205,7 @@ def _build_symbol_capture(
         for name, count in (
             ("trade_ticks", len(trades)),
             ("depth_events", len(depth)),
-            ("market_ohlcv", len(klines)),
+            ("closed_websocket_klines", len(klines)),
         )
         if count >= limit
     ]
