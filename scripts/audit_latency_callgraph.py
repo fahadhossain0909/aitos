@@ -396,19 +396,6 @@ def collect(paths: list[str]) -> dict[str, object]:
         if str(item["call"]).rsplit(".", 1)[-1] not in builtin_names
         and any(marker in str(item["call"]).lower() for marker in external_markers)
     ]
-    dynamic_dispatch_candidates = [
-        {
-            **item,
-            "reason": (
-                "instance_or_class_attribute_call"
-                if item.get("receiver") in {"self", "cls"}
-                else "call_result_invocation"
-            ),
-        }
-        for item in unresolved
-        if item.get("dynamic_dispatch_candidate")
-    ]
-
     edges_by_source: dict[str, set[str]] = defaultdict(set)
     for edge in edges:
         edges_by_source[str(edge["source"])].add(str(edge["target"]))
@@ -423,6 +410,34 @@ def collect(paths: list[str]) -> dict[str, object]:
             continue
         reachable.add(current)
         pending.extend(edges_by_source.get(current, ()))
+
+    resolved_call_sites = {
+        (str(edge["source"]), int(edge["line"]), str(edge["call"]))
+        for edge in edges
+    }
+    dynamic_dispatch_candidates = [
+        {
+            "source": fn["name"],
+            "line": call["line"],
+            "call": call["name"],
+            "receiver": call.get("receiver"),
+            "reason": (
+                "instance_or_class_attribute_call"
+                if call.get("receiver") in {"self", "cls"}
+                else "call_result_invocation"
+            ),
+            "statically_resolved": (
+                str(fn["name"]),
+                int(call["line"]),
+                str(call["name"]),
+            )
+            in resolved_call_sites,
+        }
+        for module in modules.values()
+        for fn in module.get("functions", [])
+        for call in fn.get("calls", [])
+        if call.get("dynamic_dispatch_candidate")
+    ]
 
     return {
         "schema_version": 1,
