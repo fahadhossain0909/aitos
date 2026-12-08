@@ -242,9 +242,7 @@ async def test_position_bridge_skips_newer_snapshot_features_for_older_trade_eve
         source_module="test",
     )
 
-    consumed = await handle_position_market_event(
-        lifecycle, VersionedProvider(), event
-    )
+    consumed = await handle_position_market_event(lifecycle, VersionedProvider(), event)
 
     assert consumed is True
     assert len(lifecycle.updates) == 1
@@ -253,3 +251,4 @@ async def test_position_bridge_skips_newer_snapshot_features_for_older_trade_eve
     assert kwargs["order_flow"] is None
     assert kwargs["liquidity_events"] == ()
     assert kwargs["liquidity_levels"] == ()
+}
