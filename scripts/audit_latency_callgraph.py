@@ -165,9 +165,7 @@ def collect(paths: list[str]) -> dict[str, object]:
                         }
                     )
                     function_index[qualified] = str(path.relative_to(ROOT))
-                    collect_definitions(
-                        node.body, f"{qualified}.<locals>", class_scope
-                    )
+                    collect_definitions(node.body, f"{qualified}.<locals>", class_scope)
 
         collect_definitions(tree.body, module)
         modules[str(path.relative_to(ROOT))] = {
@@ -206,11 +204,7 @@ def collect(paths: list[str]) -> dict[str, object]:
                 elif name:
                     unresolved.append(record)
 
-    external_markers = tuple(
-        marker
-        for marker in IO_MARKERS
-        if marker not in {"get"}
-    )
+    external_markers = tuple(marker for marker in IO_MARKERS if marker not in {"get"})
     builtin_names = set(dir(builtins))
     external_call_candidates = [
         item
