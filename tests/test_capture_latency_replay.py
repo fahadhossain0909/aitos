@@ -173,3 +173,13 @@ def test_capture_rejects_kline_gaps_and_out_of_window_market_rows():
             "source_time": (end + timedelta(seconds=1)).isoformat(),
         }
     ]
+
+
+def test_monthly_kline_alignment_uses_calendar_month_boundaries():
+    from capture_latency_replay import _next_kline_time
+
+    previous = datetime(2026, 1, 31, tzinfo=timezone.utc)
+
+    assert _next_kline_time(previous, "1M") == datetime(
+        2026, 2, 28, tzinfo=timezone.utc
+    )
