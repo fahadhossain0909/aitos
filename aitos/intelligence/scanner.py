@@ -1762,19 +1762,27 @@ class OpportunityScanner(AITOSModule):
             )
             from aitos.forensics.data_flow_schema import PipelineStage
 
-            state = self._live_cache.snapshot(symbol)
+            # Keep provenance aligned with the exact immutable snapshot
+            # used for this scan; a fresh mutable cache read could belong to a
+            # later market-data version.
             trace_id = (
                 _ACTIVE_SCAN_TRACE_ID.get()
                 or (
-                    (state.last_trade_trace_id or state.last_book_trace_id)
-                    if state is not None
+                    (
+                        live_snapshot.last_trade_trace_id
+                        or live_snapshot.last_book_trace_id
+                    )
+                    if live_snapshot is not None
                     else None
                 )
                 or f"feature:{symbol.upper()}:{time.time_ns()}"
             )
             trace_event_id = _ACTIVE_SCAN_EVENT_ID.get() or (
-                (state.last_trade_event_id or state.last_book_event_id)
-                if state is not None
+                (
+                    live_snapshot.last_trade_event_id
+                    or live_snapshot.last_book_event_id
+                )
+                if live_snapshot is not None
                 else None
             )
             record_input(PipelineStage.FEATURE.value, symbol=symbol)
