@@ -308,14 +308,11 @@ def _server_async_flush_summary(
         )
     row = rows[0]
     flush_query_ids = [str(value) for value in (row[7] or []) if value]
-    flush_query_summary = {
-        "flush_queries": 0,
-        "p95_flush_query_ms": 0.0,
-        "max_flush_query_ms": 0.0,
-        "flush_query_errors": 0,
-    }
-    if flush_query_ids:
-        flush_rows = client.query(
+    if not flush_query_ids:
+        raise RuntimeError(
+            f"ClickHouse async insert log has no flush_query_id values for {table}"
+        )
+    flush_rows = client.query(
             """
             SELECT
                 count(),
@@ -344,14 +341,18 @@ def _server_async_flush_summary(
                 "log_comment": log_comment,
             },
         ).result_rows
-        if flush_rows:
-            flush_row = flush_rows[0]
-            flush_query_summary = {
-                "flush_queries": int(flush_row[0]),
-                "p95_flush_query_ms": round(float(flush_row[1] or 0.0), 3),
-                "max_flush_query_ms": round(float(flush_row[2] or 0.0), 3),
-                "flush_query_errors": int(flush_row[3]),
-            }
+    if not flush_rows or int(flush_rows[0][0]) == 0:
+        raise RuntimeError(
+            f"ClickHouse query_log has no flush-query records for {table}: "
+            f"{flush_query_ids}"
+        )
+    flush_row = flush_rows[0]
+    flush_query_summary = {
+        "flush_queries": int(flush_row[0]),
+        "p95_flush_query_ms": round(float(flush_row[1] or 0.0), 3),
+        "max_flush_query_ms": round(float(flush_row[2] or 0.0), 3),
+        "flush_query_errors": int(flush_row[3]),
+    }
     return {
         "flushes": int(row[0]),
         "failures": int(row[1]),
