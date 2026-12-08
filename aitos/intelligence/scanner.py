@@ -465,7 +465,9 @@ def _source_time_alignment(
             return None
         if other.tzinfo is None:
             other = other.replace(tzinfo=timezone.utc)
-        return round(abs((kline_time - other.astimezone(timezone.utc)).total_seconds()) * 1000, 3)
+        return round(
+            abs((kline_time - other.astimezone(timezone.utc)).total_seconds()) * 1000, 3
+        )
 
     trade_time = snapshot.last_trade_source_at if snapshot is not None else None
     book_time = snapshot.last_book_source_at if snapshot is not None else None
