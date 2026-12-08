@@ -251,4 +251,3 @@ async def test_position_bridge_skips_newer_snapshot_features_for_older_trade_eve
     assert kwargs["order_flow"] is None
     assert kwargs["liquidity_events"] == ()
     assert kwargs["liquidity_levels"] == ()
-}
