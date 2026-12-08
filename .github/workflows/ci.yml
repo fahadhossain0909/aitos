@@ -94,6 +94,7 @@ jobs:
       CLICKHOUSE_DATABASE: aitos
       TESTING: 'true'
       MODEL_DATA_DIR: ${{ github.workspace }}/.ci-models
+      PYTHONFAULTHANDLER: '1'
       INTEGRATION_REDIS_URL: redis://:ci-only-not-used@127.0.0.1:6379/0
       INTEGRATION_NEO4J_URI: bolt://127.0.0.1:7687
       INTEGRATION_NEO4J_USER: neo4j
