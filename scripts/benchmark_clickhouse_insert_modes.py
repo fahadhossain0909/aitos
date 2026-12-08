@@ -313,34 +313,34 @@ def _server_async_flush_summary(
             f"ClickHouse async insert log has no flush_query_id values for {table}"
         )
     flush_rows = client.query(
-            """
-            SELECT
-                count(),
-                quantile(0.95)(query_duration_ms),
-                max(query_duration_ms),
-                countIf(exception_code != 0)
-            FROM system.query_log
-            WHERE type = 'QueryFinish'
-              AND query_id IN (
-                  SELECT DISTINCT flush_query_id
-                  FROM system.asynchronous_insert_log
-                  WHERE database = {database:String}
-                    AND `table` = {table:String}
-                    AND query_id IN (
-                        SELECT query_id
-                        FROM system.query_log
-                        WHERE type = 'QueryFinish'
-                          AND query_kind = 'Insert'
-                          AND log_comment = {log_comment:String}
-                    )
-              )
-            """,
-            parameters={
-                "database": database,
-                "table": table,
-                "log_comment": log_comment,
-            },
-        ).result_rows
+        """
+        SELECT
+            count(),
+            quantile(0.95)(query_duration_ms),
+            max(query_duration_ms),
+            countIf(exception_code != 0)
+        FROM system.query_log
+        WHERE type = 'QueryFinish'
+          AND query_id IN (
+              SELECT DISTINCT flush_query_id
+              FROM system.asynchronous_insert_log
+              WHERE database = {database:String}
+                AND `table` = {table:String}
+                AND query_id IN (
+                    SELECT query_id
+                    FROM system.query_log
+                    WHERE type = 'QueryFinish'
+                      AND query_kind = 'Insert'
+                      AND log_comment = {log_comment:String}
+                )
+          )
+        """,
+        parameters={
+            "database": database,
+            "table": table,
+            "log_comment": log_comment,
+        },
+    ).result_rows
     if not flush_rows or int(flush_rows[0][0]) == 0:
         raise RuntimeError(
             f"ClickHouse query_log has no flush-query records for {table}: "
