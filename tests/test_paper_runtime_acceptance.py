@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from paper_runtime_acceptance import evaluate  # noqa: E402
+from paper_runtime_acceptance import _stack_summary, evaluate  # noqa: E402
 
 
 def _healthy_payload():
@@ -264,3 +264,48 @@ def test_acceptance_gate_rejects_slow_consumer_ack_and_unacked_backlog(monkeypat
     )
     assert any("EventBus durable ACK p95" in item for item in blockers)
     assert any("consumed-but-unacked events 20" in item for item in blockers)
+
+
+def test_acceptance_requires_stall_stack_when_event_loop_lag_is_high(monkeypatch):
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
+    health = _healthy_payload()
+    health["modules"][2]["details"]["market_data_e2e"]["event_loop"][
+        "max_lag_ms"
+    ] = 2500
+
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        stack_summary={"sample_count": 0, "current_thread_top_frames": []},
+    )
+
+    assert any("no faulthandler stall-stack samples" in item for item in blockers)
+
+
+def test_stack_summary_extracts_current_event_loop_frames(tmp_path):
+    runtime_log = tmp_path / "paper-runtime.log"
+    runtime_log.write_text(
+        "Timeout (0:00:05)!\n"
+        "Thread 0x0000000000000001 (most recent call first):\n"
+        '  File "/app/aitos/eventbus/consumer.py", line 41, in wait_for_event\n'
+        "Current thread 0x0000000000000002 (most recent call first):\n"
+        '  File "/app/aitos/intelligence/scanner.py", line 177, in _scan_symbol_impl\n'
+        '  File "/app/aitos/intelligence/scanner.py", line 220, in build_features\n',
+        encoding="utf-8",
+    )
+
+    summary = _stack_summary(runtime_log)
+
+    assert summary["sample_count"] == 1
+    assert summary["current_thread_top_frames"] == [
+        {
+            "frame": "/app/aitos/intelligence/scanner.py:177:_scan_symbol_impl",
+            "count": 1,
+        },
+        {
+            "frame": "/app/aitos/intelligence/scanner.py:220:build_features",
+            "count": 1,
+        },
+    ]
