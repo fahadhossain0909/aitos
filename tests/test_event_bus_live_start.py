@@ -106,18 +106,19 @@ async def test_live_start_resets_existing_group_cursor_without_reclaiming_pendin
 async def test_tail_start_with_recovery_skips_history_but_reclaims_pending(
     event_bus, monkeypatch
 ):
-    from aitos.eventbus import redis_bus as redis_bus_module
-
-    # A tiny non-zero idle threshold exercises immediate reclaim without
-    # triggering fakeredis edge cases for XAUTOCLAIM with min_idle_time=0.
-    monkeypatch.setattr(redis_bus_module, "PENDING_RECLAIM_IDLE_MS", 1)
+    # FakeRedis can block in XAUTOCLAIM for this zero-delay reclaim race.
+    # Model Redis returning the same pending page until the handler ACKs it;
+    # the real Redis integration suite exercises the actual XAUTOCLAIM command.
     received = []
+    handled = set()
     topic = "market.trade.DURABLESTARTUSDT"
     group = "durable-live-start-v1"
     stream = f"stream:{topic}"
 
     async def handler(event: Event):
-        received.append(event.payload["kind"])
+        kind = event.payload["kind"]
+        received.append(kind)
+        handled.add(kind)
 
     await event_bus.publish(
         Event(
@@ -142,8 +143,14 @@ async def test_tail_start_with_recovery_skips_history_but_reclaims_pending(
         block=1,
     )
     assert abandoned
-    # Ensure the abandoned delivery is reclaimable under the 1ms threshold.
-    await asyncio.sleep(0.01)
+    pending_entry = abandoned[0][1][0]
+
+    async def deterministic_xautoclaim(*_args, **_kwargs):
+        if "pending" not in handled:
+            return "0-0", [pending_entry]
+        return "0-0", []
+
+    monkeypatch.setattr(event_bus._redis, "xautoclaim", deterministic_xautoclaim)
 
     await event_bus.subscribe(
         topic,
@@ -151,6 +158,7 @@ async def test_tail_start_with_recovery_skips_history_but_reclaims_pending(
         group=group,
         start_id="$",
         recover_pending=True,
+        max_in_flight=1,
     )
     await event_bus.publish(
         Event(
