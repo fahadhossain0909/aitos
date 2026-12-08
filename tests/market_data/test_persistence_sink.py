@@ -505,6 +505,7 @@ async def test_persistence_worker_cancellation_fails_waiting_completion():
     with pytest.raises(RuntimeError, match="cancelled before durable completion"):
         await completion
 
+
 def book_snapshot_event(update_id=11, symbol="BTCUSDT"):
     return event(
         MarketEventType.BOOK_SNAPSHOT,
@@ -572,4 +573,3 @@ async def test_failed_book_snapshot_write_can_be_retried_without_sampling_drop()
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
-
