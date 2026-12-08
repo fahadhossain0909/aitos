@@ -19,7 +19,7 @@ async def main():
         encoding="utf-8",
     )
     (tmp_path / "run_live_trading.py").write_text(
-        "async def main():\n    return None\n",
+        "async def main():\\n    return None\\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
@@ -157,9 +157,7 @@ def test_callgraph_includes_optional_application_lifecycle_roots(tmp_path, monke
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
 
-    report = audit.collect(
-        ["run_paper_trading.py", "run_live_trading.py", "aitos"]
-    )
+    report = audit.collect(["run_paper_trading.py", "run_live_trading.py", "aitos"])
 
     roots = report["root_reachability"]
     assert {
