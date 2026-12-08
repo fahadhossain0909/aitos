@@ -20,8 +20,7 @@ def test_runtime_callgraph_records_dynamic_python_call_edges(tmp_path):
     assert report["call_count"] >= 1
     assert report["unique_edge_count"] >= 1
     assert all(
-        edge["caller_location"] and edge["callee_location"]
-        for edge in report["edges"]
+        edge["caller_location"] and edge["callee_location"] for edge in report["edges"]
     )
     assert any(
         edge["callee"].endswith("RuntimeCallGraph._in_checkout")
