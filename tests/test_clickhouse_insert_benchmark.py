@@ -301,3 +301,40 @@ def test_async_flush_audit_fails_when_no_source_query_is_correlated():
         _server_async_flush_summary(
             FakeClient(), "default", "benchmark_table", "missing-correlation"
         )
+
+
+
+def test_async_flush_audit_rejects_missing_flush_query_ids():
+    class FakeClient:
+        def query(self, _sql, *, parameters):
+            return type(
+                "Result",
+                (),
+                {"result_rows": [(1, 0, 100, 1.0, 1.0, 1, 0, [])]},
+            )()
+
+    import pytest
+
+    with pytest.raises(RuntimeError, match="no flush_query_id values"):
+        _server_async_flush_summary(
+            FakeClient(), "default", "benchmark_table", "benchmark-correlation"
+        )
+
+
+def test_async_flush_audit_rejects_missing_flush_query_log_rows():
+    class FakeClient:
+        def query(self, _sql, *, parameters):
+            if "asynchronous_insert_log" in _sql:
+                return type(
+                    "Result",
+                    (),
+                    {"result_rows": [(1, 0, 100, 1.0, 1.0, 1, 1, ["flush-1"])]},
+                )()
+            return type("Result", (), {"result_rows": [(0, 0, 0, 0)]})()
+
+    import pytest
+
+    with pytest.raises(RuntimeError, match="query_log has no flush-query records"):
+        _server_async_flush_summary(
+            FakeClient(), "default", "benchmark_table", "benchmark-correlation"
+        )
