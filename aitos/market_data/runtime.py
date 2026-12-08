@@ -5,6 +5,7 @@ from __future__ import annotations
 # Keep the runtime coordinator in the canonical market-data module; ingestion
 # and scanner reconfiguration depend on this public class and its lifecycle API.
 import asyncio
+import random
 import time
 from collections.abc import AsyncIterator, Callable
 
@@ -19,6 +20,7 @@ logger = get_logger("aitos.market_data.runtime")
 _RECONNECT_INITIAL_DELAY_SECONDS = 1.0
 _RECONNECT_MAX_DELAY_SECONDS = 30.0
 RECONNECT_STABLE_SECONDS = 10.0
+RECONNECT_JITTER_FRACTION = 0.20
 PUBLISH_RETRY_DELAY_SECONDS = 0.05
 DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS = 30.0
 GATEWAY_DRAIN_WORKERS = 1
@@ -146,6 +148,7 @@ class CanonicalMarketDataRuntime:
                 "last_failure_kind": None,
                 "last_failure_elapsed_seconds": 0.0,
                 "consecutive_failures": 0,
+                "last_reconnect_delay_seconds": None,
             },
         )
 
@@ -498,7 +501,17 @@ class CanonicalMarketDataRuntime:
                 },
             )
             state["restarts"] = int(state["restarts"]) + 1
-            sleep_delay = delay
+            # Jitter prevents a fleet of stream tasks/instances from
+            # reconnecting in lockstep after a shared exchange/network outage.
+            jitter = random.uniform(
+                1.0 - RECONNECT_JITTER_FRACTION,
+                1.0 + RECONNECT_JITTER_FRACTION,
+            )
+            sleep_delay = min(
+                _RECONNECT_MAX_DELAY_SECONDS,
+                max(0.0, delay * jitter),
+            )
+            state["last_reconnect_delay_seconds"] = round(sleep_delay, 3)
             if elapsed >= RECONNECT_STABLE_SECONDS and saw_event:
                 state["consecutive_failures"] = 0
                 delay = _RECONNECT_INITIAL_DELAY_SECONDS
