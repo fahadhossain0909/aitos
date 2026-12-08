@@ -222,11 +222,13 @@ def test_durable_async_insert_uses_selected_flush_window(monkeypatch):
         2,
         async_insert=True,
         flush_window_ms=250,
+        log_comment="aitos-test:async",
     )
 
     assert count == 2
     assert latency >= 0
     assert captured["settings"] == {
+        "log_comment": "aitos-test:async",
         "async_insert": 1,
         "wait_for_async_insert": 1,
         "async_insert_busy_timeout_ms": 250,
