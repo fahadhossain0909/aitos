@@ -70,8 +70,7 @@ def _parse_int_list(value: str) -> list[int]:
 
 def _batch_ranges(rows: int, batch_size: int) -> list[tuple[int, int]]:
     return [
-        (start, min(batch_size, rows - start))
-        for start in range(0, rows, batch_size)
+        (start, min(batch_size, rows - start)) for start in range(0, rows, batch_size)
     ]
 
 
