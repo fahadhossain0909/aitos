@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -14,6 +15,7 @@ from aitos.intelligence.scanner import (
     determine_direction,
     higher_timeframe_alignment,
     resolve_higher_timeframe,
+    _source_time_alignment,
 )
 from aitos.models.market import (
     FundingRate,
@@ -1067,3 +1069,32 @@ async def test_scan_uses_one_immutable_snapshot_even_if_live_cache_advances():
     assert snapshot is not None
     assert snapshot.version == 1
     assert scanner._live_cache.snapshot_immutable("BTCUSDT").version == 2
+
+
+
+def test_scanner_reports_kline_to_live_source_time_skew():
+    kline_close = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
+    snapshot = SimpleNamespace(
+        last_trade_source_at=kline_close + timedelta(milliseconds=125),
+        last_book_source_at=kline_close - timedelta(milliseconds=250),
+    )
+
+    alignment = _source_time_alignment(
+        SimpleNamespace(close_time=kline_close), snapshot
+    )
+
+    assert alignment["kline_source_at"] == kline_close.isoformat()
+    assert alignment["kline_trade_source_skew_ms"] == 125.0
+    assert alignment["kline_book_source_skew_ms"] == 250.0
+    assert alignment["alignment_status"] == "aligned"
+
+
+def test_scanner_marks_missing_kline_source_time():
+    alignment = _source_time_alignment(SimpleNamespace(), None)
+
+    assert alignment == {
+        "kline_source_at": None,
+        "kline_trade_source_skew_ms": None,
+        "kline_book_source_skew_ms": None,
+        "alignment_status": "missing_kline_source_time",
+    }
