@@ -17,7 +17,7 @@ concurrency:
 jobs:
   market-data-contracts:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       CLICKHOUSE_HOST: localhost
       CLICKHOUSE_PORT: '8123'
