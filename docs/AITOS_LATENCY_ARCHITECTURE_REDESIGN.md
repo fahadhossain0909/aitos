@@ -139,6 +139,10 @@ The versioned `LiveMarketSnapshot` envelope and its `OrderBookSnapshot` dataclas
 
 The persistence sink updated its per-symbol book-snapshot sampling timestamp before queue admission and before the ClickHouse batch had committed. If the bounded queue was full, or a later durable write failed, the Redis handler retried the source event but the sampling gate could classify that same unpersisted snapshot as already sampled and ACK it without a durable write. The sink now separates an in-flight admission marker from the last successful durable-persist timestamp. Queue rejection never reserves the sample; worker failure/cancellation clears the in-flight marker; only successful batch completion advances the sampling timestamp. Regression tests cover both queue-full retry and ClickHouse failure followed by retry.
 
+### F-16 — Scanner provenance could be read from a newer mutable state version
+
+The scanner captured an immutable live-market snapshot and its version, but later read trace/event IDs from the mutable live cache when recording feature provenance. A market event arriving during feature calculation could therefore attach a newer event's trace identity to a candidate calculated from an older snapshot version. Trace and event IDs now travel inside the immutable snapshot and the scanner reads provenance from that same snapshot. Regression coverage confirms later events cannot rewrite an earlier snapshot's identity.
+
 ### F-15 — Market-data reconnect backoff lacked jitter
 
 Stream reconnects used exponential backoff but identical tasks/instances could retry at the same deterministic intervals after a shared outage. Reconnect sleeps now apply bounded ±20% jitter, cap at the configured maximum, and expose the actual selected delay in per-stream telemetry. A deterministic regression test verifies the jitter bound and reported delay. Per-venue recovery-time evidence under live exchange conditions remains a runtime acceptance gate.
@@ -153,7 +157,7 @@ Stream reconnects used exponential backoff but identical tasks/instances could r
 
 ### P1 — Scanner and feature-state redesign
 - [x] Publish deeply immutable, versioned per-symbol market snapshots for scanner feature input capture, including nested depth-event/history payloads; risk/execution consumers still need migration and audit.
-- [x] Carry the WebSocket snapshot version into scanner candidates and rejection/audit metadata; REST fallback candidates do not claim a live snapshot version.
+- [x] Carry the WebSocket snapshot version and matching trace/event identity into scanner candidates and rejection/audit metadata; REST fallback candidates do not claim a live snapshot version.
 - [x] Keep live trade/book source-age separate from funding/OI/kline TTL-cache age and expose context-cache p95/oldest age, expired-entry and in-flight metrics.
 - [x] Centralize REST recovery per symbol/resource, coalesce concurrent requests and keep REST values out of canonical live state.
 - [x] Add content-addressed feature-bundle caching for identical WebSocket snapshots and include previous AMT profile in the cache identity.
