@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from aitos.core.contracts import Event
+from aitos.core.immutable import freeze_value
 from aitos.eventbus.redis_bus import EventBus, Subscription
 from aitos.intelligence.order_flow_engine import OrderFlowEngine
 from aitos.intelligence.trade_depth_matcher import TradeDepthMatcher
@@ -169,17 +170,31 @@ class LiveScannerCache:
             if getattr(state, "order_flow", None) is not None
             else None
         )
+        order_book = state.order_book
+        if order_book is not None and order_book.depth_event is not None:
+            # The dataclass is frozen, but its nested event mapping is not.
+            # Freeze a detached copy so consumers cannot mutate canonical state.
+            order_book = OrderBookSnapshot(
+                symbol=order_book.symbol,
+                bids=order_book.bids,
+                asks=order_book.asks,
+                last_update_id=order_book.last_update_id,
+                timestamp=order_book.timestamp,
+                depth_event=freeze_value(order_book.depth_event),
+            )
         return LiveMarketSnapshot(
             symbol=normalized,
             version=state.version,
             trades=tuple(state.trades),
-            order_book=state.order_book,
+            order_book=order_book,
             last_trade_at=state.last_trade_at,
             last_book_at=state.last_book_at,
             last_trade_source_at=state.last_trade_source_at,
             last_book_source_at=state.last_book_source_at,
             order_flow=flow,
-            depth_event_history=tuple(state.depth_event_history),
+            depth_event_history=tuple(
+                freeze_value(event) for event in state.depth_event_history
+            ),
         )
 
     def _source_age_seconds(
