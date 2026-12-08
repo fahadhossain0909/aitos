@@ -86,6 +86,7 @@ class FunctionScan(ast.NodeVisitor):
         self.operations: list[dict[str, object]] = []
         self.resource_sites: list[dict[str, object]] = []
         self.module_constants: dict[str, object] = {}
+        self.instance_constants: dict[str, object] = {}
 
     def visit_Await(self, node: ast.Await) -> None:
         self.awaits.append(node.lineno)
@@ -131,12 +132,31 @@ class FunctionScan(ast.NodeVisitor):
                 node.args[0] if node.args else None,
             )
             capacity_value = None
+            capacity_source = "unbounded_or_default"
             if isinstance(capacity_node, ast.Constant) and isinstance(
                 capacity_node.value, (int, float, str, bool)
             ):
                 capacity_value = capacity_node.value
+                capacity_source = "literal"
             elif isinstance(capacity_node, ast.Name):
                 capacity_value = self.module_constants.get(capacity_node.id)
+                capacity_source = (
+                    "module_constant" if capacity_value is not None else "unresolved_name"
+                )
+            elif (
+                isinstance(capacity_node, ast.Attribute)
+                and isinstance(capacity_node.value, ast.Name)
+                and capacity_node.value.id in {"self", "cls"}
+            ):
+                attribute = capacity_node.attr
+                capacity_value = self.instance_constants.get(attribute)
+                capacity_source = (
+                    "instance_attribute"
+                    if capacity_value is not None
+                    else "unresolved_instance_attribute"
+                )
+            elif capacity_node is not None:
+                capacity_source = "dynamic_expression"
             self.resource_sites.append(
                 {
                     "name": name,
@@ -148,6 +168,7 @@ class FunctionScan(ast.NodeVisitor):
                         else None
                     ),
                     "capacity_value": capacity_value,
+                    "capacity_source": capacity_source,
                 }
             )
         self.generic_visit(node)
@@ -207,6 +228,51 @@ def collect(paths: list[str]) -> dict[str, object]:
                 ):
                     module_constants[statement.target.id] = value
 
+        # Resolve straightforward instance-derived capacities from __init__
+        # assignments (self.queue_limit = 128; asyncio.Queue(maxsize=self.queue_limit)).
+        # Non-literal expressions remain explicitly unresolved in the inventory.
+        class_instance_constants: dict[str, dict[str, object]] = {}
+        for class_node in (node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)):
+            values: dict[str, object] = {}
+            initializer = next(
+                (
+                    member
+                    for member in class_node.body
+                    if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and member.name == "__init__"
+                ),
+                None,
+            )
+            if initializer is not None:
+                for statement in ast.walk(initializer):
+                    if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
+                        continue
+                    value_node = statement.value
+                    if value_node is None:
+                        continue
+                    try:
+                        value = ast.literal_eval(value_node)
+                    except (ValueError, TypeError, SyntaxError):
+                        if isinstance(value_node, ast.Name):
+                            value = module_constants.get(value_node.id)
+                        else:
+                            continue
+                    if not isinstance(value, (int, float, str, bool)):
+                        continue
+                    targets = (
+                        statement.targets
+                        if isinstance(statement, ast.Assign)
+                        else [statement.target]
+                    )
+                    for target in targets:
+                        if (
+                            isinstance(target, ast.Attribute)
+                            and isinstance(target.value, ast.Name)
+                            and target.value.id == "self"
+                        ):
+                            values[target.attr] = value
+            class_instance_constants[f"{module}.{class_node.name}"] = values
+
         functions = []
 
         def collect_definitions(
@@ -223,6 +289,10 @@ def collect(paths: list[str]) -> dict[str, object]:
                     qualified = f"{scope}.{node.name}"
                     scan = FunctionScan(module, qualified, class_scope)
                     scan.module_constants = module_constants
+                    if class_scope:
+                        scan.instance_constants = class_instance_constants.get(
+                            class_scope, {}
+                        )
                     for child in node.body:
                         if isinstance(
                             child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
