@@ -154,7 +154,7 @@ async def capture(
             "timeframe": timeframe,
             "limit": int(limit),
         }
-        trade_result, depth_result, kline_result, seed_result = await asyncio.gather(
+        trade_result, kline_result, seed_result = await asyncio.gather(
             client.query(
                 """
                 SELECT time, trade_id, price, quantity, side, is_buyer_maker
@@ -163,18 +163,6 @@ async def capture(
                   AND time >= {start:DateTime64(3, 'UTC')}
                   AND time <= {end:DateTime64(3, 'UTC')}
                 ORDER BY time, trade_id
-                LIMIT {limit:UInt32}
-                """,
-                parameters=parameters,
-            ),
-            client.query(
-                """
-                SELECT event_time, final_update_id, previous_update_id, payload_json
-                FROM depth_events
-                WHERE symbol = {symbol:String}
-                  AND event_time >= {start:DateTime64(3, 'UTC')}
-                  AND event_time <= {end:DateTime64(3, 'UTC')}
-                ORDER BY event_time, final_update_id
                 LIMIT {limit:UInt32}
                 """,
                 parameters=parameters,
@@ -205,6 +193,23 @@ async def capture(
                 parameters=parameters,
             ),
         )
+        seed_rows = _rows(seed_result)
+        depth_parameters = {
+            **parameters,
+            "start": seed_rows[0][0] if seed_rows else start,
+        }
+        depth_result = await client.query(
+            """
+            SELECT event_time, final_update_id, previous_update_id, payload_json
+            FROM depth_events
+            WHERE symbol = {symbol:String}
+              AND event_time > {start:DateTime64(3, 'UTC')}
+              AND event_time <= {end:DateTime64(3, 'UTC')}
+            ORDER BY event_time, final_update_id
+            LIMIT {limit:UInt32}
+            """,
+            parameters=depth_parameters,
+        )
         captures[symbol] = _build_symbol_capture(
             symbol,
             start,
@@ -213,7 +218,7 @@ async def capture(
             _rows(trade_result),
             _rows(depth_result),
             _rows(kline_result),
-            _rows(seed_result),
+            seed_rows,
         )
     return {
         "schema_version": 1,
