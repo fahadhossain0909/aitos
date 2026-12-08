@@ -1,0 +1,59 @@
+# AITOS latency hot-path manual inventory
+
+Scope: manually reviewed hot-path boundaries and their queue/ACK semantics for the latency redesign. This supplements `scripts/audit_latency_callgraph.py`; it does not claim to resolve all dynamic calls in the repository. Function names below are fully qualified within their source module.
+
+## Classification
+
+- **Critical synchronous** — must remain short and non-blocking on the event-loop thread.
+- **Critical async** — required for market-state continuity or the next trading decision; awaits I/O or bounded coordination.
+- **Durable async** — required to complete a durable write/ACK contract; may run outside the decision thread, but cannot be discarded.
+- **Optional async** — research, diagnostics or best-effort acceleration; must not block the authoritative path.
+
+## WebSocket through decision path
+
+| Boundary / function | Class | Owner and operation | Backpressure / failure / ordering contract |
+|---|---|---|---|
+| `aitos.exchange.connect_raw_dynamic.connect_raw_dynamic` | Critical async | Exchange adapter owns WebSocket connection, subscription changes, decode and receive timestamps | Reconnect loop owns retry/backoff; stream close/reconnect is surfaced to managed stream consumers. Network wait is async; decode/normalization cost must be measured separately. |
+| `aitos.exchange.managed_streams.ManagedStreamSet._run` | Critical async | One managed producer owns the bounded raw-frame queue (`MANAGED_STREAM_QUEUE_SIZE`) | Queue depth/wait/overflow are measured. Order-book reconnect marker clears pre-reconnect buffered diffs and is preserved in order; overflow must not silently bridge sequence continuity. |
+| `aitos.exchange.managed_streams.ManagedOrderBookStream._bootstrap_book` / `__anext__` | Critical async | Managed order-book stream owns REST bootstrap, diff bridge, sequence validation and resynchronization | Reconnect/gap invalidates the book and requires authoritative REST reseed before publishing subsequent deltas. |
+| `aitos.market_data.gateway.MarketDataGateway.accept` / `_accept_latest` | Critical synchronous | Gateway is the single bounded in-process admission point; default queue capacity 8,192 | No blocking await on ingress. Replace/coalesce only replaceable ticker/trade data; never evict an older sequence-critical book event. Rejecting a book delta degrades state and requires resynchronization. |
+| `aitos.market_data.gateway.MarketDataGateway.drain_once` / `_drain_once_locked` | Critical async | Gateway drain lock serializes publication batches | Preserve FIFO across concurrent drain callers; failed publish batch is requeued ahead of newer events. Publish latency is distinct from queue wait and batch-fill delay. |
+| `aitos.market_data.bus.MarketDataBus.publish` / `publish_many` | Critical async | Canonical semantic bus serializes MarketEvent and writes Redis Streams | Redis acceptance is the durable transport boundary; local dispatch is only acceleration. Do not ACK source events based only on local fast-path delivery. |
+| `aitos.market_data.bus.MarketDataBus._queue_local_dispatch` / `_run_local_dispatch_worker` | Optional async | Local fast-path queue capacity 4,096; one in-process worker | Queue full/error increments skipped/error counters; durable Redis consumer is fallback. Shutdown drains for a bounded grace period. |
+| `aitos.market_data.scanner_feed.CanonicalScannerFeed._on_trade` / `_on_book` | Critical async | Canonical scanner feed forwards normalized events to the live state owner | Source freshness and event identity must be retained; feed shutdown waits/cancels owned subscriptions. |
+| `aitos.intelligence.live_scanner.LiveScannerCache._on_trade_event_impl` / `_on_book_event_impl` | Critical synchronous state mutation (called through async handlers) | Per-symbol live state owner updates trade/order-book/flow state and versioned immutable snapshots | Single event-loop owner serializes state mutation. Duplicate, stale and sequence-invalid events are rejected; snapshot includes source/receive timestamps and trace/event IDs. |
+| `aitos.intelligence.scanner.OpportunityScanner.scan_symbol` / `_compute_feature_bundle` | Critical async | Scanner consumes a coherent live snapshot and cached slow context; CPU bundle is offloaded through bounded scanner CPU slots | Snapshot cache key includes relevant feature inputs. REST fallback does not masquerade as live state. CPU slot wait, compute and round-trip are separate metrics. |
+| `aitos.trading.market_context.LiveStateContextProvider.get_context` / `handle_position_market_event` | Critical synchronous context capture + critical async lifecycle update | Position monitor reads immutable per-symbol snapshot and supplies order-flow/liquidity context to `TradeLifecycle.update_price` | Snapshot version/event/trace/source-time provenance is now logged beside the triggering Event ID. Exact event-to-snapshot freshness alignment remains an open gate; metadata is not passed as strategy input. |
+
+## Durable and optional consumers
+
+| Boundary / function | Class | Queue / owner | Backpressure, retry, ACK and shutdown semantics |
+|---|---|---|---|
+| `aitos.eventbus.consumer_concurrency._consume_loop` / `_process_message` | Critical async transport; handler class determines durability | Per-stream consumer task; process-wide and critical/default reserved semaphores | Serial default preserves in-process stream order. Pending recovery, in-place retry and ACK retry preserve one-stream order. Redis consumer groups do not by themselves prove cross-process handler completion order. |
+| `aitos.market_data.persistence_sink.CanonicalMarketDataPersistenceSink._persist_before_ack` / `_worker` / `_persist_batch` | Durable async | Bounded queue capacity 10,000; worker batches by event type | Redis handler waits for each event's completion future. Queue full or write failure raises to the handler, so source event is not ACKed. ACK follows successful required ClickHouse writes. Graceful shutdown drains the writer; timeout/drop counters are exposed. |
+| `aitos.market_data.deep_orderbook_collector.DeepOrderBookCollector._produce` / `_write` | Durable async | Bounded queue capacity 20,000; homogeneous table batches up to configured batch size (default 250) | Failed table group retries independently; already committed groups are not replayed. Stop drains within configured shutdown timeout and counts any remaining drops. |
+| `aitos.intelligence.scanner.OpportunityScanner._record_funnel` / `_run_funnel_persistence` | Authoritative ledger: durable async; optional funnel projection: optional async | Funnel projection queue capacity 4,096; SQLite work moved to thread | The authoritative decision-outcome ledger is still awaited before returning; only the secondary directional-funnel projection is queued. Queue occupancy, wait, processing and errors are exposed. |
+| `aitos.intelligence.scanner.OpportunityScanner._evaluate_adl_shadow` and research/learning consumers | Optional async | Separate Redis consumer groups / bounded background workers | Must not occupy reserved critical consumer capacity or delay market-state updates; durable learning writes retain their own retry/commit contract. |
+
+## Known synchronization/resource inventory
+
+| Resource | Capacity / scope | Owner and producer → consumer | Contract |
+|---|---|---|---|
+| Managed raw WebSocket queue | `MANAGED_STREAM_QUEUE_SIZE` (source constant; AST report resolves the literal) | `ManagedStreamSet._run` → `ManagedStreamSet.__anext__` | Bounded; overflow and queue wait counted; reconnect marker preserves order-book invalidation. |
+| Gateway queue | 8,192 default | Adapter callbacks → gateway drain worker(s) | Bounded indexed deque; replace only replaceable events; sequence-critical events are not silently evicted. |
+| MarketDataBus local dispatch | 4,096 | Redis-accepted publisher → local dispatch worker | Best effort; queue overflow falls back to Redis durable consumer. |
+| Canonical persistence queue | 10,000 default | Redis market-data handler → persistence worker | Durable completion future gates ACK; full queue rejects source handler for retry. |
+| Deep order-book queue | 20,000 default | Exchange delta producer → ClickHouse batch writer | Durable retries, table-isolated commits, bounded drain at shutdown. |
+| Scanner candidate semaphore | `min(expensive_analysis_concurrency, cpu_worker_budget)` | Candidate batch scheduler → per-symbol scan tasks | Bounds expensive scan fan-out; wait latency is measured. |
+| Scanner CPU process slots | `_SCANNER_CPU_WORKERS` from runtime budget | Scanner feature bundle → process executor | Bounded process work; slot wait, compute and round-trip measured. |
+| Scanner funnel projection queue | 4,096 | Decision callback → SQLite projection worker | Secondary projection only; bounded wait and errors exposed. |
+| Redis consumer semaphores | Process-wide cap plus critical/default reserved budgets | All Redis consumer tasks → handlers | Critical reservation prevents bulk consumers taking every slot; this is per-process only. |
+| Scanner feature-cache locks | Per-symbol `asyncio.Lock` | Concurrent scan requests → feature-bundle calculation | Coalesces duplicate same-symbol work; lock map cardinality/eviction still needs runtime churn measurement. |
+
+## Explicitly unresolved
+
+1. AST inventory still has tens of thousands of unresolved call expressions. Dynamic dispatch, callbacks, decorators, monkey-patching, factories and dependency injection need root-specific review; this table is not a claim that every operation is classified.
+2. Redis consumer-group ordering is only serial within one process/consumer. There is no proven distributed single-active-consumer lease/fencing protocol for stateful same-group handlers. Do not scale those groups horizontally until ordering is enforced or handler idempotency/fencing is demonstrated.
+3. Queue capacities above are source defaults. Runtime occupancy, oldest age, producer/consumer rates, retry pressure, memory cost and shutdown recovery must be sampled under a representative workload before changing limits.
+4. The currently running staging paper image is older than this PR and has severe event-loop lag and stale persisted market data. It cannot validate this inventory or a PR-image soak.
+5. Captured real exchange events with continuous trade/book/kline coverage are not yet available as a contiguous golden replay. Synthetic fixtures and CI benchmark payloads are not production-equivalence evidence.
