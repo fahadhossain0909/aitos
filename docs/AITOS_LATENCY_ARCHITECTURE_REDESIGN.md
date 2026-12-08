@@ -185,13 +185,18 @@ At 08:46 UTC, Docker stats showed `aitos-paper` at 99.46% CPU and 950 MiB / 2 Gi
 
 The position-monitor `LiveStateContextProvider` now reads the immutable per-symbol snapshot and carries its version, symbol, last trade/book event IDs, trace IDs and source timestamps through `MarketContext` and composite providers. The canonical position bridge logs the triggering Event ID beside the snapshot identity. This is observability-only: snapshot metadata is deliberately excluded from `TradeLifecycle.update_price` kwargs, so it does not change exit calculations or risk decisions. A separate acceptance gate is still required to prove that the snapshot used for a position update is not newer than or stale relative to the triggering market event; until then, P1 risk/execution context migration is incomplete.
 
+### F-24 — Manual hot-path and queue ownership inventory added; repository-wide dynamic closure remains open
+
+Added `docs/latency-hot-path-manual-inventory.md` with explicit classifications for the principal WebSocket, gateway, Redis, scanner, position-monitor, persistence and background-work boundaries. It records source-owned queue capacities, producer/consumer ownership, overflow policy, durability/ACK rules, retry and shutdown behavior. This closes the manual classification for the reviewed boundaries only. It does not close the full P0 graph: dynamic call sites, instance-derived capacities, cross-process stateful ordering and runtime queue occupancy still need independent evidence.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
 - [x] Identify the primary WebSocket -> gateway -> Redis -> scanner-feed -> canonical state -> scanner -> decision/risk/execution boundaries.
 - [x] Generate and upload a repository-wide AST inventory of functions, await sites, direct edges and I/O/queue/serialization/logging candidates.
 - [ ] Resolve dynamic/runtime call edges from both live and paper entrypoints and manually classify every hot-path operation; latest artifact reaches 209 functions but still has 35,965 unresolved calls.
-- [ ] Classify every operation as critical synchronous, critical async, optional async or durable async.
+- [x] Manually classify the principal WebSocket/gateway/Redis/scanner/position/persistence boundaries and document queue owner, capacity, producer/consumer, retry, ACK and shutdown semantics in `docs/latency-hot-path-manual-inventory.md`.
+- [ ] Extend that classification to every reachable hot-path operation after resolving dynamic calls and instance-derived capacities; the manual inventory is intentionally not claimed as repository-wide closure.
 - [x] Add AST inventory for Queue, Semaphore, Lock, Event and Condition constructors with source line and capacity expression/value; resolve literal module constants where statically available.
 - [ ] Resolve instance-derived capacity expressions and document each hot-path queue's owner, producers/consumers, retry, ACK and shutdown semantics.
 
