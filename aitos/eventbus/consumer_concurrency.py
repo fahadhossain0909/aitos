@@ -158,6 +158,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         )
                 if last_error is None:
                     break
+                self._handler_failures += 1
                 if attempt + 1 < MAX_DELIVERY_ATTEMPTS:
                     self._retry_events += 1
                     logger.warning(
@@ -183,7 +184,6 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     stream=stream_key,
                     group=group,
                 )
-                self._handler_failures += 1
                 self._last_error = str(last_error)[:500]
                 logger.exception(
                     "event handler failed after in-place retries",
