@@ -187,7 +187,8 @@ Function-level attribution is still blocked: the running image predates the PR's
 - [x] Batch deep order-book delta/checkpoint inserts and drain on graceful shutdown.
 - [x] Inventory the principal ClickHouse insert call sites and classify them by durability before moving additional writers.
 - [ ] Correlate client round-trip with server query log, async insert flush, merge backlog, part creation, disk I/O and query contention.
-- [ ] Benchmark batch sizes/flush windows under representative BTC/LTC trade/depth load.
+- [x] Build a synthetic BTC/LTC mixed trade/depth benchmark sweep across batch sizes and durable async-insert flush windows, with exact row-count verification.
+- [ ] Replay captured exchange events for a representative BTC/LTC workload; synthetic payloads are not acceptance evidence.
 
 ### P4 — Market-data gateway and state
 - [x] Retain bounded ingress, freshness checks, sequence-aware event policy and publication batching in the gateway.
