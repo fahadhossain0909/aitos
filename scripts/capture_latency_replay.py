@@ -167,6 +167,7 @@ def _build_symbol_capture(
                 }
             )
     misaligned_sources = []
+    seed_time = _as_utc_datetime(seed["time"]) if seed is not None else None
     for source_name, source_rows, time_index in (
         ("trade_ticks", trades, "time"),
         ("depth_events", depth, "event_time"),
@@ -174,7 +175,16 @@ def _build_symbol_capture(
     ):
         for index, row in enumerate(source_rows):
             source_time = _as_utc_datetime(row[time_index])
-            if not start <= source_time <= end:
+            # Depth replay must include the contiguous warmup between the
+            # pre-window snapshot and the requested window start. Those rows
+            # are required to reconstruct the book at window start; they are
+            # not out-of-window contamination. All depth rows must still be
+            # strictly newer than the seed and no later than the capture end.
+            if source_name == "depth_events" and seed_time is not None:
+                aligned = seed_time < source_time <= end
+            else:
+                aligned = start <= source_time <= end
+            if not aligned:
                 misaligned_sources.append(
                     {
                         "source": source_name,
