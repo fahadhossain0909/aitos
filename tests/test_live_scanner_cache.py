@@ -446,6 +446,7 @@ async def test_live_cache_publishes_immutable_versioned_snapshot():
     with pytest.raises(FrozenInstanceError):
         second.version = 3
 
+
 @pytest.mark.asyncio
 async def test_immutable_snapshot_detaches_and_freezes_nested_depth_payloads():
     cache = LiveScannerCache(None, ["BTCUSDT"], max_trades=10)
@@ -484,4 +485,3 @@ async def test_immutable_snapshot_detaches_and_freezes_nested_depth_payloads():
     assert state is not None
     assert state.order_book is book
     assert state.order_book.depth_event["reductions"][0]["quantity"] == 1.0
-
