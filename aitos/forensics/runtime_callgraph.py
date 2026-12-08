@@ -56,6 +56,16 @@ class RuntimeCallGraph:
         function = getattr(frame.f_code, "co_qualname", frame.f_code.co_name)
         return f"{module}.{function}"
 
+    def _frame_location(self, frame: FrameType | None) -> str:
+        if frame is None:
+            return "<external>"
+        filename = frame.f_code.co_filename
+        try:
+            relative = str(Path(filename).resolve().relative_to(self.root))
+        except (OSError, ValueError):
+            relative = filename
+        return f"{relative}:{frame.f_lineno}"
+
     def _profile(self, frame: FrameType, event: str, arg: Any) -> None:
         previous = (
             self._previous_sys_profile
@@ -75,6 +85,8 @@ class RuntimeCallGraph:
             else "<external>"
         )
         callee = self._qualified_name(frame)
+        caller_location = self._frame_location(caller_frame)
+        callee_location = self._frame_location(frame)
         try:
             task = asyncio.current_task()
             task_name = task.get_name() if task is not None else "<no-async-task>"
@@ -82,7 +94,15 @@ class RuntimeCallGraph:
             task_name = "<no-async-task>"
         thread_id = threading.get_ident()
         thread_name = threading.current_thread().name
-        key = (caller, callee, thread_id, thread_name, task_name)
+        key = (
+            caller,
+            callee,
+            caller_location,
+            callee_location,
+            thread_id,
+            thread_name,
+            task_name,
+        )
         if key in self._edges or len(self._edges) < self.max_edges:
             self._edges[key] += 1
         else:
@@ -211,6 +231,8 @@ class RuntimeCallGraph:
                 {
                     "caller": caller,
                     "callee": callee,
+                    "caller_location": caller_location,
+                    "callee_location": callee_location,
                     "thread_id": thread_id,
                     "thread_name": thread_name,
                     "asyncio_task": task_name,
@@ -219,6 +241,8 @@ class RuntimeCallGraph:
                 for (
                     caller,
                     callee,
+                    caller_location,
+                    callee_location,
                     thread_id,
                     thread_name,
                     task_name,
