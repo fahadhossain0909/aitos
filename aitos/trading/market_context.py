@@ -325,16 +325,13 @@ async def handle_position_market_event(
                 )
             )
         if (
-            (
-                trade_event
-                and ctx.snapshot_version is not None
-                and (
-                    ctx.snapshot_symbol != symbol
-                    or ctx.snapshot_trade_event_id != event.event_id
-                )
+            trade_event
+            and ctx.snapshot_version is not None
+            and (
+                ctx.snapshot_symbol != symbol
+                or ctx.snapshot_trade_event_id != event.event_id
             )
-            or source_time_mismatch
-        ):
+        ) or source_time_mismatch:
             # Never combine a triggering event with newer or unprovenanced
             # context. Keep the price update itself, but fail closed on
             # contextual features whose source-time alignment is unknown.
