@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from aitos.intelligence.live_scanner import LiveScannerCache
-from aitos.market_data.contracts import MarketEventType, MarketSource
+from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
 from aitos.models.market import OrderBookSnapshot, TradeSide, TradeTick
 
 
@@ -485,3 +485,48 @@ async def test_immutable_snapshot_detaches_and_freezes_nested_depth_payloads():
     assert state is not None
     assert state.order_book is book
     assert state.order_book.depth_event["reductions"][0]["quantity"] == 1.0
+
+
+@pytest.mark.asyncio
+async def test_immutable_snapshot_keeps_trace_identity_at_its_market_version():
+    cache = LiveScannerCache(None, ["BTCUSDT"], max_trades=10)
+    ts = datetime.now(timezone.utc)
+
+    def trade_event(trade_id, event_id, trace_id, event_time):
+        return MarketEvent(
+            event_type=MarketEventType.TRADE,
+            exchange="binance",
+            market="usd_m_futures",
+            symbol="BTCUSDT",
+            event_time=event_time,
+            payload={
+                "trade_id": trade_id,
+                "price": 100.0 + trade_id,
+                "quantity": 1.0,
+                "side": "BUY",
+                "is_buyer_maker": False,
+            },
+            source=MarketSource.WEBSOCKET,
+            event_id=event_id,
+            trace_id=trace_id,
+        )
+
+    first_event = trade_event(1, "trade-event-1", "trace-1", ts)
+    await cache._on_trade_event(first_event)
+    first_snapshot = cache.snapshot_immutable("BTCUSDT")
+    assert first_snapshot is not None
+    assert first_snapshot.last_trade_event_id == "trade-event-1"
+    assert first_snapshot.last_trade_trace_id == "trace-1"
+
+    second_event = trade_event(
+        2, "trade-event-2", "trace-2", ts + timedelta(milliseconds=1)
+    )
+    await cache._on_trade_event(second_event)
+    second_snapshot = cache.snapshot_immutable("BTCUSDT")
+    assert second_snapshot is not None
+    assert second_snapshot.last_trade_event_id == "trade-event-2"
+    assert second_snapshot.last_trade_trace_id == "trace-2"
+
+    # A later market event cannot rewrite the provenance of an earlier scan.
+    assert first_snapshot.last_trade_event_id == "trade-event-1"
+    assert first_snapshot.last_trade_trace_id == "trace-1"
