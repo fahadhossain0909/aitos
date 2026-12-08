@@ -1071,7 +1071,6 @@ async def test_scan_uses_one_immutable_snapshot_even_if_live_cache_advances():
     assert scanner._live_cache.snapshot_immutable("BTCUSDT").version == 2
 
 
-
 def test_scanner_reports_kline_to_live_source_time_skew():
     kline_close = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
     snapshot = SimpleNamespace(
