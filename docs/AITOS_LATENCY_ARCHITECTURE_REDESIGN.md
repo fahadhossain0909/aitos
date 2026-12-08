@@ -194,6 +194,10 @@ Added `docs/latency-hot-path-manual-inventory.md` with explicit classifications 
 
 Added `tests/fixtures/market_data/binance_btcusdt_trade_tail_2026-12-08.json`, a 12-row bounded tail exported read-only from staging `aitos.trade_ticks`. The fixture records its capture window and explicitly labels itself incomplete/non-contiguous; it contains no aligned book snapshot or kline window and is not full strategy-equivalence evidence. A new test replays it through `OrderFlowEngine.ingest_many` and one-trade-at-a-time ingestion, asserting the captured CVD, delta, buy/sell volume, VWAP, imbalance and discrete direction. This is a first real-data trade-flow golden, not a complete AMT/OFI/footprint/liquidity/ATR/MTF/risk replay.
 
+### F-26 — Captured-trade OrderFlow now has independent reference and rolling-eviction parity checks
+
+The BTCUSDT trade-tail replay test now compares the optimized `OrderFlowEngine` against an independent straightforward aggregate reference for buy/sell volume, delta/CVD, buy ratio, aggression, imbalance, VWAP and last price, with numeric tolerances and exact direction equality. A second test feeds the same captured tail through a five-trade rolling window and verifies eviction parity against the reference. This validates OrderFlow/CVD only; it does not certify AMT, OFI, footprint, liquidity, ATR, structure, MTF, direction/risk gates or exchange sequence recovery.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
@@ -249,8 +253,10 @@ Added `tests/fixtures/market_data/binance_btcusdt_trade_tail_2026-12-08.json`, a
 - [x] Compare the cached scanner bundle with the pure reference calculation on deterministic fixture data.
 - [x] Add one bounded real persisted BTCUSDT trade-tail fixture and assert batch-vs-incremental OrderFlow/CVD replay parity; fixture limitations are documented.
 - [ ] Build complete, time-aligned real trade/book/kline replay windows for the full feature and strategy-equivalence suite.
-- [ ] Compare optimized and reference outputs within numeric tolerances; require exact equality for discrete gates/directions.
-- [ ] Test duplicate, late, out-of-order, gap, correction and rolling-window eviction cases.
+- [x] Compare optimized OrderFlow/CVD with an independent reference on the captured trade tail within numeric tolerances; require exact direction equality for this feature.
+- [ ] Extend reference equivalence to AMT, OFI, footprint, liquidity, ATR, market structure, MTF, complete direction gates and risk decisions.
+- [x] Verify OrderFlow rolling-window eviction against the independent reference on the captured trade tail.
+- [ ] Complete duplicate, late, out-of-order, sequence-gap and correction replay cases across all relevant market-state features.
 
 ### P6 — Runtime isolation and acceptance
 - [x] Expose scanner process-pool slot wait, compute and round-trip timing.
