@@ -129,6 +129,42 @@ jobs:
           curl -fsS http://127.0.0.1:7474 >/dev/null
           curl -fsS http://127.0.0.1:8123/ping >/dev/null
           echo "Neo4j HTTP and ClickHouse health checks passed"
+      - name: Run synthetic ClickHouse batch and flush-window benchmark
+        env:
+          CLICKHOUSE_HOST: localhost
+          CLICKHOUSE_PORT: '8123'
+          CLICKHOUSE_USERNAME: aitos_test
+          CLICKHOUSE_PASSWORD: aitos_test_password
+          CLICKHOUSE_DATABASE: aitos
+        run: |
+          mkdir -p tmp
+          python scripts/benchmark_clickhouse_insert_modes.py \
+            --allow-ddl --rows 2000 --batch-sizes 100,500 \
+            --flush-windows-ms 50,100 --workers 2 --timeout 10 \
+            > tmp/clickhouse-insert-benchmark.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(
+              Path("tmp/clickhouse-insert-benchmark.json").read_text()
+          )
+          if len(report["results"]) != 4:
+              raise SystemExit("expected all four batch/flush configurations")
+          for result in report["results"]:
+              expected = result["expected_rows_per_mode"]
+              verified = result["verified_rows"]
+              if any(value != expected for value in verified.values()):
+                  raise SystemExit(f"row-count mismatch: {result}")
+          print("ClickHouse synthetic batch/flush benchmark: 4 configurations verified")
+          PY
+      - name: Upload synthetic ClickHouse benchmark
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clickhouse-insert-benchmark
+          path: tmp/clickhouse-insert-benchmark.json
+          if-no-files-found: warn
       - name: Generate static latency call-graph inventory
         run: |
           mkdir -p tmp
