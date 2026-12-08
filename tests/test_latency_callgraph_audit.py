@@ -335,3 +335,48 @@ def test_callgraph_reports_root_reachable_unresolved_and_dynamic_calls(
     assert summary["root_reachable_dynamic_dispatch_candidates"] == 2
     assert roots["by_root"]["run_paper_trading.main"]["reachable_function_count"] >= 3
     assert roots["by_root"]["run_live_trading.main"]["reachable_function_count"] == 1
+
+
+def test_callgraph_classifies_unresolved_calls_per_paper_and_live_root(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "run_paper_trading.py").write_text(
+        "async def main(worker, client):\n"
+        "    await worker.dispatch()\n"
+        "    await client.execute()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "run_live_trading.py").write_text(
+        "async def main(codec, sink):\n"
+        "    codec.dumps({})\n"
+        "    sink.write(b'x')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+
+    report = audit.collect(["run_paper_trading.py", "run_live_trading.py"])
+    by_root = report["reachable_unresolved_calls_by_root"]
+    paper_classes = {
+        category
+        for call in by_root["run_paper_trading.main"]
+        for category in call["operation_classes"]
+    }
+    live_classes = {
+        category
+        for call in by_root["run_live_trading.main"]
+        for category in call["operation_classes"]
+    }
+
+    assert "dynamic_dispatch_candidate" in paper_classes
+    assert "io_or_network_candidate" in paper_classes
+    assert "serialization_candidate" in live_classes
+    assert "io_or_network_candidate" in live_classes
+    assert all(
+        call["classification_confidence"]
+        == "name_heuristic_requires_source_review"
+        for calls in by_root.values()
+        for call in calls
+    )
+    assert report["summary"]["reachable_unresolved_classified_calls"] == sum(
+        len(calls) for calls in by_root.values()
+    )
