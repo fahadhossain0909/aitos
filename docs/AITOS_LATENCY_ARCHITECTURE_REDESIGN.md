@@ -181,6 +181,10 @@ A second read-only sample at ClickHouse server time 2026-12-08 08:45:19 UTC foun
 
 At 08:46 UTC, Docker stats showed `aitos-paper` at 99.46% CPU and 950 MiB / 2 GiB memory, while Redis was 4.05% CPU and ClickHouse 11.48% CPU. The paper log showed a 12,360 ms event-loop scheduling-lag sample, Redis connection/read timeouts across many consumer groups, and a 37,756 ms persistence batch write for two trade events. The running paper image is still `ghcr.io/fahadhossain0909/aitos@sha256:a465a2f98a14bfed6d00d65d076ebcb73ecc449c29df87ca0b60fced6562db3e`, not the PR image. These observations prove that the old staging runtime remains unhealthy/stale; they do not establish that the current PR fixes it. Do not use these stale persisted events for trading decisions or treat the read-only query as an approved deployment/soak.
 
+### F-23 — Position-monitor context now carries immutable snapshot provenance, but freshness alignment is not yet enforced
+
+The position-monitor `LiveStateContextProvider` now reads the immutable per-symbol snapshot and carries its version, symbol, last trade/book event IDs, trace IDs and source timestamps through `MarketContext` and composite providers. The canonical position bridge logs the triggering Event ID beside the snapshot identity. This is observability-only: snapshot metadata is deliberately excluded from `TradeLifecycle.update_price` kwargs, so it does not change exit calculations or risk decisions. A separate acceptance gate is still required to prove that the snapshot used for a position update is not newer than or stale relative to the triggering market event; until then, P1 risk/execution context migration is incomplete.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
@@ -192,7 +196,9 @@ At 08:46 UTC, Docker stats showed `aitos-paper` at 99.46% CPU and 950 MiB / 2 Gi
 - [ ] Resolve instance-derived capacity expressions and document each hot-path queue's owner, producers/consumers, retry, ACK and shutdown semantics.
 
 ### P1 — Scanner and feature-state redesign
-- [x] Publish deeply immutable, versioned per-symbol market snapshots for scanner feature input capture, including nested depth-event/history payloads; risk/execution consumers still need migration and audit.
+- [x] Publish deeply immutable, versioned per-symbol market snapshots for scanner feature input capture, including nested depth-event/history payloads.
+- [x] Carry immutable snapshot version/event/trace/source-time provenance into position-monitor context and bridge logs without changing exit calculations.
+- [ ] Prove event-to-snapshot identity/freshness alignment for risk and execution consumers before treating contextual features as decision-grade.
 - [x] Carry the WebSocket snapshot version and matching trace/event identity into scanner candidates and rejection/audit metadata; REST fallback candidates do not claim a live snapshot version.
 - [x] Keep live trade/book source-age separate from funding/OI/kline TTL-cache age and expose context-cache p95/oldest age, expired-entry and in-flight metrics.
 - [x] Centralize REST recovery per symbol/resource, coalesce concurrent requests and keep REST values out of canonical live state.
