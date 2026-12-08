@@ -129,6 +129,24 @@ jobs:
           curl -fsS http://127.0.0.1:7474 >/dev/null
           curl -fsS http://127.0.0.1:8123/ping >/dev/null
           echo "Neo4j HTTP and ClickHouse health checks passed"
+      - name: Generate static latency call-graph inventory
+        run: |
+          mkdir -p tmp
+          python scripts/audit_latency_callgraph.py --output tmp/latency-callgraph.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("tmp/latency-callgraph.json").read_text())
+          print(json.dumps(report["summary"], sort_keys=True))
+          PY
+      - name: Upload latency call-graph inventory
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: latency-callgraph-inventory
+          path: tmp/latency-callgraph.json
+          if-no-files-found: error
       - name: Compile Python sources
         run: python -m compileall -q aitos run_live_trading.py run_paper_trading.py
       - name: Check formatting
