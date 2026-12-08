@@ -17,7 +17,7 @@ Exchange/network latency cannot be eliminated. The engineering objective is to b
 3. Mutable state transitions remain ordered per instrument. Concurrency is allowed only across independent symbols or proven append-only/idempotent work.
 4. Durable Redis entries are ACKed only after the required durable operation succeeds. Queue saturation is visible backpressure/retry, never silent loss.
 5. Optional learning, funnel projections and diagnostics do not block market-state ingestion or strategy calculations during normal operation.
-6. No VPS deployment or live execution from this branch. Staging requires exact-head CI, immutable image digest, rollback preflight and paper-only approval.
+6. No production VPS deployment or live execution from this branch. Paper-only staging deployment is authorized after exact-head CI, immutable image digest and rollback preflight.
 
 ## Target topology
 
@@ -314,7 +314,7 @@ The following incremental changes were added after the previous audit; they do n
 - Regression coverage was added for kline gaps, out-of-window source rows and calendar-month interval boundaries.
 - The four Black formatting issues in the runtime callgraph, replay capture and paper acceptance files were corrected. The next observed formatting workflow then passed Black but failed isort in `tests/test_paper_runtime_acceptance.py` and `tests/test_scanner.py`; both import-order corrections have since been committed. The latest formatting workflow also exposed an isort ordering issue in `tests/test_scanner.py`; its standard-library and local import order has now been corrected. A fresh exact-head CI result is still required.
 
-The remaining unchecked P0–P6 items below stay open until their code, regression tests and required runtime evidence are independently verified. No production or VPS deployment is authorized by these changes.
+The remaining unchecked P0–P6 items below stay open until their code, regression tests and required runtime evidence are independently verified. Paper-only staging deployment is authorized by the user, but remains gated on exact-head CI, immutable image digest and rollback preflight. Production deployment and live execution remain out of scope.
 
 ### Execution update — 2026-12-08 follow-up
 
