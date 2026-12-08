@@ -131,6 +131,10 @@ The first real-Redis recovery run exposed that the consumer concurrency installe
 
 Added `scripts/audit_latency_callgraph.py` to enumerate Python functions, await sites, direct in-repository call edges, unresolved calls, and likely I/O/serialization/queue/logging operations across exchange, market-data, eventbus, intelligence, trading and execution packages. This is a reproducible static inventory aid, not a complete dynamic call graph: runtime dispatch, decorators, injected dependencies and monkey-patching still require manual review. Its generated report must be attached to the architecture audit before the P0 checklist can be marked complete.
 
+### F-13 — Frozen snapshot envelope retained mutable nested depth payloads
+
+The versioned `LiveMarketSnapshot` envelope and its `OrderBookSnapshot` dataclass were frozen, but nested `depth_event` mappings and the depth-attribution history still referenced mutable dictionaries/lists. A consumer could therefore mutate data visible to another consumer or to the canonical state owner despite the frozen outer dataclass. The snapshot boundary now freezes detached nested payload copies using the shared JSON-compatible `freeze_value` contract. Regression coverage asserts that nested mapping/list writes fail and that the caller-owned source book and canonical cache remain unchanged. Order-flow features and trade ticks are already frozen value objects.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
@@ -140,7 +144,7 @@ Added `scripts/audit_latency_callgraph.py` to enumerate Python functions, await 
 - [ ] Document every queue's capacity, owner, producers/consumers, retry, ACK and shutdown semantics.
 
 ### P1 — Scanner and feature-state redesign
-- [x] Publish immutable, versioned per-symbol market snapshots for scanner feature input capture; risk/execution consumers still need migration and audit.
+- [x] Publish deeply immutable, versioned per-symbol market snapshots for scanner feature input capture, including nested depth-event/history payloads; risk/execution consumers still need migration and audit.
 - [x] Carry the WebSocket snapshot version into scanner candidates and rejection/audit metadata; REST fallback candidates do not claim a live snapshot version.
 - [x] Keep live trade/book source-age separate from funding/OI/kline TTL-cache age and expose context-cache p95/oldest age, expired-entry and in-flight metrics.
 - [x] Centralize REST recovery per symbol/resource, coalesce concurrent requests and keep REST values out of canonical live state.
