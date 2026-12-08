@@ -229,14 +229,13 @@ def main() -> int:
     parser.add_argument("--batch-sizes", type=_parse_int_list)
     parser.add_argument("--flush-windows-ms", type=_parse_int_list)
     parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("--timeout", type=float, default=30.0)
     args = parser.parse_args()
 
     if not args.allow_ddl:
         parser.error("refusing to create benchmark tables without --allow-ddl")
-    if min(args.rows, args.batch_size, args.workers, args.rounds) < 1:
-        parser.error("rows, batch-size, workers and rounds must all be positive")
+    if min(args.rows, args.batch_size, args.workers) < 1:
+        parser.error("rows, batch-size and workers must all be positive")
     if args.timeout <= 0:
         parser.error("timeout must be positive")
 
@@ -267,7 +266,7 @@ def main() -> int:
         for index, (batch_size, flush_window_ms) in enumerate(
             product(batch_sizes, flush_windows)
         ):
-            rows = max(args.rows, args.rounds * batch_size)
+            rows = args.rows
             bulk_table = f"aitos_latency_bulk_{suffix}_{index}"
             async_table = f"aitos_latency_async_{suffix}_{index}"
             tables = [bulk_table, async_table]
