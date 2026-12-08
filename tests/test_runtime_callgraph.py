@@ -90,12 +90,16 @@ def test_runtime_callgraph_reports_live_queue_capacity_and_owner(tmp_path):
             self.slots = asyncio.Semaphore(3)
 
     owner = QueueOwner()
+    original_queue_init = asyncio.Queue.__init__
+    original_semaphore_init = asyncio.Semaphore.__init__
 
     async def invoke():
         await owner.ingress.put("event")
         assert owner.ingress.qsize() == 1
 
     run_profiled(invoke(), callgraph_path=output)
+    assert asyncio.Queue.__init__ is original_queue_init
+    assert asyncio.Semaphore.__init__ is original_semaphore_init
     report = json.loads(output.read_text(encoding="utf-8"))
     queues = [
         item
