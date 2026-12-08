@@ -6,11 +6,14 @@ adds overhead to Python call dispatch.
 """
 from __future__ import annotations
 
+import asyncio
+import cProfile
 import json
 import sys
 import threading
 import time
 from collections import Counter
+from contextlib import nullcontext
 from pathlib import Path
 from types import FrameType
 from typing import Any
@@ -106,3 +109,34 @@ class RuntimeCallGraph:
             json.dumps(report, indent=2, sort_keys=True) + "\\n",
             encoding="utf-8",
         )
+
+
+
+def run_profiled(
+    coroutine: Any,
+    *,
+    cpu_profile_path: str | Path | None = None,
+    callgraph_path: str | Path | None = None,
+) -> None:
+    """Run one async runtime with opt-in event-loop CPU and call-edge profiles."""
+    if not cpu_profile_path and not callgraph_path:
+        asyncio.run(coroutine)
+        return
+
+    profiler = cProfile.Profile() if cpu_profile_path else None
+    if profiler is not None:
+        profiler.enable()
+    context = (
+        RuntimeCallGraph(callgraph_path)
+        if callgraph_path
+        else nullcontext()
+    )
+    try:
+        with context:
+            asyncio.run(coroutine)
+    finally:
+        if profiler is not None:
+            profiler.disable()
+            output = Path(cpu_profile_path)
+            output.parent.mkdir(parents=True, exist_ok=True)
+            profiler.dump_stats(str(output))
