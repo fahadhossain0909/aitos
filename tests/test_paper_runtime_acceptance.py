@@ -316,7 +316,6 @@ def test_stack_summary_extracts_current_event_loop_frames(tmp_path):
     ]
 
 
-
 def test_cpu_profile_summary_reports_function_level_cpu_cost(tmp_path):
     profile_path = tmp_path / "runtime.prof"
 
