@@ -302,9 +302,7 @@ async def test_kline_bridge_fails_closed_for_unprovenanced_composite_context():
                         order_flow=live_features, source="historical_composite"
                     )
 
-            provider = CompositeContextProvider(
-                _Provider(), UnversionedProvider()
-            )
+            provider = CompositeContextProvider(_Provider(), UnversionedProvider())
             return provider.get_context(symbol)
 
     lifecycle = _Lifecycle()
