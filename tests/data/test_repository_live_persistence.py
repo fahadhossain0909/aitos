@@ -278,3 +278,56 @@ async def test_insert_rows_records_query_id_property_summaries():
     metrics = repo.insert_latency_snapshot()
     assert metrics["trade_ticks"]["last_query_id"] == "property-query-42"
     assert metrics["trade_ticks"]["recent_insert_correlations"][0]["query_id"] == "property-query-42"
+
+
+
+@pytest.mark.asyncio
+async def test_server_insert_latency_snapshot_correlates_query_and_flush_logs():
+    class ServerLogClient:
+        def __init__(self):
+            self.calls = []
+
+        async def query(self, sql, parameters):
+            self.calls.append((sql, parameters))
+            if "FROM system.asynchronous_insert_log" in sql:
+                return SimpleNamespace(
+                    result_rows=[("query-1", "flush-1", "Ok", 2, "")]
+                )
+            if "flush_ids:Array(String)" in sql:
+                return SimpleNamespace(result_rows=[("flush-1", 1.25, 0)])
+            return SimpleNamespace(result_rows=[("query-1", 4.5, 2, 0)])
+
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = ServerLogClient()
+    repo._conn_params = {"database": "aitos"}
+    repo._insert_query_ids = {"trade_ticks": deque(["query-1"])}
+
+    metrics = await repo.insert_server_latency_snapshot()
+
+    assert len(repo._client.calls) == 3
+    assert metrics["trade_ticks"]["status"] == "correlated"
+    assert metrics["trade_ticks"]["client_query_ids"] == ["query-1"]
+    assert metrics["trade_ticks"]["source_query_rows"] == [
+        {
+            "query_id": "query-1",
+            "query_duration_ms": 4.5,
+            "written_rows": 2,
+            "exception_code": 0,
+        }
+    ]
+    assert metrics["trade_ticks"]["async_insert_rows"] == [
+        {
+            "query_id": "query-1",
+            "flush_query_id": "flush-1",
+            "status": "Ok",
+            "rows": 2,
+            "exception": "",
+        }
+    ]
+    assert metrics["trade_ticks"]["flush_query_rows"] == [
+        {
+            "query_id": "flush-1",
+            "query_duration_ms": 1.25,
+            "exception_code": 0,
+        }
+    ]
