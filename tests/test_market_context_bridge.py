@@ -251,3 +251,73 @@ async def test_position_bridge_skips_newer_snapshot_features_for_older_trade_eve
     assert kwargs["order_flow"] is None
     assert kwargs["liquidity_events"] == ()
     assert kwargs["liquidity_levels"] == ()
+
+
+@pytest.mark.asyncio
+async def test_kline_bridge_skips_context_when_snapshot_is_newer_than_source_event():
+    live_features = object()
+
+    class VersionedProvider:
+        def get_context(self, symbol: str) -> MarketContext:
+            return MarketContext(
+                order_flow=live_features,
+                source="live_state",
+                snapshot_version=10,
+                snapshot_symbol=symbol,
+                snapshot_trade_source_at="2026-12-08T10:00:02+00:00",
+                snapshot_book_source_at="2026-12-08T10:00:01+00:00",
+                source_time_complete=True,
+            )
+
+    lifecycle = _Lifecycle()
+    event = Event(
+        topic="market.kline.BTCUSDT.1m",
+        event_id="kline-1",
+        payload={
+            "symbol": "BTCUSDT",
+            "close": 65000.0,
+            "event_time": "2026-12-08T10:00:00+00:00",
+        },
+        source_module="test",
+    )
+
+    consumed = await handle_position_market_event(lifecycle, VersionedProvider(), event)
+
+    assert consumed is True
+    assert lifecycle.updates[0][1] == 65000.0
+    assert lifecycle.updates[0][2]["order_flow"] is None
+    assert lifecycle.updates[0][2]["liquidity_events"] == ()
+
+
+@pytest.mark.asyncio
+async def test_kline_bridge_fails_closed_for_unprovenanced_composite_context():
+    live_features = object()
+
+    class CompositeProvider:
+        def get_context(self, symbol: str) -> MarketContext:
+            class UnversionedProvider:
+                def get_context(self, _symbol: str) -> MarketContext:
+                    return MarketContext(
+                        order_flow=live_features, source="historical_composite"
+                    )
+
+            return CompositeContextProvider(_Provider(), UnversionedProvider()).get_context(
+                symbol
+            )
+
+    lifecycle = _Lifecycle()
+    event = Event(
+        topic="market.kline.BTCUSDT.1m",
+        event_id="kline-2",
+        payload={
+            "symbol": "BTCUSDT",
+            "close": 65001.0,
+            "event_time": "2026-12-08T10:00:03+00:00",
+        },
+        source_module="test",
+    )
+
+    await handle_position_market_event(lifecycle, CompositeProvider(), event)
+
+    assert lifecycle.updates[0][1] == 65001.0
+    assert lifecycle.updates[0][2]["order_flow"] is None
