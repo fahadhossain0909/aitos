@@ -133,3 +133,45 @@ def test_callgraph_resolves_module_constant_queue_capacity(tmp_path, monkeypatch
 
     assert resources[0]["capacity_expression"] == "QUEUE_LIMIT"
     assert resources[0]["capacity_value"] == 32
+
+
+def test_callgraph_includes_optional_application_lifecycle_roots(tmp_path, monkeypatch):
+    (tmp_path / "run_paper_trading.py").write_text(
+        "async def main():\\n    return None\\n", encoding="utf-8"
+    )
+    (tmp_path / "run_live_trading.py").write_text(
+        "async def main():\\n    return None\\n", encoding="utf-8"
+    )
+    app = tmp_path / "aitos"
+    app.mkdir()
+    (app / "app.py").write_text(
+        "async def build_system():\\n"
+        "    await initialize_all()\\n"
+        "async def initialize_all():\\n"
+        "    await run_scan_and_trade_cycle()\\n"
+        "async def run_scan_and_trade_cycle():\\n"
+        "    await shutdown_all()\\n"
+        "async def shutdown_all():\\n"
+        "    return None\\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+
+    report = audit.collect(
+        ["run_paper_trading.py", "run_live_trading.py", "aitos"]
+    )
+
+    roots = report["root_reachability"]
+    assert {
+        "aitos.app.build_system",
+        "aitos.app.initialize_all",
+        "aitos.app.run_scan_and_trade_cycle",
+        "aitos.app.shutdown_all",
+    } <= set(roots["requested_roots"])
+    assert roots["missing_roots"] == []
+    assert {
+        "aitos.app.build_system",
+        "aitos.app.initialize_all",
+        "aitos.app.run_scan_and_trade_cycle",
+        "aitos.app.shutdown_all",
+    } <= set(roots["reachable_functions"])
