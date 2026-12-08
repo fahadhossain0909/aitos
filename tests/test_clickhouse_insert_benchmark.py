@@ -323,7 +323,7 @@ def test_async_flush_audit_rejects_missing_flush_query_ids():
 def test_async_flush_audit_rejects_missing_flush_query_log_rows():
     class FakeClient:
         def query(self, _sql, *, parameters):
-            if "asynchronous_insert_log" in _sql:
+            if "groupUniqArray(flush_query_id)" in _sql:
                 return type(
                     "Result",
                     (),
