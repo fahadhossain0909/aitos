@@ -531,7 +531,9 @@ class EventBus(AITOSModule):
                     "EventBus shutdown left consumers pending after forced disconnect",
                     extra={"aitos_extra": {"pending_consumer_tasks": len(pending)}},
                 )
-            await asyncio.gather(*waiters, return_exceptions=True)
+            completed_waiters = [waiter for waiter in waiters if waiter.done()]
+            if completed_waiters:
+                await asyncio.gather(*completed_waiters, return_exceptions=True)
         self._subscriptions.clear()
         logger.info("EventBus shut down")
 
