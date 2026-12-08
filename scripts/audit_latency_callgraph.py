@@ -581,7 +581,9 @@ def collect(paths: list[str]) -> dict[str, object]:
             "external_call_candidates": len(external_call_candidates),
             "dynamic_dispatch_candidates": len(dynamic_dispatch_candidates),
             "reachable_unresolved_calls": len(reachable_unresolved_calls),
-            "reachable_unresolved_classified_calls": len(reachable_unresolved_classified),
+            "reachable_unresolved_classified_calls": len(
+                reachable_unresolved_classified
+            ),
             "unresolved_resource_capacities": sum(
                 1
                 for module in modules.values()
