@@ -6,9 +6,11 @@ This is intentionally separate from the Redis connection pool (`REDIS_MAX_CONNEC
 
 ## Ordering model
 
-The EventBus now uses **one ordered worker per discovered Redis Stream**. Workers for different streams may process concurrently, but a worker never processes two entries from the same stream at the same time. This keeps per-symbol market-state ordering intact while allowing independent symbols to make progress in parallel.
+The EventBus creates **one stream worker per discovered Redis Stream per EventBus subscription process**. With `max_in_flight=1` (the default), that worker processes one entry at a time and preserves handler completion order for that stream. Different streams may progress concurrently. Stateful per-symbol market-state handlers must keep `max_in_flight=1`; increasing it allows same-stream entries to execute concurrently and is appropriate only for handlers whose writes are append-only/idempotent and do not depend on event order.
 
-Concurrency is bounded by `REDIS_CONSUMER_CONCURRENCY` with a semaphore around handler execution. Pending-message reclamation uses the same bound for durable consumers; live-only subscriptions continue to skip pending reclaim.
+This is a process-local guarantee, not a distributed lock. If multiple application processes subscribe to the same Redis consumer group, Redis may distribute entries to different consumer identities and their handlers can complete out of order. Do not run multiple active replicas for an order-sensitive group until a single-active-consumer lease, deterministic symbol partitioning, or an equivalent distributed sequencing contract is implemented and tested. Redis PEL reclaim/retry ordering protects a single worker's delivery sequence; it does not create cross-process completion ordering.
+
+Concurrency is bounded by `REDIS_CONSUMER_CONCURRENCY` with class-reserved and process-wide semaphores. Pending-message reclamation uses the same bound for durable consumers; live-only subscriptions continue to skip pending reclaim.
 
 ## Tuning
 
