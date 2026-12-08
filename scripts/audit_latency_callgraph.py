@@ -494,6 +494,39 @@ def collect(paths: list[str]) -> dict[str, object]:
         item for item in dynamic_dispatch_candidates if item["source"] in reachable
     ]
 
+    def classify_unresolved(item: dict[str, object]) -> dict[str, object]:
+        call = str(item["call"]).lower()
+        classes = []
+        if any(marker in call for marker in IO_MARKERS):
+            classes.append("io_or_network_candidate")
+        if any(marker in call for marker in SERIAL_MARKERS):
+            classes.append("serialization_candidate")
+        if any(marker in call for marker in LOCK_MARKERS):
+            classes.append("queue_or_synchronization_candidate")
+        if any(marker in call for marker in LOG_MARKERS):
+            classes.append("logging_candidate")
+        if item.get("dynamic_dispatch_candidate"):
+            classes.append("dynamic_dispatch_candidate")
+        if not classes:
+            classes.append("unresolved_external_or_injected_call")
+        return {
+            **item,
+            "operation_classes": classes,
+            "classification_confidence": "name_heuristic_requires_source_review",
+        }
+
+    reachable_unresolved_classified = [
+        classify_unresolved(item) for item in reachable_unresolved_calls
+    ]
+    unresolved_by_root = {
+        root: [
+            classify_unresolved(item)
+            for item in unresolved
+            if item["source"] in functions
+        ]
+        for root, functions in reachable_by_root.items()
+    }
+
     return {
         "schema_version": 1,
         "scope": paths,
@@ -545,6 +578,8 @@ def collect(paths: list[str]) -> dict[str, object]:
             "unresolved_calls": len(unresolved),
             "external_call_candidates": len(external_call_candidates),
             "dynamic_dispatch_candidates": len(dynamic_dispatch_candidates),
+            "reachable_unresolved_calls": len(reachable_unresolved_calls),
+            "reachable_unresolved_classified_calls": len(reachable_unresolved_classified),
             "unresolved_resource_capacities": sum(
                 1
                 for module in modules.values()
