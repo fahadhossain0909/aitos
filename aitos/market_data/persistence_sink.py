@@ -89,6 +89,7 @@ class CanonicalMarketDataPersistenceSink:
         self._subscriptions: list[Subscription] = []
         self._workers: list[asyncio.Task] = []
         self._last_book_persist: dict[str, datetime] = {}
+        self._pending_book_persist: dict[str, str] = {}
         self._processed = 0
         self._errors = 0
         self._rejected = 0
@@ -151,8 +152,9 @@ class CanonicalMarketDataPersistenceSink:
                 break
             else:
                 if isinstance(item, tuple) and len(item) == 2:
-                    _, completion = item
+                    event, completion = item
                     self._queue_enqueued_at.pop(id(completion), None)
+                    self._finalize_book_snapshot(event, persisted=False)
                     if not completion.done():
                         completion.cancel()
                 self._shutdown_dropped += 1
@@ -202,13 +204,13 @@ class CanonicalMarketDataPersistenceSink:
                 return
             now = datetime.now(timezone.utc)
             previous = self._last_book_persist.get(event.symbol)
+            pending_event_id = self._pending_book_persist.get(event.symbol)
             if (
                 previous is not None
                 and (now - previous).total_seconds() < self._book_interval
-            ):
+            ) or pending_event_id is not None:
                 self._filtered += 1
                 return
-            self._last_book_persist[event.symbol] = now
         else:
             self._filtered += 1
             return
@@ -216,6 +218,10 @@ class CanonicalMarketDataPersistenceSink:
         try:
             self._queue.put_nowait((event, completion))
             self._queue_enqueued_at[id(completion)] = asyncio.get_running_loop().time()
+            if event.event_type is MarketEventType.BOOK_SNAPSHOT:
+                # Throttle competing snapshots while this one is in flight,
+                # but mark it persisted only after the durable batch succeeds.
+                self._pending_book_persist[event.symbol] = event.event_id
         except asyncio.QueueFull:
             # Fail the Redis handler so the source entry is retried/DLQ'd, never ACKed.
             self._rejected += 1
@@ -263,6 +269,14 @@ class CanonicalMarketDataPersistenceSink:
             # Telemetry must never interfere with the durable persistence path.
             pass
         return completion
+
+    def _finalize_book_snapshot(self, event: MarketEvent, *, persisted: bool) -> None:
+        if event.event_type is not MarketEventType.BOOK_SNAPSHOT:
+            return
+        if self._pending_book_persist.get(event.symbol) == event.event_id:
+            self._pending_book_persist.pop(event.symbol, None)
+        if persisted:
+            self._last_book_persist[event.symbol] = datetime.now(timezone.utc)
 
     def _pending_queue_depth(self) -> int:
         return self._queue.qsize()
@@ -315,6 +329,8 @@ class CanonicalMarketDataPersistenceSink:
                     failure = RuntimeError(
                         "persistence worker cancelled before durable completion"
                     )
+                    for cancelled_event in batch:
+                        self._finalize_book_snapshot(cancelled_event, persisted=False)
                     for future in completions:
                         if not future.done():
                             future.set_exception(failure)
@@ -329,6 +345,8 @@ class CanonicalMarketDataPersistenceSink:
                         self._failed_completion_samples_ms.append(
                             max(0.0, completed_at - queued_at) * 1000.0
                         )
+                    for failed_event in batch:
+                        self._finalize_book_snapshot(failed_event, persisted=False)
                     for future in completions:
                         if not future.done():
                             future.set_exception(exc)
@@ -355,6 +373,8 @@ class CanonicalMarketDataPersistenceSink:
                         )
                     self._processed += len(batch)
                     self._batches += 1
+                    for persisted_event in batch:
+                        self._finalize_book_snapshot(persisted_event, persisted=True)
                     for future in completions:
                         if not future.done():
                             future.set_result(None)
@@ -365,6 +385,8 @@ class CanonicalMarketDataPersistenceSink:
                 failure = RuntimeError(
                     "persistence worker cancelled before durable completion"
                 )
+                for cancelled_event in batch:
+                    self._finalize_book_snapshot(cancelled_event, persisted=False)
                 for future in completions:
                     if not future.done():
                         future.set_exception(failure)
