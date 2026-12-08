@@ -309,6 +309,8 @@ def test_callgraph_reports_root_reachable_unresolved_and_dynamic_calls(
 ):
     (tmp_path / "run_paper_trading.py").write_text(
         "class Worker:\\n"
+        "    def __init__(self):\\n"
+        "        return None\\n"
         "    async def run(self):\\n"
         "        await self.injected_handler()\\n"
         "        await self.local_handler()\\n"
