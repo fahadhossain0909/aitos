@@ -41,6 +41,7 @@ def _build_symbol_capture(
     depth_rows: list[tuple[Any, ...]],
     kline_rows: list[tuple[Any, ...]],
     seed_rows: list[tuple[Any, ...]],
+    limit: int,
 ) -> dict[str, Any]:
     trades = [
         {
@@ -111,6 +112,15 @@ def _build_symbol_capture(
         )
         if not present
     ]
+    truncated_sources = [
+        name
+        for name, count in (
+            ("trade_ticks", len(trades)),
+            ("depth_events", len(depth)),
+            ("market_ohlcv", len(klines)),
+        )
+        if count >= limit
+    ]
     return {
         "symbol": symbol,
         "window": {"start": start.isoformat(), "end": end.isoformat()},
@@ -122,8 +132,11 @@ def _build_symbol_capture(
             "book_seed": 1 if seed else 0,
         },
         "missing_sources": missing_sources,
+        "truncated_sources": truncated_sources,
         "depth_sequence_gaps": sequence_gaps,
-        "complete_for_replay": not missing_sources and not sequence_gaps,
+        "complete_for_replay": (
+            not missing_sources and not truncated_sources and not sequence_gaps
+        ),
         "book_seed": seed,
         "trade_ticks": trades,
         "depth_events": depth,
@@ -219,6 +232,7 @@ async def capture(
             _rows(depth_result),
             _rows(kline_result),
             seed_rows,
+            limit,
         )
     return {
         "schema_version": 1,
