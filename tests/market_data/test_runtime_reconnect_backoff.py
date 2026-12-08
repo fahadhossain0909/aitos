@@ -29,6 +29,7 @@ def test_stream_state_is_per_stream():
     assert books["errors"] == 1
     assert set(runtime._stream_telemetry) == {"trades", "orderbook"}
 
+
 @pytest.mark.asyncio
 async def test_reconnect_sleep_uses_bounded_jitter_and_reports_actual_delay(
     monkeypatch,
@@ -70,4 +71,3 @@ async def test_reconnect_sleep_uses_bounded_jitter_and_reports_actual_delay(
     assert observed_delays == [1.2]
     assert state["last_reconnect_delay_seconds"] == 1.2
     assert state["consecutive_failures"] == 1
-
