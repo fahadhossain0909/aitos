@@ -303,3 +303,14 @@ The async repository insert path previously captured a query ID only when `summa
 - Exact-head CI is fully green; skipped/unrun workflows are not passes.
 - Staging image digest matches the validated commit and a rollback image is available.
 - Paper-only soak passes strict runtime/data/latency gates. Live execution is out of scope.
+
+## Implementation updates — 2026-12-08
+
+The following incremental changes were added after the previous audit; they do not close the remaining runtime acceptance gates by themselves.
+
+- `scripts/audit_latency_callgraph.py` now resolves side-effect-free arithmetic expressions used by module-level and `self` queue-capacity assignments (addition, subtraction, multiplication, division, floor division, modulo and unary signs). Regression tests cover computed module and instance capacities. Environment/config-derived capacities remain unresolved until their runtime configuration is observed; the inventory must not substitute a default for an actual runtime value.
+- `scripts/capture_latency_replay.py` now validates that captured trade, depth and kline timestamps are within the requested window, verifies contiguous kline intervals (including calendar-month intervals), and records kline gaps and source-time misalignment as replay blockers.
+- Regression coverage was added for kline gaps, out-of-window source rows and calendar-month interval boundaries.
+- The four Black formatting issues in the runtime callgraph, replay capture and paper acceptance files were corrected. The next observed formatting workflow then passed Black but failed isort in `tests/test_paper_runtime_acceptance.py` and `tests/test_scanner.py`; both import-order corrections have since been committed. A fresh exact-head CI result is still required.
+
+The remaining unchecked P0–P6 items below stay open until their code, regression tests and required runtime evidence are independently verified. No production or VPS deployment is authorized by these changes.
