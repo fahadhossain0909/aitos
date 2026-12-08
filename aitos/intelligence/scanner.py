@@ -1778,10 +1778,7 @@ class OpportunityScanner(AITOSModule):
                 or f"feature:{symbol.upper()}:{time.time_ns()}"
             )
             trace_event_id = _ACTIVE_SCAN_EVENT_ID.get() or (
-                (
-                    live_snapshot.last_trade_event_id
-                    or live_snapshot.last_book_event_id
-                )
+                (live_snapshot.last_trade_event_id or live_snapshot.last_book_event_id)
                 if live_snapshot is not None
                 else None
             )
