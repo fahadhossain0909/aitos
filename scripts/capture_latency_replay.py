@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import calendar
 import json
 import os
 from datetime import datetime, timezone
@@ -45,13 +46,20 @@ def _as_utc_datetime(value: Any) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def _timeframe_delta(timeframe: str) -> timedelta:
-    value = timeframe.strip().lower()
+def _next_kline_time(previous: datetime, timeframe: str) -> datetime:
+    value = timeframe.strip()
     if len(value) < 2 or not value[:-1].isdigit():
         raise ValueError(f"unsupported kline timeframe: {timeframe!r}")
     amount = int(value[:-1])
     if amount < 1:
         raise ValueError(f"unsupported kline timeframe: {timeframe!r}")
+    unit = value[-1]
+    if unit == "M":
+        month_index = previous.year * 12 + previous.month - 1 + amount
+        year, month_zero = divmod(month_index, 12)
+        month = month_zero + 1
+        day = min(previous.day, calendar.monthrange(year, month)[1])
+        return previous.replace(year=year, month=month, day=day)
     units = {
         "s": timedelta(seconds=amount),
         "m": timedelta(minutes=amount),
@@ -59,9 +67,9 @@ def _timeframe_delta(timeframe: str) -> timedelta:
         "d": timedelta(days=amount),
         "w": timedelta(weeks=amount),
     }
-    if value[-1] not in units:
+    if unit not in units:
         raise ValueError(f"unsupported kline timeframe: {timeframe!r}")
-    return units[value[-1]]
+    return previous + units[unit]
 
 
 def _build_symbol_capture(
@@ -145,18 +153,17 @@ def _build_symbol_capture(
         if not present
     ]
     kline_gaps = []
-    expected_kline_delta = _timeframe_delta(timeframe)
     kline_times = [_as_utc_datetime(row["time"]) for row in klines]
     for index, (previous, current) in enumerate(zip(kline_times, kline_times[1:])):
-        actual_delta = current - previous
-        if actual_delta != expected_kline_delta:
+        expected = _next_kline_time(previous, timeframe)
+        if current != expected:
             kline_gaps.append(
                 {
                     "index": index + 1,
                     "previous_time": previous.isoformat(),
                     "current_time": current.isoformat(),
-                    "expected_delta_seconds": expected_kline_delta.total_seconds(),
-                    "actual_delta_seconds": actual_delta.total_seconds(),
+                    "expected_next_time": expected.isoformat(),
+                    "actual_delta_seconds": (current - previous).total_seconds(),
                 }
             )
     misaligned_sources = []
