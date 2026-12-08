@@ -132,7 +132,9 @@ class FunctionScan(ast.NodeVisitor):
                     "line": node.lineno,
                     "kind": resource_kind,
                     "capacity_expression": (
-                        ast.unparse(capacity_node) if capacity_node is not None else None
+                        ast.unparse(capacity_node)
+                        if capacity_node is not None
+                        else None
                     ),
                     "capacity_value": capacity_value,
                 }
