@@ -147,6 +147,14 @@ Stream reconnects used exponential backoff but identical tasks/instances could r
 
 The scanner captured an immutable live-market snapshot and its version, but later read trace/event IDs from the mutable live cache when recording feature provenance. A market event arriving during feature calculation could therefore attach a newer event's trace identity to a candidate calculated from an older snapshot version. Trace and event IDs now travel inside the immutable snapshot and the scanner reads provenance from that same snapshot. Regression coverage confirms later events cannot rewrite an earlier snapshot's identity.
 
+### F-17 — Existing staging paper runtime is single-thread CPU-bound and is not running this PR
+
+A read-only staging baseline found the running `aitos-paper` container on image `sha256:a465a2f98a14bfed6d00d65d076ebcb73ecc449c29df87ca0b60fced6562db3e`, not the current PR image. The container used about 103% CPU; its main `python3` thread alone used about 99.8% CPU (24 threads total). The container had a 2 GiB memory limit but no Docker CPU quota, and cgroup telemetry showed zero throttled periods/time. Host memory pressure was low and root disk usage was about 70%, so the evidence does not point to memory pressure, disk exhaustion, or CPU quota throttling.
+
+In two short log samples, event-loop scheduling lag repeatedly reached roughly 4.6–12 seconds, Redis connection timeouts occurred across many stream consumers, one Binance trade WebSocket hit a keepalive ping timeout, and ClickHouse trade writes took about 39–41 seconds for batches of only 5–7 rows. The health/metrics HTTP ports accepted TCP connections but HTTP requests reset or timed out. This strongly indicates a CPU-bound synchronous path on the paper process's event-loop thread; Redis and ClickHouse delays may be downstream effects, not proven server-side bottlenecks.
+
+Function-level attribution is still blocked: the running image predates the PR's faulthandler stall-stack instrumentation, `py-spy` and `gdb` are absent, and host `perf_event_paranoid=4` prevents unprivileged perf sampling. No sudo access, deployment, restart, or live-trading action was used. A function-level profile and soak must be performed only after the PR image is approved for staging or temporary privileged profiling is explicitly authorized.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
@@ -197,7 +205,8 @@ The scanner captured an immutable live-market snapshot and its version, but late
 
 ### P6 — Runtime isolation and acceptance
 - [x] Expose scanner process-pool slot wait, compute and round-trip timing.
-- [ ] Profile Paper, scanner, Redis, ClickHouse, learning and maintenance CPU/memory/I/O separately.
+- [x] Collect a read-only staging baseline for paper CPU/thread usage, cgroup throttling, event-loop lag, Redis timeouts, ClickHouse write latency, and health-endpoint responsiveness; the baseline is on an older image, not the PR image.
+- [ ] Attribute the hot Python thread to an exact function and profile Paper, scanner, Redis, ClickHouse, learning and maintenance CPU/memory/I/O separately.
 - [ ] Measure event-loop lag, scheduler delay, Redis RTT vs server execution, ClickHouse insert/merge pressure, WebSocket reconnect and data freshness.
 - [ ] Report p50/p95/p99/max with sample count under a representative paper workload.
 - [ ] Run exact-head CI and paper-only staging soak with exact immutable image SHA and rollback proof.
