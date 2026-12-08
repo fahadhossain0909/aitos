@@ -175,13 +175,9 @@ class RuntimeCallGraph:
                             _capacity_arg=capacity_arg, **kwargs: Any) -> None:
                 _original(instance, *args, **kwargs)
                 if _capacity_arg == "maxsize":
-                    capacity = kwargs.get(
-                        "maxsize", args[0] if args else 0
-                    )
+                    capacity = kwargs.get("maxsize", args[0] if args else 0)
                 else:
-                    capacity = kwargs.get(
-                        "value", args[0] if args else 1
-                    )
+                    capacity = kwargs.get("value", args[0] if args else 1)
                 instance._aitos_runtime_capacity = capacity
             resource_type.__init__ = traced_init
             self._patched_initializers.append((resource_type, original))
@@ -214,7 +210,13 @@ class RuntimeCallGraph:
                     "asyncio_task": task_name,
                     "calls": count,
                 }
-                for (caller, callee, thread_id, thread_name, task_name), count in sorted(
+                for (
+                    caller,
+                    callee,
+                    thread_id,
+                    thread_name,
+                    task_name,
+                ), count in sorted(
                     self._edges.items(),
                     key=lambda item: (-item[1], item[0]),
                 )
