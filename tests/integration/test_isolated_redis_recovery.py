@@ -181,6 +181,55 @@ async def test_pending_event_survives_redis_crash_and_is_reclaimed(
         await bus.shutdown()
 
 
+async def test_live_tail_reclaims_pending_before_new_stream_entries(
+    isolated_redis, monkeypatch
+):
+    client = isolated_redis.client
+    topic = "audit.tail-order"
+    stream = f"stream:{topic}"
+    group = "tail-order"
+    historical = Event(topic=topic, payload={"sequence": 0})
+    pending = Event(topic=topic, payload={"sequence": 1})
+    live = Event(topic=topic, payload={"sequence": 2})
+
+    await client.xadd(stream, historical.to_wire())
+    await client.xgroup_create(stream, group, id="$", mkstream=True)
+    await client.xadd(stream, pending.to_wire())
+    abandoned = await client.xreadgroup(
+        group, "abandoned-consumer", {stream: ">"}, count=1
+    )
+    assert abandoned
+    await client.xadd(stream, live.to_wire())
+
+    monkeypatch.setattr(redis_bus, "PENDING_RECLAIM_IDLE_MS", 0)
+    received = []
+
+    async def handler(event):
+        received.append(event.payload["sequence"])
+
+    bus = EventBus(client)
+    await bus.initialize({})
+    try:
+        await bus.subscribe(
+            topic,
+            handler,
+            group=group,
+            start_id="$",
+            recover_pending=True,
+            max_in_flight=1,
+        )
+
+        async def complete():
+            return received == [1, 2] and await no_pending(client, stream, group)
+
+        await wait_until(complete)
+        assert received == [1, 2]
+        assert bus._acked_events == 2
+        assert await client.xlen(stream) == 3
+    finally:
+        await bus.shutdown()
+
+
 async def test_failed_handler_retries_then_acknowledges(isolated_redis):
     client = isolated_redis.client
     bus = EventBus(client)
