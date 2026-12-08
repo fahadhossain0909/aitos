@@ -787,9 +787,18 @@ class MarketDataRepository(AITOSModule):
                 correlation_ids = defaultdict(lambda: deque(maxlen=16))
                 self._insert_correlation_ids = correlation_ids
             correlation_ids[table].append(correlation_id)
+            query_ids = getattr(self, "_insert_query_ids", None)
+            if query_ids is None:
+                query_ids = defaultdict(lambda: deque(maxlen=16))
+                self._insert_query_ids = query_ids
+            correlation_records = getattr(self, "_insert_correlation_records", None)
+            if correlation_records is None:
+                correlation_records = defaultdict(lambda: deque(maxlen=16))
+                self._insert_correlation_records = correlation_records
             started = time.perf_counter()
+            query_id = None
             try:
-                await self._client.insert(
+                summary = await self._client.insert(
                     table,
                     batch,
                     column_names=column_names,
@@ -801,9 +810,21 @@ class MarketDataRepository(AITOSModule):
                         "log_comment": correlation_id,
                     },
                 )
+                query_id_getter = getattr(summary, "query_id", None)
+                if callable(query_id_getter):
+                    value = query_id_getter()
+                    query_id = str(value) if value else None
+                if query_id:
+                    query_ids[table].append(query_id)
             finally:
-                samples_by_table[table].append(
-                    (time.perf_counter() - started) * 1000.0
+                round_trip_ms = (time.perf_counter() - started) * 1000.0
+                samples_by_table[table].append(round_trip_ms)
+                correlation_records[table].append(
+                    {
+                        "correlation_id": correlation_id,
+                        "query_id": query_id,
+                        "client_round_trip_ms": round(round_trip_ms, 3),
+                    }
                 )
 
     def insert_latency_snapshot(self) -> dict[str, dict[str, Any]]:
@@ -824,6 +845,10 @@ class MarketDataRepository(AITOSModule):
             correlation_ids = getattr(self, "_insert_correlation_ids", {}).get(
                 table, ()
             )
+            query_ids = getattr(self, "_insert_query_ids", {}).get(table, ())
+            correlation_records = getattr(
+                self, "_insert_correlation_records", {}
+            ).get(table, ())
             result[table] = {
                 "count": len(ordered),
                 "p50_ms": percentile(0.50),
@@ -833,6 +858,9 @@ class MarketDataRepository(AITOSModule):
                     correlation_ids[-1] if correlation_ids else None
                 ),
                 "recent_correlation_ids": list(correlation_ids),
+                "last_query_id": query_ids[-1] if query_ids else None,
+                "recent_query_ids": list(query_ids),
+                "recent_insert_correlations": list(correlation_records),
             }
         return result
 
