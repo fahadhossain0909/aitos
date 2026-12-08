@@ -75,3 +75,31 @@ def test_runtime_callgraph_records_async_task_and_thread_identity(tmp_path):
         and edge["thread_name"] == "MainThread"
         for edge in report["edges"]
     )
+
+
+def test_runtime_callgraph_reports_live_queue_capacity_and_owner(tmp_path):
+    output = tmp_path / "runtime-resources.json"
+
+    class QueueOwner:
+        def __init__(self):
+            self.ingress = asyncio.Queue(maxsize=17)
+            self.slots = asyncio.Semaphore(3)
+
+    owner = QueueOwner()
+
+    async def invoke():
+        await owner.ingress.put("event")
+        assert owner.ingress.qsize() == 1
+
+    run_profiled(invoke(), callgraph_path=output)
+    report = json.loads(output.read_text(encoding="utf-8"))
+    queues = [
+        item
+        for item in report["runtime_resources"]
+        if item["kind"] == "Queue" and item.get("capacity") == 17
+    ]
+    assert queues
+    assert any(
+        any("QueueOwner.ingress" in owner_name for owner_name in item["owner_attributes"])
+        for item in queues
+    )
