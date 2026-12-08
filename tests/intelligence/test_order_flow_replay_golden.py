@@ -8,7 +8,6 @@ import pytest
 from aitos.intelligence.order_flow_engine import OrderFlowEngine
 from aitos.models.market import TradeTick
 
-
 _FIXTURE = (
     Path(__file__).resolve().parents[1]
     / "fixtures"
