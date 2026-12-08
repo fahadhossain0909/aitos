@@ -259,3 +259,22 @@ async def test_insert_rows_records_client_round_trip_latency():
     assert insert_correlation["client_round_trip_ms"] >= 0
     assert repo._client.insert_settings[0]["log_comment"] == correlation_id
     assert "query_id" not in repo._client.insert_settings[0]
+
+@pytest.mark.asyncio
+async def test_insert_rows_records_query_id_property_summaries():
+    class PropertyQueryIdClient(FakeClient):
+        async def insert(self, table, rows, column_names, settings=None):
+            self.inserts.append((table, rows, column_names))
+            self.insert_settings.append(settings)
+            return SimpleNamespace(query_id="property-query-42")
+
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = PropertyQueryIdClient()
+    repo._initialized = True
+    repo._batch_size = 1000
+
+    await repo._insert_rows("trade_ticks", [[datetime.now(timezone.utc)]], ["time"])
+
+    metrics = repo.insert_latency_snapshot()
+    assert metrics["trade_ticks"]["last_query_id"] == "property-query-42"
+    assert metrics["trade_ticks"]["recent_insert_correlations"][0]["query_id"] == "property-query-42"
