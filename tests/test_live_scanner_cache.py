@@ -445,3 +445,43 @@ async def test_live_cache_publishes_immutable_versioned_snapshot():
 
     with pytest.raises(FrozenInstanceError):
         second.version = 3
+
+@pytest.mark.asyncio
+async def test_immutable_snapshot_detaches_and_freezes_nested_depth_payloads():
+    cache = LiveScannerCache(None, ["BTCUSDT"], max_trades=10)
+    ts = datetime.now(timezone.utc)
+    event_time_ms = int(ts.timestamp() * 1000)
+    depth_event = {
+        "event_time_ms": event_time_ms,
+        "reductions": [{"side": "bid", "price": 99.0, "quantity": 1.0}],
+    }
+    book = OrderBookSnapshot(
+        "BTCUSDT",
+        ((99.0, 5.0),),
+        ((101.0, 4.0),),
+        7,
+        ts,
+        depth_event=depth_event,
+    )
+
+    await cache.accept_live_order_book(book)
+    snapshot = cache.snapshot_immutable("BTCUSDT")
+    assert snapshot is not None
+    assert snapshot.order_book is not None
+    assert snapshot.order_book.depth_event is not None
+    assert snapshot.depth_event_history
+
+    with pytest.raises(TypeError):
+        snapshot.order_book.depth_event["sequence_gap"] = True
+    with pytest.raises(TypeError):
+        snapshot.order_book.depth_event["reductions"][0]["quantity"] = 999.0
+    with pytest.raises(TypeError):
+        snapshot.depth_event_history[0]["reductions"][0]["quantity"] = 999.0
+
+    # The caller-owned source object and canonical cache remain unchanged.
+    assert book.depth_event["reductions"][0]["quantity"] == 1.0
+    state = cache.snapshot("BTCUSDT")
+    assert state is not None
+    assert state.order_book is book
+    assert state.order_book.depth_event["reductions"][0]["quantity"] == 1.0
+
