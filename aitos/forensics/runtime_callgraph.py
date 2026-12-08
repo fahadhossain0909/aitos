@@ -135,7 +135,11 @@ class RuntimeCallGraph:
             for reference in gc.get_referrers(resource):
                 if not isinstance(reference, dict):
                     continue
-                for owner_name, value in reference.items():
+                try:
+                    owner_items = list(reference.items())
+                except RuntimeError:
+                    continue
+                for owner_name, value in owner_items:
                     if value is not resource or owner_name.startswith("__"):
                         continue
                     for owner in gc.get_referrers(reference):
