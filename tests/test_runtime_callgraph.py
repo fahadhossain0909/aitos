@@ -55,7 +55,6 @@ def test_run_profiled_writes_cpu_and_runtime_call_edge_artifacts(tmp_path):
     assert report["unique_edge_count"] > 0
 
 
-
 def test_runtime_callgraph_records_async_task_and_thread_identity(tmp_path):
     output = tmp_path / "async-runtime-callgraph.json"
 
@@ -100,7 +99,10 @@ def test_runtime_callgraph_reports_live_queue_capacity_and_owner(tmp_path):
     ]
     assert queues
     assert any(
-        any("QueueOwner.ingress" in owner_name for owner_name in item["owner_attributes"])
+        any(
+            "QueueOwner.ingress" in owner_name
+            for owner_name in item["owner_attributes"]
+        )
         for item in queues
     )
     semaphores = [
