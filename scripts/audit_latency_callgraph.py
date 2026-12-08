@@ -25,6 +25,15 @@ DEFAULT_ROOTS = (
     "run_paper_trading.main",
     "run_live_trading.main",
 )
+# Runtime roots are included when present in the scanned source tree. Keeping
+# them optional preserves small, isolated script fixtures while expanding the
+# production graph beyond the two CLI wrappers into actual app lifecycle edges.
+OPTIONAL_RUNTIME_ROOTS = (
+    "aitos.app.build_system",
+    "aitos.app.initialize_all",
+    "aitos.app.run_scan_and_trade_cycle",
+    "aitos.app.shutdown_all",
+)
 
 IO_MARKERS = (
     "redis",
@@ -299,7 +308,9 @@ def collect(paths: list[str]) -> dict[str, object]:
     edges_by_source: dict[str, set[str]] = defaultdict(set)
     for edge in edges:
         edges_by_source[str(edge["source"])].add(str(edge["target"]))
-    present_roots = [root for root in DEFAULT_ROOTS if root in known]
+    optional_roots = [root for root in OPTIONAL_RUNTIME_ROOTS if root in known]
+    requested_roots = [*DEFAULT_ROOTS, *optional_roots]
+    present_roots = [root for root in requested_roots if root in known]
     reachable: set[str] = set()
     pending = deque(present_roots)
     while pending:
@@ -314,6 +325,7 @@ def collect(paths: list[str]) -> dict[str, object]:
         "scope": paths,
         "limitations": [
             "AST direct-call analysis cannot resolve dynamic dispatch, decorators, dependency injection or runtime monkey-patching.",
+            "The production root set includes optional lifecycle functions when present; optional roots absent from a narrow test scope are not reported as missing.",
             "Marker-based I/O classifications are review candidates, not proof that a call performs I/O.",
             "Unresolved calls must be reviewed; absence from this graph is not proof of absence from a runtime path.",
         ],
@@ -323,7 +335,7 @@ def collect(paths: list[str]) -> dict[str, object]:
         "unresolved_calls": unresolved,
         "external_call_candidates": external_call_candidates,
         "root_reachability": {
-            "requested_roots": list(DEFAULT_ROOTS),
+            "requested_roots": requested_roots,
             "resolved_roots": present_roots,
             "missing_roots": [root for root in DEFAULT_ROOTS if root not in known],
             "reachable_function_count": len(reachable),
