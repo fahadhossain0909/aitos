@@ -12,9 +12,9 @@ from aitos.intelligence.htf_cache import timeframe_delta
 from aitos.intelligence.scanner import (
     OpportunityScanner,
     ScanCandidate,
+    _source_time_alignment,
     determine_direction,
     higher_timeframe_alignment,
-    _source_time_alignment,
     resolve_higher_timeframe,
 )
 from aitos.models.market import (
