@@ -446,9 +446,7 @@ def collect(paths: list[str]) -> dict[str, object]:
             pending.extend(edges_by_source.get(current, ()))
         return found
 
-    reachable_by_root = {
-        root: reachable_from(root) for root in present_roots
-    }
+    reachable_by_root = {root: reachable_from(root) for root in present_roots}
     reachable: set[str] = (
         set().union(*reachable_by_root.values()) if reachable_by_root else set()
     )
@@ -493,9 +491,7 @@ def collect(paths: list[str]) -> dict[str, object]:
     ]
 
     reachable_dynamic_dispatch_candidates = [
-        item
-        for item in dynamic_dispatch_candidates
-        if item["source"] in reachable
+        item for item in dynamic_dispatch_candidates if item["source"] in reachable
     ]
 
     return {
