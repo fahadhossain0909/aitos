@@ -28,7 +28,7 @@ class RuntimeCallGraph:
         self.max_edges = max(1, int(max_edges))
         self.root = Path(__file__).resolve().parents[2]
         self._path_cache: dict[str, bool] = {}
-        self._edges: Counter[tuple[str, str, int]] = Counter()
+        self._edges: Counter[tuple[str, str, int, str, str]] = Counter()
         self._calls = 0
         self._dropped = 0
         self._started = 0.0
@@ -72,7 +72,14 @@ class RuntimeCallGraph:
             else "<external>"
         )
         callee = self._qualified_name(frame)
-        key = (caller, callee, threading.get_ident())
+        try:
+            task = asyncio.current_task()
+            task_name = task.get_name() if task is not None else "<no-async-task>"
+        except RuntimeError:
+            task_name = "<no-async-task>"
+        thread_id = threading.get_ident()
+        thread_name = threading.current_thread().name
+        key = (caller, callee, thread_id, thread_name, task_name)
         if key in self._edges or len(self._edges) < self.max_edges:
             self._edges[key] += 1
         else:
@@ -104,9 +111,11 @@ class RuntimeCallGraph:
                     "caller": caller,
                     "callee": callee,
                     "thread_id": thread_id,
+                    "thread_name": thread_name,
+                    "asyncio_task": task_name,
                     "calls": count,
                 }
-                for (caller, callee, thread_id), count in sorted(
+                for (caller, callee, thread_id, thread_name, task_name), count in sorted(
                     self._edges.items(),
                     key=lambda item: (-item[1], item[0]),
                 )
@@ -114,7 +123,7 @@ class RuntimeCallGraph:
         }
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
         self.output_path.write_text(
-            json.dumps(report, indent=2, sort_keys=True) + "\\n",
+            json.dumps(report, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
 
