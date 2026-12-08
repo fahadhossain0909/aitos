@@ -8,8 +8,8 @@ from scripts.benchmark_clickhouse_insert_modes import (
     _make_batch,
     _parse_int_list,
     _percentile,
-    _summary,
     _server_async_flush_summary,
+    _summary,
 )
 
 
