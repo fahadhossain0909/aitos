@@ -175,6 +175,12 @@ The updated AST artifact enumerates 158 resource sites: 11 queues, 15 semaphores
 
 Market Data Contract Audit run `47995056971` (commit `a8f1b15ae09a5623b406553afbd6f41f569005d0`) ran the benchmark against isolated ClickHouse `24.12.6.70`. It swept batch sizes 100/500 and durable async flush windows 50/100 ms with two workers; all four configurations verified exactly 2,000 inserted rows in each mode. At batch size 500, client bulk insert measured 55.9–58.5k rows/s with p95 8.7–9.2 ms, while `async_insert=1, wait_for_async_insert=1` measured 13.4–13.8k rows/s with p95 68.0–68.1 ms. At batch size 100, durable async p95 was 60.6–61.3 ms; the client-bulk p95 varied substantially (11.3–438.9 ms) in this small CI sample. These results validate the benchmark harness, row-count checks and durability settings, not a production tuning choice: the payload is synthetic, the sample is small, and CI hardware is not the staging host. The downloadable `clickhouse-insert-benchmark` artifact preserves the complete report.
 
+### F-22 — Current staging market-data persistence is stale while the paper process remains CPU-bound
+
+A second read-only sample at ClickHouse server time 2026-12-08 08:45:19 UTC found no rows in the preceding 10 minutes for any observed market-data type. Latest persisted records were BTCUSDT book snapshot 08:33:25 (714 seconds old), BTCUSDT trade 07:55:04 (3,015 seconds old), BTCUSDT ticker 07:59:54 (2,725 seconds old), LTCUSDT ticker 08:05:23 (2,396 seconds old), and LTCUSDT kline 2026-12-07 14:09:59 (66,920 seconds old). The sampled market-event table contained 639,635 rows, including 8,463 BTCUSDT trades, 1,191 BTCUSDT book snapshots and 71 BTCUSDT tickers in the last-day query window; volume does not establish freshness.
+
+At 08:46 UTC, Docker stats showed `aitos-paper` at 99.46% CPU and 950 MiB / 2 GiB memory, while Redis was 4.05% CPU and ClickHouse 11.48% CPU. The paper log showed a 12,360 ms event-loop scheduling-lag sample, Redis connection/read timeouts across many consumer groups, and a 37,756 ms persistence batch write for two trade events. The running paper image is still `ghcr.io/fahadhossain0909/aitos@sha256:a465a2f98a14bfed6d00d65d076ebcb73ecc449c29df87ca0b60fced6562db3e`, not the PR image. These observations prove that the old staging runtime remains unhealthy/stale; they do not establish that the current PR fixes it. Do not use these stale persisted events for trading decisions or treat the read-only query as an approved deployment/soak.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
@@ -220,7 +226,7 @@ Market Data Contract Audit run `47995056971` (commit `a8f1b15ae09a5623b406553afb
 - [x] Verify managed order-book reconnect invalidation/reseed before publish, depth sequence-gap resnapshot, reconnect-marker preservation and gateway FIFO across concurrent drain batches in adapter/gateway tests.
 
 - [x] Add bounded reconnect jitter to stream retry backoff and expose the selected delay in telemetry.
-- [ ] Collect recovery-time and sequence-resynchronization evidence for all active venue adapters under representative exchange conditions.
+- [ ] Collect recovery-time and sequence-resynchronization evidence for all active venue adapters under representative exchange conditions; the current staging sample has zero market-data rows in the preceding 10 minutes and must not be used as acceptance evidence.
 
 ### P5 — Calculation equivalence
 - [x] Add cache invalidation tests for candle, trade, book and previous AMT profile changes.
