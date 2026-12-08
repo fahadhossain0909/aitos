@@ -40,3 +40,36 @@ async def main():
     } <= reachable
     assert report["root_reachability"]["missing_roots"] == []
     assert report["summary"]["external_call_candidates"] >= 0
+
+def test_callgraph_resolves_class_constructor_edges(tmp_path, monkeypatch):
+    (tmp_path / "fixture.py").write_text(
+        "class Worker:\\n"
+        "    def __init__(self):\\n"
+        "        self.process()\\n"
+        "    def process(self):\\n"
+        "        return None\\n"
+        "def start():\\n"
+        "    Worker()\\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+
+    report = audit.collect(["fixture.py"])
+
+    constructor = next(
+        edge
+        for edge in report["direct_edges"]
+        if edge["source"] == "fixture.start" and edge["call"] == "Worker"
+    )
+    method = next(
+        edge
+        for edge in report["direct_edges"]
+        if edge["source"] == "fixture.Worker.__init__"
+        and edge["call"] == "self.process"
+    )
+
+    assert constructor["target"] == "fixture.Worker.__init__"
+    assert constructor["target_kind"] == "class_constructor"
+    assert method["target"] == "fixture.Worker.process"
+    assert method["target_kind"] == "function"
+    assert report["class_index"] == {"fixture.Worker": "fixture.py"}
