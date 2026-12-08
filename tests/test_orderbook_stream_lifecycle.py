@@ -164,7 +164,6 @@ def test_orderbook_snapshot_price_index_stays_consistent_after_updates_and_pruni
     assert book._ask_price_index == sorted(book._asks)
 
 
-
 @pytest.mark.asyncio
 async def test_binance_managed_book_reseeds_and_records_recovery_after_reconnect():
     import asyncio
