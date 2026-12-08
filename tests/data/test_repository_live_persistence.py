@@ -300,7 +300,7 @@ async def test_server_insert_latency_snapshot_correlates_query_and_flush_logs():
     repo = MarketDataRepository.__new__(MarketDataRepository)
     repo._client = ServerLogClient()
     repo._conn_params = {"database": "aitos"}
-    repo._insert_query_ids = {"trade_ticks": deque(["query-1"])}
+    repo._insert_query_ids = {"trade_ticks": ["query-1"]}
 
     metrics = await repo.insert_server_latency_snapshot()
 
