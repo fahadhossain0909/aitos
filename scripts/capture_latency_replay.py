@@ -287,22 +287,14 @@ async def capture(
                     JSONExtractUInt(payload_json, 'trades_count'),
                     JSONExtractFloat(payload_json, 'taker_buy_volume'),
                     JSONExtractFloat(payload_json, 'taker_buy_quote_volume')
-                FROM
-                (
-                    SELECT
-                        event_id,
-                        argMax(event_time, event_revision) AS event_time,
-                        argMax(payload_json, event_revision) AS payload_json
-                    FROM market_event_versions
-                    WHERE symbol = {symbol:String}
-                      AND event_type = 'kline'
-                      AND source = 'websocket'
-                      AND JSONExtractString(payload_json, 'timeframe') = {timeframe:String}
-                      AND event_time >= {start:DateTime64(3, 'UTC')}
-                      AND event_time <= {end:DateTime64(3, 'UTC')}
-                    GROUP BY event_id
-                )
-                WHERE JSONExtractBool(payload_json, 'is_closed')
+                FROM market_event_versions
+                WHERE symbol = {symbol:String}
+                  AND event_type = 'kline'
+                  AND source = 'websocket'
+                  AND JSONExtractString(payload_json, 'timeframe') = {timeframe:String}
+                  AND JSONExtractBool(payload_json, 'is_closed')
+                  AND event_time >= {start:DateTime64(3, 'UTC')}
+                  AND event_time <= {end:DateTime64(3, 'UTC')}
                 ORDER BY event_time
                 LIMIT {limit:UInt32}
                 """,
