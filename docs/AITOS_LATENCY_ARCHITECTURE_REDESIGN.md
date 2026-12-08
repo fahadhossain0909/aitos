@@ -163,11 +163,16 @@ ClickHouse server-side telemetry over the last 30 minutes showed 311 completed I
 
 The same paper log window still contained a 6.67-second client-side `save_trade_ticks` call for 8 rows and one persistence-batch warning. The client write and ClickHouse query-log records have not yet been correlated by query ID/trace ID and are not guaranteed to be the same request/window; treat the gap as a strong investigation lead, not a measured decomposition. The server metrics are a staging snapshot on the currently running older image and do not validate the PR image or a representative soak.
 
+### F-19 — AST call-graph inventory is generated but not complete enough for P0 sign-off
+
+The uploaded `latency-callgraph-inventory` artifact for commit `8c78c1539b32c61af3672bf05f48fdb2afcfd8e5` contains 541 modules, 4,334 functions, 2,110 await sites, 8,649 operation candidates and 3,957 direct edges. Both requested roots resolve (`run_paper_trading.main`, `run_live_trading.main`), but the direct-edge graph reaches only 79 functions. It still reports 36,312 unresolved calls and 1,503 external I/O candidates. The artifact is therefore a useful whole-repository inventory and triage aid, not a complete live/paper call graph. Attribute calls through runtime objects, factories, callbacks, decorators and dependency injection before using root reachability as proof of the hot path. P0 remains open until those unresolved hot-path edges and operation classes are reviewed and documented.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
 - [x] Identify the primary WebSocket -> gateway -> Redis -> scanner-feed -> canonical state -> scanner -> decision/risk/execution boundaries.
-- [ ] Produce a complete call graph for every live/paper entry path, including all await, lock, serialization, logging and persistence calls.
+- [x] Generate and upload a repository-wide AST inventory of functions, await sites, direct edges and I/O/queue/serialization/logging candidates.
+- [ ] Resolve dynamic/runtime call edges from both live and paper entrypoints and manually classify every hot-path operation; current artifact reaches only 79 functions and has 36,312 unresolved calls.
 - [ ] Classify every operation as critical synchronous, critical async, optional async or durable async.
 - [ ] Document every queue's capacity, owner, producers/consumers, retry, ACK and shutdown semantics.
 
