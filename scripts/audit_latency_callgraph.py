@@ -434,15 +434,39 @@ def collect(paths: list[str]) -> dict[str, object]:
     optional_roots = [root for root in OPTIONAL_RUNTIME_ROOTS if root in known]
     requested_roots = [*DEFAULT_ROOTS, *optional_roots]
     present_roots = [root for root in requested_roots if root in known]
-    reachable: set[str] = set()
-    pending = deque(present_roots)
-    while pending:
-        current = pending.popleft()
-        if current in reachable:
-            continue
-        reachable.add(current)
-        pending.extend(edges_by_source.get(current, ()))
+    def reachable_from(root: str) -> set[str]:
+        found: set[str] = set()
+        pending = deque([root])
+        while pending:
+            current = pending.popleft()
+            if current in found:
+                continue
+            found.add(current)
+            pending.extend(edges_by_source.get(current, ()))
+        return found
 
+    reachable_by_root = {
+        root: reachable_from(root) for root in present_roots
+    }
+    reachable: set[str] = set().union(*reachable_by_root.values()) if reachable_by_root else set()
+    reachable_unresolved_calls = [
+        item for item in unresolved if item["source"] in reachable
+    ]
+    reachable_external_call_candidates = [
+        item for item in external_call_candidates if item["source"] in reachable
+    ]
+    reachable_dynamic_dispatch_candidates = [
+        item
+        for item in dynamic_dispatch_candidates
+        if item["source"] in reachable
+    ] if "dynamic_dispatch_candidates" in locals() else []
+    reachable_resource_sites = [
+        resource
+        for module in modules.values()
+        for function in module.get("functions", [])
+        if function.get("name") in reachable
+        for resource in function.get("resource_sites", [])
+    ]
     resolved_call_sites = {
         (str(edge["source"]), int(edge["line"]), str(edge["call"])) for edge in edges
     }
@@ -470,6 +494,12 @@ def collect(paths: list[str]) -> dict[str, object]:
         if call.get("dynamic_dispatch_candidate")
     ]
 
+    reachable_dynamic_dispatch_candidates = [
+        item
+        for item in dynamic_dispatch_candidates
+        if item["source"] in reachable
+    ]
+
     return {
         "schema_version": 1,
         "scope": paths,
@@ -491,6 +521,13 @@ def collect(paths: list[str]) -> dict[str, object]:
             "missing_roots": [root for root in DEFAULT_ROOTS if root not in known],
             "reachable_function_count": len(reachable),
             "reachable_functions": sorted(reachable),
+            "by_root": {
+                root: {
+                    "reachable_function_count": len(functions),
+                    "reachable_functions": sorted(functions),
+                }
+                for root, functions in reachable_by_root.items()
+            },
         },
         "summary": {
             "modules": len(modules),
@@ -523,6 +560,20 @@ def collect(paths: list[str]) -> dict[str, object]:
                 or resource.get("capacity_source") == "dynamic_expression"
             ),
             "root_reachable_functions": len(reachable),
+            "root_reachable_unresolved_calls": len(reachable_unresolved_calls),
+            "root_reachable_external_call_candidates": len(
+                reachable_external_call_candidates
+            ),
+            "root_reachable_dynamic_dispatch_candidates": len(
+                reachable_dynamic_dispatch_candidates
+            ),
+            "root_reachable_resource_sites": len(reachable_resource_sites),
+            "root_reachable_unresolved_resource_capacities": sum(
+                1
+                for resource in reachable_resource_sites
+                if resource.get("capacity_source", "").startswith("unresolved")
+                or resource.get("capacity_source") == "dynamic_expression"
+            ),
         },
     }
 
