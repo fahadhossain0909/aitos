@@ -179,7 +179,6 @@ def test_callgraph_includes_optional_application_lifecycle_roots(tmp_path, monke
     } <= set(roots["reachable_functions"])
 
 
-
 def test_callgraph_resolves_instance_derived_queue_capacity(tmp_path, monkeypatch):
     (tmp_path / "fixture.py").write_text(
         "import asyncio\\n"
@@ -231,7 +230,9 @@ def test_callgraph_marks_dynamic_instance_capacity_as_unresolved(tmp_path, monke
 
 
 
-def test_callgraph_reports_unresolved_instance_dispatch_candidates(tmp_path, monkeypatch):
+def test_callgraph_reports_unresolved_instance_dispatch_candidates(
+    tmp_path, monkeypatch
+):
     (tmp_path / "fixture.py").write_text(
         "class Worker:\\n"
         "    async def start(self, event):\\n"
