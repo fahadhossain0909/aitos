@@ -4,6 +4,7 @@ The capture is read-only. It requires an existing ClickHouse history window and
 fails closed when a symbol lacks trade, depth, kline, or pre-window book-seed
 data, or when the persisted depth sequence contains a gap.
 """
+
 from __future__ import annotations
 
 import argparse
