@@ -412,8 +412,7 @@ def collect(paths: list[str]) -> dict[str, object]:
         pending.extend(edges_by_source.get(current, ()))
 
     resolved_call_sites = {
-        (str(edge["source"]), int(edge["line"]), str(edge["call"]))
-        for edge in edges
+        (str(edge["source"]), int(edge["line"]), str(edge["call"])) for edge in edges
     }
     dynamic_dispatch_candidates = [
         {
