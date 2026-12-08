@@ -26,7 +26,7 @@ def test_capture_uses_seed_snapshot_time_for_contiguous_depth_warmup():
                         (start + timedelta(seconds=1), 1001, 100.0, 0.5, "BUY", 0)
                     ]
                 )
-            if "FROM market_ohlcv" in sql:
+            if "FROM market_event_versions" in sql:
                 return SimpleNamespace(
                     result_rows=[
                         (
