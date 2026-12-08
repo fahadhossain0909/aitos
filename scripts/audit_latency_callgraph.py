@@ -370,7 +370,15 @@ def collect(paths: list[str]) -> dict[str, object]:
                     )
                     if target is not None:
                         target_kind = "class_constructor"
-                record = {"source": fn["name"], "line": call["line"], "call": name}
+                record = {
+                    "source": fn["name"],
+                    "line": call["line"],
+                    "call": name,
+                    "receiver": call.get("receiver"),
+                    "dynamic_dispatch_candidate": call.get(
+                        "dynamic_dispatch_candidate", False
+                    ),
+                }
                 if target:
                     edges.append(
                         {**record, "target": target, "target_kind": target_kind}
