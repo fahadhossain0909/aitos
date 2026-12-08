@@ -75,6 +75,7 @@ def _stack_summary(path: Path) -> dict[str, Any]:
                 values.items(), key=lambda item: (-item[1], item[0])
             )[:10]
         ]
+
     return {
         "sample_count": sample_count,
         "top_frames": top_frames(all_frames),
