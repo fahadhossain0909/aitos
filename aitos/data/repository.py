@@ -810,10 +810,10 @@ class MarketDataRepository(AITOSModule):
                         "log_comment": correlation_id,
                     },
                 )
-                query_id_getter = getattr(summary, "query_id", None)
-                if callable(query_id_getter):
-                    value = query_id_getter()
-                    query_id = str(value) if value else None
+                query_id_value = getattr(summary, "query_id", None)
+                if callable(query_id_value):
+                    query_id_value = query_id_value()
+                query_id = str(query_id_value) if query_id_value else None
                 if query_id:
                     query_ids[table].append(query_id)
             finally:
