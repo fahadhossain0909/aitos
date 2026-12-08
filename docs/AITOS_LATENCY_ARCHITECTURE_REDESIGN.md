@@ -186,7 +186,8 @@ The same paper log window still contained a 6.67-second client-side `save_trade_
 - [x] Reserve processing capacity for critical live-state consumers while keeping a global concurrency cap.
 - [x] Verify serial-consumer retry/ACK ordering and pending-before-live reclaim ordering with real Redis tests.
 - [x] Add a deterministic pending-reclaim regression proving the consumer does not fetch another reclaim page before ACKing the current page.
-- [ ] Verify per-symbol order across reconnect and concurrent consumers with real Redis tests.
+- [x] Verify single-stream FIFO across pending recovery, retry, ACK failure and live-tail ordering with real Redis tests; verify WebSocket reconnect invalidation and depth sequence resynchronization with managed-stream tests.
+- [ ] Prove multi-process same-group ordering or enforce single-active consumer/partitioning for stateful handlers; Redis consumer groups alone do not guarantee cross-process handler completion order.
 - [x] Expose bounded unread/PEL count and age snapshots; read, semaphore-wait, handler and ACK latency summaries include p50/p95/p99/max, with retry/DLQ counters.
 
 ### P3 — Persistence and ClickHouse
