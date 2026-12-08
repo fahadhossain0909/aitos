@@ -118,3 +118,58 @@ def test_capture_fails_closed_on_depth_sequence_gap_and_missing_sources():
             "final_update_id": 502,
         }
     ]
+
+
+def test_capture_rejects_kline_gaps_and_out_of_window_market_rows():
+    from capture_latency_replay import _build_symbol_capture
+
+    start = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
+    end = start + timedelta(minutes=1)
+    seed_time = start - timedelta(seconds=1)
+    report = _build_symbol_capture(
+        "BTCUSDT",
+        start,
+        end,
+        "1m",
+        trade_rows=[
+            (start, 1001, 100.0, 0.5, "BUY", 0),
+        ],
+        depth_rows=[
+            (
+                end + timedelta(seconds=1),
+                501,
+                500,
+                '{"U":501,"u":501,"pu":500}',
+            ),
+        ],
+        kline_rows=[
+            (start, 99.0, 102.0, 98.0, 101.0, 1000.0, 100100.0, 50, 600.0, 60060.0),
+            (
+                start + timedelta(minutes=2),
+                101.0,
+                103.0,
+                100.0,
+                102.0,
+                900.0,
+                91800.0,
+                45,
+                500.0,
+                51000.0,
+            ),
+        ],
+        seed_rows=[
+            (seed_time, "[[100.0, 5.0]]", "[[101.0, 4.0]]", 500),
+        ],
+        limit=100,
+    )
+
+    assert report["complete_for_replay"] is False
+    assert len(report["kline_gaps"]) == 1
+    assert report["kline_gaps"][0]["actual_delta_seconds"] == 120.0
+    assert report["misaligned_sources"] == [
+        {
+            "source": "depth_events",
+            "index": 0,
+            "source_time": (end + timedelta(seconds=1)).isoformat(),
+        }
+    ]
