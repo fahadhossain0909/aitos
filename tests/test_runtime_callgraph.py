@@ -24,7 +24,7 @@ def test_runtime_callgraph_records_dynamic_python_call_edges(tmp_path):
     )
     assert any(
         edge["callee"].endswith("RuntimeCallGraph._in_checkout")
-        and edge["caller"] == "<external>"
+        and edge["caller"].endswith("test_runtime_callgraph_records_dynamic_python_call_edges")
         for edge in report["edges"]
     )
 
