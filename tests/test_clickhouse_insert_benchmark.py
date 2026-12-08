@@ -236,7 +236,6 @@ def test_durable_async_insert_uses_selected_flush_window(monkeypatch):
     }
 
 
-
 def test_async_flush_audit_correlates_source_and_flush_query_ids():
     calls = []
 
