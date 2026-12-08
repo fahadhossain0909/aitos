@@ -106,7 +106,7 @@ async def test_live_start_resets_existing_group_cursor_without_reclaiming_pendin
 async def test_tail_start_with_recovery_skips_history_but_reclaims_pending(
     event_bus, monkeypatch
 ):
-    # FakeRedis can block in XAUTOCLAIM for this zero-delay reclaim race.
+    # FakeRedis can block on repeated immediate XAUTOCLAIM pages.
     # Model Redis returning the same pending page until the handler ACKs it;
     # the real Redis integration suite exercises the actual XAUTOCLAIM command.
     received = []
@@ -178,3 +178,4 @@ async def test_tail_start_with_recovery_skips_history_but_reclaims_pending(
         await asyncio.sleep(0.1)
 
     assert received == ["pending", "live"]
+    assert reclaim_calls == 2
