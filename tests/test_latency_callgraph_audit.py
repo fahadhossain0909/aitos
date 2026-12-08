@@ -229,7 +229,6 @@ def test_callgraph_marks_dynamic_instance_capacity_as_unresolved(tmp_path, monke
     assert resource["capacity_source"] == "unresolved_instance_attribute"
 
 
-
 def test_callgraph_reports_unresolved_instance_dispatch_candidates(
     tmp_path, monkeypatch
 ):
