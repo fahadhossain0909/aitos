@@ -117,6 +117,7 @@ def test_callgraph_inventories_queue_and_synchronization_capacities(
     ]
     assert report["summary"]["resource_sites"] == 3
 
+
 def test_callgraph_resolves_module_constant_queue_capacity(tmp_path, monkeypatch):
     (tmp_path / "fixture.py").write_text(
         "import asyncio\\n"
