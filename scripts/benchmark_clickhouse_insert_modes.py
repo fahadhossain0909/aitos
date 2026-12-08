@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""Benchmark ClickHouse client bulk inserts against durable async inserts.
+"""Sweep ClickHouse bulk/async insert modes across batch sizes and flush windows.
 
-This is an opt-in staging/research utility. It creates two uniquely named
-MergeTree tables and drops them on exit. No production table is read or
-modified. Require --allow-ddl to make the side effect explicit.
+This is an opt-in staging/research utility. It creates uniquely named MergeTree
+tables and drops them on exit. No production table is read or modified.
+Require --allow-ddl to make the side effect explicit.
 
 Example:
   CLICKHOUSE_HOST=127.0.0.1 CLICKHOUSE_PORT=8123 \
     python scripts/benchmark_clickhouse_insert_modes.py \
-    --allow-ddl --rows 100000 --batch-size 500 --workers 4 --rounds 10
+    --allow-ddl --rows 100000 --batch-sizes 100,500,1000 \
+    --flush-windows-ms 50,100,250,500 --workers 4
 
 The async mode uses async_insert=1 AND wait_for_async_insert=1. It therefore
 measures commit-confirmed insert latency, not fire-and-forget enqueue latency.
-Each worker owns its own ClickHouse client to avoid sharing a client across
-threads. Compare runs on the same host, schema, payload, worker count and
-resource limits; this is a benchmark, not a production tuning switch.
+Each worker owns its own ClickHouse client. The payload is a synthetic mixed
+BTCUSDT/LTCUSDT trade/depth profile; it is not a substitute for replaying
+captured exchange events. Compare runs on the same host, schema, payload,
+worker count and resource limits.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+from itertools import product
 from typing import Any
 
 _THREAD_CLIENT = threading.local()
@@ -53,6 +56,23 @@ def _summary(values: list[float]) -> dict[str, float | int]:
         "max_ms": round(max(values, default=0.0), 3),
         "mean_ms": round(statistics.fmean(values), 3) if values else 0.0,
     }
+
+
+def _parse_int_list(value: str) -> list[int]:
+    try:
+        values = [int(part.strip()) for part in value.split(",") if part.strip()]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected comma-separated integers") from exc
+    if not values or any(item < 1 for item in values):
+        raise argparse.ArgumentTypeError("all values must be positive integers")
+    return values
+
+
+def _batch_ranges(rows: int, batch_size: int) -> list[tuple[int, int]]:
+    return [
+        (start, min(batch_size, rows - start))
+        for start in range(0, rows, batch_size)
+    ]
 
 
 def _client_config(args: argparse.Namespace) -> dict[str, Any]:
@@ -94,17 +114,27 @@ def _make_batch(start: int, count: int) -> list[tuple[Any, ...]]:
     rows = []
     for offset in range(count):
         sequence = start + offset
+        symbol = "BTCUSDT" if sequence % 2 == 0 else "LTCUSDT"
+        event_type = "depth" if sequence % 5 == 0 else "trade"
+        base_price = 50000.0 if symbol == "BTCUSDT" else 80.0
+        price = base_price + (sequence % 10000) / 100.0
+        quantity = 0.001 + (sequence % 100) / 10000.0
+        payload = {
+            "sequence": sequence,
+            "source": "synthetic-latency-benchmark",
+            "event_type": event_type,
+            "bids": [[price - 0.1, quantity]] if event_type == "depth" else [],
+            "asks": [[price + 0.1, quantity]] if event_type == "depth" else [],
+        }
         rows.append(
             (
                 sequence,
-                "BTCUSDT" if sequence % 2 == 0 else "ETHUSDT",
+                symbol,
+                event_type,
                 now,
-                50000.0 + (sequence % 10000) / 100.0,
-                0.001 + (sequence % 100) / 10000.0,
-                json.dumps(
-                    {"sequence": sequence, "source": "latency-benchmark"},
-                    separators=(",", ":"),
-                ),
+                price,
+                quantity,
+                json.dumps(payload, separators=(",", ":")),
             )
         )
     return rows
@@ -113,19 +143,19 @@ def _make_batch(start: int, count: int) -> list[tuple[Any, ...]]:
 def _insert_worker(
     config: dict[str, Any],
     table: str,
-    batch_number: int,
-    batch_size: int,
+    start: int,
+    count: int,
     *,
     async_insert: bool,
-    timeout: float,
+    flush_window_ms: int,
 ) -> tuple[int, float]:
     client = _worker_client(config)
-    rows = _make_batch(batch_number * batch_size, batch_size)
+    rows = _make_batch(start, count)
     settings = (
         {
             "async_insert": 1,
             "wait_for_async_insert": 1,
-            "async_insert_busy_timeout_ms": 100,
+            "async_insert_busy_timeout_ms": flush_window_ms,
         }
         if async_insert
         else {}
@@ -137,6 +167,7 @@ def _insert_worker(
         column_names=[
             "sequence_id",
             "symbol",
+            "event_type",
             "event_time",
             "price",
             "quantity",
@@ -151,14 +182,15 @@ def _run_mode(
     config: dict[str, Any],
     table: str,
     *,
-    rounds: int,
+    rows: int,
     batch_size: int,
     workers: int,
     async_insert: bool,
-    timeout: float,
+    flush_window_ms: int,
 ) -> dict[str, Any]:
     latencies: list[float] = []
     inserted = 0
+    batches = _batch_ranges(rows, batch_size)
     wall_started = time.perf_counter()
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = [
@@ -166,12 +198,12 @@ def _run_mode(
                 _insert_worker,
                 config,
                 table,
-                batch_number,
-                batch_size,
+                start,
+                count,
                 async_insert=async_insert,
-                timeout=timeout,
+                flush_window_ms=flush_window_ms,
             )
-            for batch_number in range(rounds)
+            for start, count in batches
         ]
         for future in as_completed(futures):
             count, latency_ms = future.result()
@@ -181,9 +213,11 @@ def _run_mode(
     return {
         "mode": "durable_async_insert" if async_insert else "client_bulk_insert",
         "rows_acknowledged": inserted,
+        "batch_count": len(batches),
         "latency": _summary(latencies),
         "wall_time_seconds": round(wall_seconds, 4),
         "throughput_rows_per_second": round(inserted / wall_seconds, 2),
+        "flush_window_ms": flush_window_ms if async_insert else None,
     }
 
 
@@ -193,6 +227,8 @@ def main() -> int:
     parser.add_argument("--secure", action="store_true")
     parser.add_argument("--rows", type=int, default=50000)
     parser.add_argument("--batch-size", type=int, default=500)
+    parser.add_argument("--batch-sizes", type=_parse_int_list)
+    parser.add_argument("--flush-windows-ms", type=_parse_int_list)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--rounds", type=int, default=10)
     parser.add_argument("--timeout", type=float, default=30.0)
@@ -202,19 +238,23 @@ def main() -> int:
         parser.error("refusing to create benchmark tables without --allow-ddl")
     if min(args.rows, args.batch_size, args.workers, args.rounds) < 1:
         parser.error("rows, batch-size, workers and rounds must all be positive")
-    if args.batch_size * args.rounds < args.rows:
-        parser.error("--batch-size * --rounds must cover at least --rows")
+    if args.timeout <= 0:
+        parser.error("timeout must be positive")
+
+    batch_sizes = args.batch_sizes or [args.batch_size]
+    flush_windows = args.flush_windows_ms or [100]
+    if any(value < 1 for value in batch_sizes + flush_windows):
+        parser.error("batch sizes and flush windows must be positive")
 
     config = _client_config(args)
     client = _new_client(config)
     suffix = uuid.uuid4().hex[:12]
-    bulk_table = f"aitos_latency_bulk_{suffix}"
-    async_table = f"aitos_latency_async_{suffix}"
     create_sql = """
         CREATE TABLE {table}
         (
             sequence_id UInt64,
             symbol LowCardinality(String),
+            event_type LowCardinality(String),
             event_time DateTime64(3, 'UTC'),
             price Float64,
             quantity Float64,
@@ -223,66 +263,81 @@ def main() -> int:
         ENGINE = MergeTree
         ORDER BY (symbol, event_time, sequence_id)
     """
-    tables = [bulk_table, async_table]
+    results = []
     try:
-        for table in tables:
-            client.command(create_sql.format(table=table))
-        rounds = max(args.rounds, (args.rows + args.batch_size - 1) // args.batch_size)
-        bulk = _run_mode(
-            config,
-            bulk_table,
-            rounds=rounds,
-            batch_size=args.batch_size,
-            workers=args.workers,
-            async_insert=False,
-            timeout=args.timeout,
-        )
-        async_result = _run_mode(
-            config,
-            async_table,
-            rounds=rounds,
-            batch_size=args.batch_size,
-            workers=args.workers,
-            async_insert=True,
-            timeout=args.timeout,
-        )
-        bulk_count = int(
-            client.query(f"SELECT count() FROM {bulk_table}").result_rows[0][0]
-        )
-        async_count = int(
-            client.query(f"SELECT count() FROM {async_table}").result_rows[0][0]
-        )
-        expected = rounds * args.batch_size
-        result = {
+        for index, (batch_size, flush_window_ms) in enumerate(
+            product(batch_sizes, flush_windows)
+        ):
+            rows = max(args.rows, args.rounds * batch_size)
+            bulk_table = f"aitos_latency_bulk_{suffix}_{index}"
+            async_table = f"aitos_latency_async_{suffix}_{index}"
+            tables = [bulk_table, async_table]
+            try:
+                for table in tables:
+                    client.command(create_sql.format(table=table))
+                bulk = _run_mode(
+                    config,
+                    bulk_table,
+                    rows=rows,
+                    batch_size=batch_size,
+                    workers=args.workers,
+                    async_insert=False,
+                    flush_window_ms=flush_window_ms,
+                )
+                async_result = _run_mode(
+                    config,
+                    async_table,
+                    rows=rows,
+                    batch_size=batch_size,
+                    workers=args.workers,
+                    async_insert=True,
+                    flush_window_ms=flush_window_ms,
+                )
+                bulk_count = int(
+                    client.query(f"SELECT count() FROM {bulk_table}").result_rows[0][0]
+                )
+                async_count = int(
+                    client.query(f"SELECT count() FROM {async_table}").result_rows[0][0]
+                )
+                result = {
+                    "batch_size": batch_size,
+                    "flush_window_ms": flush_window_ms,
+                    "workers": args.workers,
+                    "expected_rows_per_mode": rows,
+                    "verified_rows": {
+                        "client_bulk_insert": bulk_count,
+                        "durable_async_insert": async_count,
+                    },
+                    "results": [bulk, async_result],
+                }
+                results.append(result)
+                if bulk_count != rows or async_count != rows:
+                    raise RuntimeError(
+                        "row-count verification failed; benchmark results are invalid"
+                    )
+            finally:
+                for table in tables:
+                    try:
+                        client.command(f"DROP TABLE IF EXISTS {table}")
+                    except Exception:
+                        pass
+        report = {
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "server_version": client.server_version,
             "database": config["database"],
+            "payload_profile": "synthetic_mixed_trade_depth",
+            "symbols": ["BTCUSDT", "LTCUSDT"],
             "workers": args.workers,
-            "batch_size": args.batch_size,
-            "rounds_per_mode": rounds,
-            "expected_rows_per_mode": expected,
-            "verified_rows": {
-                "client_bulk_insert": bulk_count,
-                "durable_async_insert": async_count,
-            },
-            "results": [bulk, async_result],
+            "batch_sizes": batch_sizes,
+            "flush_windows_ms": flush_windows,
             "durability": {
                 "async_insert": 1,
                 "wait_for_async_insert": 1,
-                "busy_timeout_ms": 100,
             },
+            "results": results,
         }
-        print(json.dumps(result, indent=2, sort_keys=True))
-        if bulk_count != expected or async_count != expected:
-            raise RuntimeError(
-                "row-count verification failed; benchmark results are invalid"
-            )
+        print(json.dumps(report, indent=2, sort_keys=True))
     finally:
-        for table in tables:
-            try:
-                client.command(f"DROP TABLE IF EXISTS {table}")
-            except Exception:
-                pass
         client.close()
     return 0
 
