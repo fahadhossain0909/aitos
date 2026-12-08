@@ -114,6 +114,7 @@ def collect(paths: list[str]) -> dict[str, object]:
         files.extend(p for p in candidates if p.is_file() and ROOT in p.parents)
     modules: dict[str, dict[str, object]] = {}
     function_index: dict[str, str] = {}
+    class_index: dict[str, str] = {}
     for path in sorted(set(files)):
         try:
             source = path.read_text(encoding="utf-8")
@@ -143,6 +144,7 @@ def collect(paths: list[str]) -> dict[str, object]:
             for node in body:
                 if isinstance(node, ast.ClassDef):
                     class_name = f"{scope}.{node.name}"
+                    class_index[class_name] = str(path.relative_to(ROOT))
                     collect_definitions(node.body, class_name, class_name)
                 elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     qualified = f"{scope}.{node.name}"
@@ -198,9 +200,24 @@ def collect(paths: list[str]) -> dict[str, object]:
                 target = next(
                     (candidate for candidate in candidates if candidate in known), None
                 )
+                target_kind = "function"
+                if target is None:
+                    target = next(
+                        (
+                            f"{candidate}.__init__"
+                            for candidate in candidates
+                            if candidate in class_index
+                            and f"{candidate}.__init__" in known
+                        ),
+                        None,
+                    )
+                    if target is not None:
+                        target_kind = "class_constructor"
                 record = {"source": fn["name"], "line": call["line"], "call": name}
                 if target:
-                    edges.append({**record, "target": target})
+                    edges.append(
+                        {**record, "target": target, "target_kind": target_kind}
+                    )
                 elif name:
                     unresolved.append(record)
 
@@ -235,6 +252,7 @@ def collect(paths: list[str]) -> dict[str, object]:
             "Unresolved calls must be reviewed; absence from this graph is not proof of absence from a runtime path.",
         ],
         "modules": modules,
+        "class_index": class_index,
         "direct_edges": edges,
         "unresolved_calls": unresolved,
         "external_call_candidates": external_call_candidates,
