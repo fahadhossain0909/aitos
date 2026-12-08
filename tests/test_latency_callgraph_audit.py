@@ -236,7 +236,10 @@ def test_callgraph_reports_unresolved_instance_dispatch_candidates(
         "class Worker:\\n"
         "    async def start(self, event):\\n"
         "        await self.handler(event)\\n"
-        "        await self.resolve_handler()(event)\\n",
+        "        await self.resolve_handler()(event)\\n"
+        "        await self.target(event)\\n"
+        "    async def target(self, event):\\n"
+        "        return event\\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
@@ -244,9 +247,11 @@ def test_callgraph_reports_unresolved_instance_dispatch_candidates(
     report = audit.collect(["fixture.py"])
 
     candidates = report["dynamic_dispatch_candidates"]
-    assert len(candidates) == 3
+    assert len(candidates) == 4
     assert {item["reason"] for item in candidates} == {
         "instance_or_class_attribute_call",
         "call_result_invocation",
     }
-    assert report["summary"]["dynamic_dispatch_candidates"] == 3
+    assert report["summary"]["dynamic_dispatch_candidates"] == 4
+    assert any(item["statically_resolved"] for item in candidates)
+    assert any(not item["statically_resolved"] for item in candidates)
