@@ -190,6 +190,10 @@ The position-monitor `LiveStateContextProvider` now reads the immutable per-symb
 
 Added `docs/latency-hot-path-manual-inventory.md` with explicit classifications for the principal WebSocket, gateway, Redis, scanner, position-monitor, persistence and background-work boundaries. It records source-owned queue capacities, producer/consumer ownership, overflow policy, durability/ACK rules, retry and shutdown behavior. This closes the manual classification for the reviewed boundaries only. It does not close the full P0 graph: dynamic call sites, instance-derived capacities, cross-process stateful ordering and runtime queue occupancy still need independent evidence.
 
+### F-25 — First real persisted BTCUSDT trade-tail fixture and order-flow replay parity test
+
+Added `tests/fixtures/market_data/binance_btcusdt_trade_tail_2026-12-08.json`, a 12-row bounded tail exported read-only from staging `aitos.trade_ticks`. The fixture records its capture window and explicitly labels itself incomplete/non-contiguous; it contains no aligned book snapshot or kline window and is not full strategy-equivalence evidence. A new test replays it through `OrderFlowEngine.ingest_many` and one-trade-at-a-time ingestion, asserting the captured CVD, delta, buy/sell volume, VWAP, imbalance and discrete direction. This is a first real-data trade-flow golden, not a complete AMT/OFI/footprint/liquidity/ATR/MTF/risk replay.
+
 ## Required workstreams
 
 ### P0 — Complete dependency and I/O inventory
@@ -243,7 +247,8 @@ Added `docs/latency-hot-path-manual-inventory.md` with explicit classifications 
 ### P5 — Calculation equivalence
 - [x] Add cache invalidation tests for candle, trade, book and previous AMT profile changes.
 - [x] Compare the cached scanner bundle with the pure reference calculation on deterministic fixture data.
-- [ ] Build reproducible golden fixtures from captured/replayable market streams.
+- [x] Add one bounded real persisted BTCUSDT trade-tail fixture and assert batch-vs-incremental OrderFlow/CVD replay parity; fixture limitations are documented.
+- [ ] Build complete, time-aligned real trade/book/kline replay windows for the full feature and strategy-equivalence suite.
 - [ ] Compare optimized and reference outputs within numeric tolerances; require exact equality for discrete gates/directions.
 - [ ] Test duplicate, late, out-of-order, gap, correction and rolling-window eviction cases.
 
