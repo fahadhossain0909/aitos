@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import time
 from pathlib import Path
 from typing import Any
@@ -152,7 +151,6 @@ def collect(
     started = time.monotonic()
     deadline = started + duration_seconds
     while True:
-        sample_started = time.monotonic()
         for venue, url in targets.items():
             try:
                 health = _fetch_health(url, timeout_seconds)
@@ -170,8 +168,6 @@ def collect(
         if now >= deadline:
             break
         time.sleep(min(interval_seconds, max(0.0, deadline - now)))
-        if time.monotonic() <= sample_started:
-            time.sleep(0.001)
 
     summaries = {}
     blockers = []
