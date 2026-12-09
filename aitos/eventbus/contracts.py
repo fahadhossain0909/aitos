@@ -62,6 +62,7 @@ class EventBusProtocol(Protocol):
         max_in_flight: int = 1,
         recover_pending: bool = False,
         concurrency_class: str = "default",
+        single_active_group: bool = False,
     ) -> SubscriptionProtocol: ...
 
     async def request_reply(
