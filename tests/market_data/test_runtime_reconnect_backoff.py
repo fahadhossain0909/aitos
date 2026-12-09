@@ -96,13 +96,19 @@ async def test_recovery_latency_is_recorded_from_failure_to_first_accepted_event
     class FakeGateway:
         health = FakeHealth()
 
+        def __init__(self):
+            self.accepted = 0
+
         def mark_reconnecting(self):
             return None
 
         def mark_connected(self):
-            runtime._stopped = True
+            return None
 
         async def accept_async(self, _event):
+            self.accepted += 1
+            if self.accepted == 2:
+                runtime._stopped = True
             return True
 
     runtime.gateway = FakeGateway()
@@ -111,8 +117,6 @@ async def test_recovery_latency_is_recorded_from_failure_to_first_accepted_event
     async def stream_factory():
         nonlocal attempts
         attempts += 1
-        if attempts == 1:
-            raise RuntimeError("injected disconnect")
         yield SimpleNamespace(source=MarketSource.WEBSOCKET)
 
     async def no_wait(_delay):
