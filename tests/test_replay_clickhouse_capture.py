@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -75,6 +76,10 @@ def test_capture_replay_builds_chronological_btc_ltc_rows():
     assert [row[0] for row in rows] == list(range(8))
     assert all(isinstance(row[3], datetime) for row in rows)
     assert all(isinstance(row[6], str) for row in rows)
+    depth_row = next(row for row in rows if row[2] == "book_delta")
+    depth_payload = json.loads(depth_row[6])
+    assert depth_payload["final_update_id"] == 11
+    assert depth_payload["previous_update_id"] == 10
 
 
 def test_capture_replay_rejects_incomplete_or_missing_symbol_capture():
