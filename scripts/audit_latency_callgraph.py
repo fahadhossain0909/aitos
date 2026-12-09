@@ -88,7 +88,6 @@ def _matches_marker(call: str, marker: str) -> bool:
     return tail == marker
 
 
-
 def _static_value(node: ast.AST, constants: dict[str, object]) -> object | None:
     """Evaluate side-effect-free literal capacity expressions for the inventory."""
     if isinstance(node, ast.Constant) and isinstance(
@@ -393,7 +392,9 @@ def collect(paths: list[str]) -> dict[str, object]:
                     qualified = f"{scope}.{node.name}"
                     scan = FunctionScan(module, qualified, class_scope)
                     scan.module_constants = module_constants
-                    scan.parameter_defaults = _parameter_defaults(node, module_constants)
+                    scan.parameter_defaults = _parameter_defaults(
+                        node, module_constants
+                    )
                     if class_scope:
                         scan.instance_constants = class_instance_constants.get(
                             class_scope, {}
@@ -597,7 +598,14 @@ def collect(paths: list[str]) -> dict[str, object]:
         "wait",
         "wait_for",
     }
-    database_methods = {"commit", "connect", "execute", "executemany", "executescript", "insert"}
+    database_methods = {
+        "commit",
+        "connect",
+        "execute",
+        "executemany",
+        "executescript",
+        "insert",
+    }
     filesystem_methods = {
         "exists",
         "expanduser",
@@ -625,10 +633,15 @@ def collect(paths: list[str]) -> dict[str, object]:
             classes.append("logging_candidate")
         if any(_matches_marker(call, marker) for marker in LOCK_MARKERS) or (
             tail in {"get", "put", "task_done", "join"}
-            and any(token in receiver for token in ("queue", "channel", "buffer"))
+            and any(
+                token in receiver for token in ("queue", "channel", "buffer")
+            )
         ):
             classes.append("queue_or_synchronization_candidate")
-        if call.startswith(("asyncio.", "threading.")) and tail in async_scheduling_methods:
+        if (
+            call.startswith(("asyncio.", "threading."))
+            and tail in async_scheduling_methods
+        ):
             classes.append("async_scheduling_candidate")
         if call.startswith(("os.getenv", "os.environ")):
             classes.append("configuration_lookup_candidate")
@@ -641,7 +654,10 @@ def collect(paths: list[str]) -> dict[str, object]:
         if (
             "sqlite" in lower
             or "clickhouse" in lower
-            or any(token in receiver for token in ("_conn", "connection", "cursor", "database"))
+            or any(
+                token in receiver
+                for token in ("_conn", "connection", "cursor", "database")
+            )
             or tail in database_methods
         ):
             classes.append("database_io_candidate")
@@ -656,7 +672,10 @@ def collect(paths: list[str]) -> dict[str, object]:
                 "exchange.",
                 "http",
             )
-        ) or any(token in receiver for token in ("redis", "websocket", "exchange", "http_client")):
+        ) or any(
+            token in receiver
+            for token in ("redis", "websocket", "exchange", "http_client")
+        ):
             classes.append("network_or_cache_io_candidate")
         if call.startswith("components.") or call.startswith("module."):
             classes.append("injected_component_call")
@@ -669,7 +688,11 @@ def collect(paths: list[str]) -> dict[str, object]:
             token in receiver for token in ("client", "session", "http")
         ):
             classes.append("network_or_cache_io_candidate")
-        if call.startswith(("pathlib.", "Path.")) or tail in filesystem_methods or tail == "Path":
+        if (
+            call.startswith(("pathlib.", "Path."))
+            or tail in filesystem_methods
+            or tail == "Path"
+        ):
             classes.append("filesystem_io_candidate")
         if tail in exception_names:
             classes.append("exception_or_control_flow_candidate")
