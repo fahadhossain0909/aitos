@@ -457,3 +457,46 @@ def test_callgraph_resolves_resource_capacity_from_constructor_parameter_default
     assert {
         (site["capacity_value"], site["capacity_source"]) for site in queue_sites
     } == {(17, "parameter_default"), (17, "instance_attribute")}
+
+
+
+def test_callgraph_classifies_lifecycle_lock_filesystem_and_injected_calls(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "run_paper_trading.py").write_text(
+        "import copy\n"
+        "import glob\n"
+        "import threading\n"
+        "async def main(cleanup, service):\n"
+        "    glob.glob('*.txt')\n"
+        "    threading.RLock()\n"
+        "    copy.deepcopy({'limit': 1})\n"
+        "    cleanup.push_async_callback(lambda: None)\n"
+        "    service.refresh()\n"
+        "    RiskLimits()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "run_live_trading.py").write_text(
+        "async def main():\n    return None\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+
+    report = audit.collect(["run_paper_trading.py", "run_live_trading.py"])
+    calls = {
+        call["call"]: set(call["operation_classes"])
+        for call in report["reachable_unresolved_calls_by_root"][
+            "run_paper_trading.main"
+        ]
+    }
+
+    assert "filesystem_io_candidate" in calls["glob.glob"]
+    assert "queue_or_synchronization_candidate" in calls["threading.RLock"]
+    assert "builtin_or_stdlib_compute_candidate" in calls["copy.deepcopy"]
+    assert "lifecycle_registration_candidate" in calls[
+        "cleanup.push_async_callback"
+    ]
+    assert "object_or_injected_method_requires_source_review" in calls[
+        "service.refresh"
+    ]
+    assert "type_constructor_or_factory_candidate" in calls["RiskLimits"]
