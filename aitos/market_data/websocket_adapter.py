@@ -301,12 +301,11 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
             values = sorted(
                 float(value) for value in state.get("recovery_samples_seconds", [])
             )
+
             def percentile(fraction: float) -> float | None:
                 if not values:
                     return None
-                index = min(
-                    len(values) - 1, int((len(values) - 1) * fraction + 0.5)
-                )
+                index = min(len(values) - 1, int((len(values) - 1) * fraction + 0.5))
                 return round(values[index], 4)
             snapshot = {
                 key: (list(value) if isinstance(value, list) else value)
