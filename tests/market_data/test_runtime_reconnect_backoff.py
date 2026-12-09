@@ -116,7 +116,7 @@ async def test_recovery_latency_is_recorded_from_failure_to_first_accepted_event
         yield SimpleNamespace(source=MarketSource.WEBSOCKET)
 
     async def no_wait(_delay):
-        await asyncio.sleep(0)
+        return None
 
     monkeypatch.setattr(runtime_module.asyncio, "sleep", no_wait)
     await runtime._run("trades", stream_factory)
