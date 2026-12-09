@@ -68,6 +68,7 @@ class InProcessBus(AITOSModule):
         # cardinality; each topic competes for the same bounded replay window.
         self._history: deque[Event] = deque(maxlen=self._history_limit)
         self._subscriptions: list[InProcessSubscription] = []
+        self._group_handler_semaphores: dict[str, asyncio.Semaphore] = {}
         self._pending_replies: dict[str, asyncio.Future[Event]] = {}
         self._published = 0
         self._consumed = 0
@@ -178,9 +179,21 @@ class InProcessBus(AITOSModule):
         max_in_flight: int = 1,
         recover_pending: bool = False,
         concurrency_class: str = "default",
+        single_active_group: bool = False,
     ) -> InProcessSubscription:
         if concurrency_class not in {"default", "critical"}:
             raise ValueError("concurrency_class must be 'default' or 'critical'")
+        if single_active_group:
+            semaphore = self._group_handler_semaphores.setdefault(
+                group, asyncio.Semaphore(1)
+            )
+            original_handler = handler
+
+            async def _serialized_handler(event: Event):
+                async with semaphore:
+                    return await original_handler(event)
+
+            handler = _serialized_handler
         self._require_initialized()
         if (
             isinstance(max_in_flight, bool)
