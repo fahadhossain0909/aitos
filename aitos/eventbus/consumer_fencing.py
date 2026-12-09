@@ -253,9 +253,11 @@ class RedisConsumerLeaseManager:
                 if not task.done():
                     task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-            await self.lease.release()
-            self._ready.clear()
-            self._lost.clear()
+            try:
+                await self.lease.release()
+            finally:
+                self._ready.clear()
+                self._lost.clear()
 
     async def _maintain(self) -> None:
         while True:
