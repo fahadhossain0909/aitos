@@ -114,7 +114,6 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                 )
                 state["connection_attempts"] = int(state["connection_attempts"]) + 1
                 async with self._connect(self.websocket_url) as ws:
-                    connected_at = time.monotonic()
                     await ws.send(json.dumps(subscribe_message))
                     if stream_key == "_parse_book":
                         state["sequence_resync_pending"] = True
