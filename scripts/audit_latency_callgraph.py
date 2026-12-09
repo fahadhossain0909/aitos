@@ -150,6 +150,7 @@ class FunctionScan(ast.NodeVisitor):
         self.operations: list[dict[str, object]] = []
         self.resource_sites: list[dict[str, object]] = []
         self.module_constants: dict[str, object] = {}
+        self.parameter_defaults: dict[str, object] = {}
         self.instance_constants: dict[str, object] = {}
 
     def visit_Await(self, node: ast.Await) -> None:
@@ -213,12 +214,17 @@ class FunctionScan(ast.NodeVisitor):
                 capacity_value = capacity_node.value
                 capacity_source = "literal"
             elif isinstance(capacity_node, ast.Name):
-                capacity_value = self.module_constants.get(capacity_node.id)
-                capacity_source = (
-                    "module_constant"
-                    if capacity_value is not None
-                    else "unresolved_name"
+                capacity_value = self.parameter_defaults.get(
+                    capacity_node.id, self.module_constants.get(capacity_node.id)
                 )
+                if capacity_node.id in self.parameter_defaults:
+                    capacity_source = "parameter_default"
+                else:
+                    capacity_source = (
+                        "module_constant"
+                        if capacity_value is not None
+                        else "unresolved_name"
+                    )
             elif (
                 isinstance(capacity_node, ast.Attribute)
                 and isinstance(capacity_node.value, ast.Name)
@@ -361,6 +367,21 @@ def collect(paths: list[str]) -> dict[str, object]:
                     qualified = f"{scope}.{node.name}"
                     scan = FunctionScan(module, qualified, class_scope)
                     scan.module_constants = module_constants
+                    positional = list(node.args.posonlyargs) + list(node.args.args)
+                    default_start = len(positional) - len(node.args.defaults)
+                    for argument, default in zip(
+                        positional[default_start:], node.args.defaults
+                    ):
+                        value = _static_value(default, module_constants)
+                        if value is not None:
+                            scan.parameter_defaults[argument.arg] = value
+                    for argument, default in zip(
+                        node.args.kwonlyargs, node.args.kw_defaults
+                    ):
+                        if default is not None:
+                            value = _static_value(default, module_constants)
+                            if value is not None:
+                                scan.parameter_defaults[argument.arg] = value
                     if class_scope:
                         scan.instance_constants = class_instance_constants.get(
                             class_scope, {}
