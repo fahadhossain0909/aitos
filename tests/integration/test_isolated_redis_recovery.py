@@ -426,7 +426,9 @@ async def test_live_tail_does_not_reclaim_historical_pending_entries(isolated_re
         await bus.shutdown()
 
 
-async def test_two_independent_consumers_serialize_same_group_completion(isolated_redis):
+async def test_two_independent_consumers_serialize_same_group_completion(
+    isolated_redis,
+):
     """Two Redis clients cannot overtake a blocked stateful handler in one group."""
     client_a = isolated_redis.client
     client_b = Redis(unix_socket_path=str(isolated_redis.socket))
