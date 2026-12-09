@@ -12,8 +12,13 @@ from typing import Any
 
 from aitos.logging_setup import get_logger
 
-from .consumer_fencing import RedisConsumerLease
-from .consumer_fencing import LEASE_RETRY_INTERVAL_SECONDS
+from .consumer_fencing import (
+    LEASE_RETRY_INTERVAL_SECONDS,
+    RedisConsumerLease,
+    assert_current_consumer_fence,
+    bind_consumer_lease,
+    reset_consumer_lease,
+)
 from .redis_bus import (
     CONSUMER_BLOCK_MS,
     MAX_DELIVERY_ATTEMPTS,
@@ -138,7 +143,9 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                 wait_token = _PERSISTENCE_WAIT_SECONDS.set(0.0)
                 attempt_started = time.perf_counter()
                 try:
+                    await assert_current_consumer_fence()
                     response = await handler(event)
+                    await assert_current_consumer_fence()
                     last_error = None
                 except Exception as exc:
                     last_error = exc
@@ -208,6 +215,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     # the DLQ record before ACKing the source, preserving order.
                     exhausted_fields = dict(fields)
                     exhausted_fields["_delivery_attempts"] = MAX_DELIVERY_ATTEMPTS - 1
+                    await assert_current_consumer_fence()
                     await self._handle_failed_event(
                         stream_key, group, entry_id, exhausted_fields, last_error
                     )
@@ -224,6 +232,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                 stream=stream_key,
                 group=group,
             )
+            await assert_current_consumer_fence()
             ack_helper = getattr(self, "_ack_with_telemetry", None)
             while True:
                 ack_started = time.perf_counter()
@@ -311,6 +320,8 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
             concurrency_class
         )
 
+        active_lease: RedisConsumerLease | None = None
+
         async def _process_entry(
             stream_key: str, entry_id: Any, fields: dict[str, Any]
         ) -> None:
@@ -330,9 +341,15 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         group=group,
                         concurrency_class=concurrency_class,
                     )
-                    await self._process_message(
-                        stream_key, entry_id, fields, group, handler
-                    )
+                    lease_token = bind_consumer_lease(active_lease) if active_lease else None
+                    try:
+                        await assert_current_consumer_fence()
+                        await self._process_message(
+                            stream_key, entry_id, fields, group, handler
+                        )
+                    finally:
+                        if lease_token is not None:
+                            reset_consumer_lease(lease_token)
 
         async def _consume_stream_owned(stream_topic: str) -> None:
             stream_key = f"stream:{stream_topic}"
@@ -487,6 +504,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     continue
 
                 lost = asyncio.Event()
+                active_lease = lease
                 renewal_task = asyncio.create_task(
                     lease.maintain(lost),
                     name=f"consumer-lease-renew-{stream_topic}",
@@ -512,6 +530,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                             task.cancel()
                     await asyncio.gather(worker_task, renewal_task, return_exceptions=True)
                     await lease.release()
+                    active_lease = None
 
                 if lost.is_set():
                     logger.warning(
