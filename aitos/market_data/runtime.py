@@ -107,9 +107,7 @@ class CanonicalMarketDataRuntime:
             try:
                 snapshot["adapter_recovery"] = adapter_forensics()
             except Exception as exc:
-                snapshot["adapter_recovery"] = {
-                    "diagnostics_error": type(exc).__name__
-                }
+                snapshot["adapter_recovery"] = {"diagnostics_error": type(exc).__name__}
         orderbook_forensics = getattr(
             self._orderbook_stream, "forensics_snapshot", None
         )
@@ -168,8 +166,20 @@ class CanonicalMarketDataRuntime:
                     "p95_seconds": None,
                     "max_seconds": None,
                 },
-                "venue": str(getattr(getattr(self.adapter, "venue", None), "value", getattr(self.adapter, "venue", "unknown"))),
-                "market_type": str(getattr(getattr(self.adapter, "market_type", None), "value", getattr(self.adapter, "market_type", "unknown"))),
+                "venue": str(
+                    getattr(
+                        getattr(self.adapter, "venue", None),
+                        "value",
+                        getattr(self.adapter, "venue", "unknown"),
+                    )
+                ),
+                "market_type": str(
+                    getattr(
+                        getattr(self.adapter, "market_type", None),
+                        "value",
+                        getattr(self.adapter, "market_type", "unknown"),
+                    )
+                ),
             },
         )
 
@@ -474,7 +484,9 @@ class CanonicalMarketDataRuntime:
                     if accepted and event.source == MarketSource.WEBSOCKET:
                         recovery_started = state.get("recovery_pending_since_monotonic")
                         if isinstance(recovery_started, (int, float)):
-                            recovery_seconds = max(0.0, time.monotonic() - recovery_started)
+                            recovery_seconds = max(
+                                0.0, time.monotonic() - recovery_started
+                            )
                             samples = state.setdefault("recovery_samples_seconds", [])
                             if not isinstance(samples, list):
                                 samples = []
@@ -483,9 +495,14 @@ class CanonicalMarketDataRuntime:
                             del samples[:-128]
                             ordered = sorted(float(value) for value in samples)
                             def _recovery_percentile(fraction: float) -> float:
-                                index = min(len(ordered) - 1, int((len(ordered) - 1) * fraction + 0.5))
+                                index = min(
+                                    len(ordered) - 1,
+                                    int((len(ordered) - 1) * fraction + 0.5),
+                                )
                                 return round(ordered[index], 4)
-                            state["recovery_count"] = int(state.get("recovery_count", 0)) + 1
+                            state["recovery_count"] = (
+                                int(state.get("recovery_count", 0)) + 1
+                            )
                             state["last_recovery_seconds"] = round(recovery_seconds, 4)
                             state["last_recovery_at"] = time.time()
                             state["recovery_latency"] = {
