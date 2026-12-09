@@ -31,8 +31,11 @@ class FakeBus:
         start_id="$",
         live_only=False,
         concurrency_class="default",
+        single_active_group=False,
     ):
-        self.subscriptions.append((topic, group, handler, start_id, live_only))
+        self.subscriptions.append(
+            (topic, group, handler, start_id, live_only, single_active_group)
+        )
         return FakeSubscription()
 
 
@@ -74,6 +77,7 @@ async def test_initialize_subscribes_once_to_canonical_live_channels():
     assert topics == ["market.trade", "market.book.snapshot"]
     assert all(item[1] == "live-scanner-cache-v1" for item in bus.subscriptions)
     assert all(item[4] is True for item in bus.subscriptions)
+    assert all(item[5] is True for item in bus.subscriptions)
     await cache.shutdown()
 
 
