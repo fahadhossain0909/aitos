@@ -681,7 +681,7 @@ def collect(paths: list[str]) -> dict[str, object]:
             "from_dict",
         }:
             classes.append("serialization_candidate")
-        if any(marker in lower for marker in LOG_MARKERS):
+        if any(_matches_marker(call, marker) for marker in LOG_MARKERS):
             classes.append("logging_candidate")
         if any(_matches_marker(call, marker) for marker in LOCK_MARKERS) or (
             tail in {"get", "put", "task_done", "join"}
