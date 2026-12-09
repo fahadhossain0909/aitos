@@ -1522,6 +1522,7 @@ class TradeStatePersistence:
                 "trade.position_opened",
                 self._save_event,
                 group="trade-state-persistence",
+                single_active_group=True,
             )
         )
         self._subscriptions.append(
@@ -1529,6 +1530,7 @@ class TradeStatePersistence:
                 "trade.position_updated",
                 self._save_event,
                 group="trade-state-persistence",
+                single_active_group=True,
             )
         )
         self._subscriptions.append(
@@ -1536,6 +1538,7 @@ class TradeStatePersistence:
                 "trade.trailing_sl",
                 self._save_event,
                 group="trade-state-persistence",
+                single_active_group=True,
             )
         )
         self._subscriptions.append(
@@ -1543,6 +1546,7 @@ class TradeStatePersistence:
                 "trade.partial_close",
                 self._save_event,
                 group="trade-state-persistence",
+                single_active_group=True,
             )
         )
         self._subscriptions.append(
@@ -1550,6 +1554,7 @@ class TradeStatePersistence:
                 "trade.position_closed",
                 self._delete_event,
                 group="trade-state-persistence",
+                single_active_group=True,
             )
         )
         self._lifecycle._execution_state_writer = self.persist_execution_state
