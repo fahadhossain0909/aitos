@@ -346,7 +346,9 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         group=group,
                         concurrency_class=concurrency_class,
                     )
-                    lease_token = bind_consumer_lease(active_lease) if active_lease else None
+                    lease_token = (
+                        bind_consumer_lease(active_lease) if active_lease else None
+                    )
                     try:
                         await assert_current_consumer_fence()
                         await self._process_message(
@@ -402,7 +404,9 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                                 chunk = pending[offset : offset + max_in_flight]
                                 await asyncio.gather(
                                     *(
-                                        _process_entry(stream_key, entry_id, fields, active_lease)
+                                        _process_entry(
+                                            stream_key, entry_id, fields, active_lease
+                                        )
                                         for entry_id, fields in chunk
                                     )
                                 )
@@ -478,7 +482,9 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                             chunk = messages[offset : offset + max_in_flight]
                             await asyncio.gather(
                                 *(
-                                    _process_entry(returned_stream, entry_id, fields, active_lease)
+                                    _process_entry(
+                                        returned_stream, entry_id, fields, active_lease
+                                    )
                                     for entry_id, fields in chunk
                                 )
                             )
@@ -502,7 +508,13 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     self._last_error = str(exc)[:500]
                     logger.warning(
                         "single-active-consumer lease acquisition failed closed",
-                        extra={"aitos_extra": {"stream": stream_key, "group": group, "error": str(exc)}},
+                        extra={
+                            "aitos_extra": {
+                                "stream": stream_key,
+                                "group": group,
+                                "error": str(exc),
+                            }
+                        },
                     )
                     await asyncio.sleep(LEASE_RETRY_INTERVAL_SECONDS)
                     continue
@@ -534,7 +546,9 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     for task in (worker_task, renewal_task):
                         if not task.done():
                             task.cancel()
-                    await asyncio.gather(worker_task, renewal_task, return_exceptions=True)
+                    await asyncio.gather(
+                        worker_task, renewal_task, return_exceptions=True
+                    )
                     await lease.release()
 
                 if lost.is_set():
