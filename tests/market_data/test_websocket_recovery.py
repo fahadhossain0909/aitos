@@ -1,0 +1,94 @@
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
+from aitos.market_data.websocket_adapter import JsonWebSocketAdapter
+
+
+class _FakeWebSocket:
+    def __init__(self, frames):
+        self._frames = iter(frames)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return None
+
+    async def send(self, _payload):
+        return None
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        try:
+            frame = next(self._frames)
+        except StopIteration as exc:
+            raise RuntimeError("injected websocket disconnect") from exc
+        return json.dumps(frame)
+
+
+class _BookAdapter(JsonWebSocketAdapter):
+    websocket_url = "wss://example.invalid/public"
+
+    def __init__(self):
+        self._connections = [
+            _FakeWebSocket(
+                [
+                    {"type": "delta", "sequence": 10},
+                    {"type": "snapshot", "sequence": 11},
+                ]
+            ),
+            _FakeWebSocket(
+                [
+                    {"type": "delta", "sequence": 12},
+                    {"type": "snapshot", "sequence": 13},
+                ]
+            ),
+        ]
+
+    def _connect(self, _url):
+        return self._connections.pop(0)
+
+    def _parse_book(self, message):
+        return MarketEvent(
+            event_type=(
+                MarketEventType.BOOK_SNAPSHOT
+                if message["type"] == "snapshot"
+                else MarketEventType.BOOK_DELTA
+            ),
+            exchange="test",
+            market="perpetual",
+            symbol="BTCUSDT",
+            event_time=datetime.now(timezone.utc),
+            payload={"last_update_id": message["sequence"]},
+            source=MarketSource.WEBSOCKET,
+            sequence=message["sequence"],
+        )
+
+
+@pytest.mark.asyncio
+async def test_book_stream_waits_for_snapshot_after_initial_connect_and_reconnect():
+    adapter = _BookAdapter()
+    stream = adapter._stream(
+        ["BTCUSDT"], {"op": "subscribe"}, adapter._parse_book
+    )
+
+    first = await anext(stream)
+    second = await anext(stream)
+    await stream.aclose()
+
+    assert first.event_type is MarketEventType.BOOK_SNAPSHOT
+    assert first.sequence == 11
+    assert second.event_type is MarketEventType.BOOK_SNAPSHOT
+    assert second.sequence == 13
+
+    evidence = adapter.forensics_snapshot()["streams"]["_parse_book"]
+    assert evidence["sequence_resync_successes"] == 2
+    assert evidence["sequence_resync_failures"] == 2
+    assert evidence["reconnects"] == 1
+    assert evidence["recovery_count"] == 1
+    assert evidence["last_recovery_seconds"] >= 0
