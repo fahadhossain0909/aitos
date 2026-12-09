@@ -127,6 +127,25 @@ def _static_value(node: ast.AST, constants: dict[str, object]) -> object | None:
     return None
 
 
+def _parameter_defaults(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    constants: dict[str, object],
+) -> dict[str, object]:
+    defaults: dict[str, object] = {}
+    positional = list(node.args.posonlyargs) + list(node.args.args)
+    default_start = len(positional) - len(node.args.defaults)
+    for argument, default in zip(positional[default_start:], node.args.defaults):
+        value = _static_value(default, constants)
+        if value is not None:
+            defaults[argument.arg] = value
+    for argument, default in zip(node.args.kwonlyargs, node.args.kw_defaults):
+        if default is not None:
+            value = _static_value(default, constants)
+            if value is not None:
+                defaults[argument.arg] = value
+    return defaults
+
+
 def dotted(node: ast.AST) -> str:
     if isinstance(node, ast.Name):
         return node.id
@@ -332,7 +351,14 @@ def collect(paths: list[str]) -> dict[str, object]:
                     value_node = statement.value
                     if value_node is None:
                         continue
-                    value = _static_value(value_node, module_constants)
+                    init_defaults = (
+                        _parameter_defaults(initializer, module_constants)
+                        if initializer is not None
+                        else {}
+                    )
+                    value = _static_value(
+                        value_node, {**module_constants, **init_defaults}
+                    )
                     if value is None:
                         continue
                     if not isinstance(value, (int, float, str, bool)):
@@ -367,21 +393,7 @@ def collect(paths: list[str]) -> dict[str, object]:
                     qualified = f"{scope}.{node.name}"
                     scan = FunctionScan(module, qualified, class_scope)
                     scan.module_constants = module_constants
-                    positional = list(node.args.posonlyargs) + list(node.args.args)
-                    default_start = len(positional) - len(node.args.defaults)
-                    for argument, default in zip(
-                        positional[default_start:], node.args.defaults
-                    ):
-                        value = _static_value(default, module_constants)
-                        if value is not None:
-                            scan.parameter_defaults[argument.arg] = value
-                    for argument, default in zip(
-                        node.args.kwonlyargs, node.args.kw_defaults
-                    ):
-                        if default is not None:
-                            value = _static_value(default, module_constants)
-                            if value is not None:
-                                scan.parameter_defaults[argument.arg] = value
+                    scan.parameter_defaults = _parameter_defaults(node, module_constants)
                     if class_scope:
                         scan.instance_constants = class_instance_constants.get(
                             class_scope, {}
