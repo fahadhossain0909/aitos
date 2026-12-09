@@ -4,6 +4,7 @@ A lease serializes ownership of one (stream, consumer-group) pair across
 processes. The fencing token is exposed to handlers so durable state writers
 can reject work from a consumer whose lease has expired.
 """
+
 from __future__ import annotations
 
 import asyncio
