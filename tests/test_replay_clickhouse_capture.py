@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -10,6 +10,12 @@ def _symbol_capture():
     return {
         "complete_for_replay": True,
         "counts": {"trade_ticks": 1, "depth_events": 1, "klines": 1, "book_seed": 1},
+        "book_seed": {
+            "time": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+            "bids": [["49999", "2.0"]],
+            "asks": [["50001", "2.0"]],
+            "last_update_id": 6,
+        },
         "trade_ticks": [
             {
                 "time": now,
@@ -53,9 +59,14 @@ def test_capture_replay_builds_chronological_btc_ltc_rows():
 
     rows = _capture_rows(report)
 
-    assert len(rows) == 6
+    assert len(rows) == 8
     assert {row[1] for row in rows} == {"BTCUSDT", "LTCUSDT"}
-    assert {row[2] for row in rows} == {"trade", "depth", "kline"}
+    assert {row[2] for row in rows} == {
+        "trade",
+        "book_snapshot",
+        "book_delta",
+        "kline",
+    }
     assert [row[0] for row in rows] == list(range(6))
     assert all(isinstance(row[3], datetime) for row in rows)
     assert all(isinstance(row[6], str) for row in rows)
