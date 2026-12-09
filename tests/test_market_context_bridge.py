@@ -171,6 +171,7 @@ async def test_eventbus_binds_canonical_position_handler():
         lifecycle.handle_event,
         group="test-position-monitor",
         start_id="$",
+        single_active_group=True,
     )
     try:
         for _ in range(100):
