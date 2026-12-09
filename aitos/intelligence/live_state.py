@@ -40,6 +40,10 @@ class LiveMarketStateStore:
         self._trades: dict[str, deque[TradeTick]] = defaultdict(
             lambda: deque(maxlen=max_trades)
         )
+        self._seen_trade_ids: dict[str, set[int]] = defaultdict(set)
+        self._seen_trade_order: dict[str, deque[int]] = defaultdict(
+            lambda: deque(maxlen=max(1, max_trades * 2))
+        )
         self._flow: dict[str, OrderFlowEngine] = defaultdict(
             lambda: OrderFlowEngine(max_trades=max_trades)
         )
@@ -57,16 +61,51 @@ class LiveMarketStateStore:
         return self._trades
 
     def on_trade(self, trade: TradeTick) -> OrderFlowFeatures:
-        # This store feeds live order-flow/liquidity state, so a delayed REST
-        # recovery sample must never move the live cursor backwards. Historical
-        # data can still be persisted elsewhere and replayed explicitly.
+        # This store feeds live order-flow/liquidity state, so delayed recovery
+        # events, duplicates and out-of-order arrivals must not mutate the live
+        # decision cursor. Historical repair uses replay()/replace_trade().
+        symbol = trade.symbol.upper()
         cutoff = datetime.now(timezone.utc) - timedelta(
             seconds=LIVE_TRADE_MAX_AGE_SECONDS
         )
         if trade.timestamp < cutoff:
-            return self._flow[trade.symbol].snapshot()
-        self._trades[trade.symbol].append(trade)
-        return self._flow[trade.symbol].ingest(trade)
+            return self._flow[symbol].snapshot()
+        if trade.trade_id in self._seen_trade_ids[symbol]:
+            return self._flow[symbol].snapshot()
+        current = self._trades[symbol]
+        if current and (trade.timestamp, trade.trade_id) < (
+            current[-1].timestamp,
+            current[-1].trade_id,
+        ):
+            return self._flow[symbol].snapshot()
+
+        order = self._seen_trade_order[symbol]
+        if len(order) == order.maxlen:
+            self._seen_trade_ids[symbol].discard(order[0])
+        order.append(trade.trade_id)
+        self._seen_trade_ids[symbol].add(trade.trade_id)
+        current.append(trade)
+        return self._flow[symbol].ingest(trade)
+
+    def replace_trade(self, symbol: str, trade_id: int, replacement: TradeTick) -> bool:
+        """Apply an explicit in-window source correction to live flow state."""
+        normalized = str(symbol).upper()
+        if replacement.symbol.upper() != normalized:
+            raise ValueError("replacement symbol must match the live-state symbol")
+        if replacement.trade_id != trade_id:
+            raise ValueError("replacement trade_id must match the corrected trade")
+        current = list(self._trades[normalized])
+        for index, trade in enumerate(current):
+            if trade.trade_id == trade_id:
+                if not self._flow[normalized].replace_trade(trade_id, replacement):
+                    return False
+                current[index] = replacement
+                current.sort(key=lambda item: (item.timestamp, item.trade_id))
+                self._trades[normalized] = deque(
+                    current, maxlen=self._trades[normalized].maxlen
+                )
+                return True
+        return False
 
     def on_order_book(self, book: OrderBookSnapshot) -> tuple[LiquidityEvent, ...]:
         events = tuple(
