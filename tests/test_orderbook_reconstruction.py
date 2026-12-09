@@ -70,7 +70,6 @@ def test_sequence_gap_recovery_reseeds_and_resumes_contiguous_replay():
     assert recovered.last_update_id == 106
     assert recovered.bids[0] == (100.0, 8.0)
     assert book.forensics_snapshot()["sequence_gap_count"] == 1
-    assert book.forensics_snapshot()["recovery_success_count"] >= 0
 
 
 def test_zero_quantity_removes_price_level():
