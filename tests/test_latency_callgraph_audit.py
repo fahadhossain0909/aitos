@@ -438,7 +438,10 @@ def test_callgraph_resolves_resource_capacity_from_constructor_parameter_default
         "import asyncio\n"
         "class Collector:\n"
         "    def __init__(self, queue_capacity=17):\n"
-        "        self.queue = asyncio.Queue(maxsize=queue_capacity)\n",
+        "        self.queue_capacity = queue_capacity\n"
+        "        self.direct_queue = asyncio.Queue(maxsize=queue_capacity)\n"
+        "    def start(self):\n"
+        "        self.queue = asyncio.Queue(maxsize=self.queue_capacity)\n",
         encoding="utf-8",
     )
     (tmp_path / "run_live_trading.py").write_text(
@@ -450,7 +453,9 @@ def test_callgraph_resolves_resource_capacity_from_constructor_parameter_default
     report = audit.collect(["run_paper_trading.py", "run_live_trading.py"])
     functions = report["modules"]["run_paper_trading.py"]["functions"]
     sites = [site for function in functions for site in function["resource_sites"]]
-    queue_site = next(site for site in sites if site["kind"] == "queue")
+    queue_sites = [site for site in sites if site["kind"] == "queue"]
 
-    assert queue_site["capacity_value"] == 17
-    assert queue_site["capacity_source"] == "parameter_default"
+    assert len(queue_sites) == 2
+    assert {
+        (site["capacity_value"], site["capacity_source"]) for site in queue_sites
+    } == {(17, "parameter_default"), (17, "instance_attribute")}
