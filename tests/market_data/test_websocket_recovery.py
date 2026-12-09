@@ -34,8 +34,8 @@ class _FakeWebSocket:
 class _BookAdapter(JsonWebSocketAdapter):
     websocket_url = "wss://example.invalid/public"
 
-    def __init__(self):
-        self._connections = [
+    def __init__(self, connections=None):
+        self._connections = connections or [
             _FakeWebSocket(
                 [
                     {"type": "delta", "sequence": 10},
@@ -95,3 +95,51 @@ async def test_book_stream_waits_for_snapshot_after_initial_connect_and_reconnec
     assert evidence["recovery_latency"]["count"] == 1
     assert evidence["recovery_latency"]["p50_seconds"] >= 0
     assert evidence["recovery_latency"]["p95_seconds"] >= 0
+
+@pytest.mark.asyncio
+async def test_explicit_previous_sequence_gap_forces_reconnect_and_snapshot():
+    adapter = _BookAdapter(
+        [
+            _FakeWebSocket(
+                [
+                    {"type": "snapshot", "sequence": 10},
+                    {"type": "delta", "sequence": 11, "previous": 10},
+                    {"type": "delta", "sequence": 12, "previous": 9},
+                ]
+            ),
+            _FakeWebSocket([{"type": "snapshot", "sequence": 20}]),
+        ]
+    )
+
+    async def parse_book(message):
+        return message
+
+    def event_parser(message):
+        event = adapter._parse_book(message)
+        if event.event_type is MarketEventType.BOOK_DELTA:
+            payload = dict(event.payload)
+            payload["previous_update_id"] = message.get("previous")
+            return MarketEvent(
+                event_type=event.event_type,
+                exchange=event.exchange,
+                market=event.market,
+                symbol=event.symbol,
+                event_time=event.event_time,
+                payload=payload,
+                source=event.source,
+                sequence=event.sequence,
+            )
+        return event
+
+    event_parser.__name__ = "_parse_book"
+    stream = adapter._stream(["BTCUSDT"], {"op": "subscribe"}, event_parser)
+    first = await anext(stream)
+    second = await anext(stream)
+    third = await anext(stream)
+    await stream.aclose()
+
+    assert [first.sequence, second.sequence, third.sequence] == [10, 11, 20]
+    evidence = adapter.forensics_snapshot()["streams"]["_parse_book"]
+    assert evidence["sequence_gap_reconnects"] == 1
+    assert evidence["sequence_resync_successes"] == 2
+    assert evidence["recovery_count"] == 1
