@@ -350,4 +350,12 @@ The remaining unchecked P0–P6 items below stay open until their code, regressi
 - Added runtime stream recovery metrics from failure to first accepted WebSocket event, including venue/market identity and bounded p50/p95/max samples.
 - Added generic JSON WebSocket adapter recovery metrics for Bybit/OKX-style adapters and bounded per-symbol recovery percentiles for Binance managed order books. Book streams discard deltas until a fresh snapshot is observed after each connection/reconnection; telemetry records snapshot resynchronization success/failure and reconnect recovery latency. Adapter diagnostics are surfaced through the canonical runtime health snapshot.
 - Added deterministic tests proving delta frames are not released before a post-reconnect snapshot and that recovery percentiles are populated.
+- Added `scripts/collect_venue_recovery_evidence.py` to poll one read-only health endpoint per active venue (Binance, Bybit and OKX), retain time-series snapshots, report per-symbol/per-stream recovery percentiles, and fail closed unless each venue has an observed reconnect recovery and a post-reconnect snapshot resync. Startup snapshots do not count as reconnect evidence.
+- Staging execution sequence:
+  ```bash
+  python scripts/capture_latency_replay.py --start 2026-12-09T08:00:00Z --end 2026-12-09T09:00:00Z --output /tmp/aitos-btc-ltc-capture.json
+  CLICKHOUSE_HOST=127.0.0.1 CLICKHOUSE_PORT=8123 python scripts/replay_clickhouse_capture.py --capture /tmp/aitos-btc-ltc-capture.json --allow-ddl --output /tmp/aitos-clickhouse-replay.json
+  python scripts/collect_venue_recovery_evidence.py --target binance=https://BINANCE-HEALTH/health --target bybit=https://BYBIT-HEALTH/health --target okx=https://OKX-HEALTH/health --output /tmp/aitos-venue-recovery.json
+  ```
+  Replace the health URLs with the three paper/staging adapter endpoints. The recovery collector defaults to a 15-minute observation window and requires at least one reconnect and one post-reconnect snapshot resync per venue.
 - **Still open:** run the captured replay and query-ID join against a representative staging window; collect actual per-active-adapter exchange reconnect and sequence-resync samples; verify the exact deployed PR image; and retain insert/merge/disk-pressure evidence. The current staging history gaps remain a hard blocker for claiming representative BTC/LTC replay. Do not synthesize or infer missing market events.
