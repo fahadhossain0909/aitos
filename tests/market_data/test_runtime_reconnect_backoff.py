@@ -72,3 +72,60 @@ async def test_reconnect_sleep_uses_bounded_jitter_and_reports_actual_delay(
     assert observed_delays == [1.2]
     assert state["last_reconnect_delay_seconds"] == 1.2
     assert state["consecutive_failures"] == 1
+
+@pytest.mark.asyncio
+async def test_recovery_latency_is_recorded_from_failure_to_first_accepted_event(
+    monkeypatch,
+):
+    import time
+    from types import SimpleNamespace
+
+    import aitos.market_data.runtime as runtime_module
+    from aitos.market_data.contracts import MarketSource
+
+    runtime = CanonicalMarketDataRuntime.__new__(CanonicalMarketDataRuntime)
+    runtime._stream_telemetry = {}
+    runtime._stopped = False
+    runtime.stream_idle_timeout_seconds = 30.0
+    runtime.adapter = SimpleNamespace(venue="bybit", market_type="perpetual")
+
+    class FakeHealth:
+        def record_error(self, *_args):
+            return None
+
+    class FakeGateway:
+        health = FakeHealth()
+
+        def mark_reconnecting(self):
+            return None
+
+        def mark_connected(self):
+            runtime._stopped = True
+
+        async def accept_async(self, _event):
+            return True
+
+    runtime.gateway = FakeGateway()
+    attempts = 0
+
+    async def stream_factory():
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("injected disconnect")
+        yield SimpleNamespace(source=MarketSource.WEBSOCKET)
+
+    async def no_wait(_delay):
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(runtime_module.asyncio, "sleep", no_wait)
+    await runtime._run("trades", stream_factory)
+
+    state = runtime._stream_state("trades")
+    assert state["venue"] == "bybit"
+    assert state["market_type"] == "perpetual"
+    assert state["recovery_count"] == 1
+    assert state["last_recovery_seconds"] is not None
+    assert state["last_recovery_seconds"] >= 0
+    assert state["recovery_latency"]["count"] == 1
+    assert state["recovery_pending_since_monotonic"] is None
