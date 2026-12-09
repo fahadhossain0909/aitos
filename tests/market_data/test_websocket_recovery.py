@@ -111,9 +111,6 @@ async def test_explicit_previous_sequence_gap_forces_reconnect_and_snapshot():
         ]
     )
 
-    async def parse_book(message):
-        return message
-
     def event_parser(message):
         event = adapter._parse_book(message)
         if event.event_type is MarketEventType.BOOK_DELTA:
