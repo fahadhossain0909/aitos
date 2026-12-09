@@ -728,7 +728,17 @@ def collect(paths: list[str]) -> dict[str, object]:
             classes.append("database_lifecycle_or_state_io_candidate")
         if tail in stdlib_value_methods:
             classes.append("stdlib_value_or_format_operation")
-        if tail in {"deepcopy", "fromkeys", "hexdigest", "sha256", "default_rng", "isfinite", "is_finite", "uniform", "normal"}:
+        if tail in {
+            "deepcopy",
+            "fromkeys",
+            "hexdigest",
+            "sha256",
+            "default_rng",
+            "isfinite",
+            "is_finite",
+            "uniform",
+            "normal",
+        }:
             classes.append("builtin_or_stdlib_compute_candidate")
         if tail in {"__setattr__", "setattr"}:
             classes.append("in_memory_object_mutation_candidate")
@@ -804,7 +814,9 @@ def collect(paths: list[str]) -> dict[str, object]:
             classes.append("in_memory_container_or_value_operation")
         elif receiver.endswith(("rng", "_rng")) or receiver in {"math", "numpy", "np"}:
             classes.append("numerical_compute_candidate")
-        elif not classes and any(_matches_marker(call, marker) for marker in IO_MARKERS):
+        elif not classes and any(
+            _matches_marker(call, marker) for marker in IO_MARKERS
+        ):
             classes.append("io_or_network_candidate")
         if item.get("dynamic_dispatch_candidate"):
             classes.append("dynamic_dispatch_candidate")
