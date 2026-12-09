@@ -220,6 +220,7 @@ async def test_live_tail_reclaims_pending_before_new_stream_entries(
             start_id="$",
             recover_pending=True,
             max_in_flight=1,
+            single_active_group=True,
         )
 
         async def complete():
