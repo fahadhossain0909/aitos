@@ -67,7 +67,7 @@ def test_capture_replay_builds_chronological_btc_ltc_rows():
         "book_delta",
         "kline",
     }
-    assert [row[0] for row in rows] == list(range(6))
+    assert [row[0] for row in rows] == list(range(8))
     assert all(isinstance(row[3], datetime) for row in rows)
     assert all(isinstance(row[6], str) for row in rows)
 
