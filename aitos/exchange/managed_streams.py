@@ -305,7 +305,7 @@ class ManagedOrderBookStream:
         self._bootstrap_backoff: dict[str, float] = {}
         self._last_frame_timing: dict[str, float] = {}
         self._reconnect_started_at_by_symbol: dict[str, float] = {}
-        self._reconnect_recovery_by_symbol: dict[str, dict[str, float | int]] = {}
+        self._reconnect_recovery_by_symbol: dict[str, dict[str, Any]] = {}
         self._reconnect_count = 0
         self._lock = asyncio.Lock()
 
@@ -384,9 +384,25 @@ class ManagedOrderBookStream:
             return
         elapsed_ms = max(0.0, time.monotonic() - started) * 1000.0
         previous = self._reconnect_recovery_by_symbol.get(symbol, {})
+        samples = list(previous.get("recovery_samples_ms", []))
+        samples.append(elapsed_ms)
+        del samples[:-128]
+        ordered = sorted(float(value) for value in samples)
+
+        def percentile(fraction: float) -> float:
+            index = min(len(ordered) - 1, int((len(ordered) - 1) * fraction + 0.5))
+            return round(ordered[index], 3)
+
         self._reconnect_recovery_by_symbol[symbol] = {
             "count": int(previous.get("count", 0)) + 1,
             "last_recovery_ms": round(elapsed_ms, 3),
+            "recovery_samples_ms": samples,
+            "recovery_latency": {
+                "count": len(ordered),
+                "p50_ms": percentile(0.50),
+                "p95_ms": percentile(0.95),
+                "max_ms": round(ordered[-1], 3),
+            },
         }
 
     def forensics_snapshot(self) -> dict[str, Any]:
@@ -396,6 +412,7 @@ class ManagedOrderBookStream:
                 symbol: {
                     "count": int(metrics.get("count", 0)),
                     "last_recovery_ms": metrics.get("last_recovery_ms"),
+                    "recovery_latency": dict(metrics.get("recovery_latency", {})),
                     "pending": symbol in self._reconnect_started_at_by_symbol,
                 }
                 for symbol, metrics in self._reconnect_recovery_by_symbol.items()
@@ -404,6 +421,12 @@ class ManagedOrderBookStream:
                 symbol: {
                     "count": 0,
                     "last_recovery_ms": None,
+                    "recovery_latency": {
+                        "count": 0,
+                        "p50_ms": None,
+                        "p95_ms": None,
+                        "max_ms": None,
+                    },
                     "pending": True,
                 }
                 for symbol in self._reconnect_started_at_by_symbol
