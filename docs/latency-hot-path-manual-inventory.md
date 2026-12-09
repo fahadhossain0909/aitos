@@ -101,3 +101,20 @@ This table expands the previously summarized queue list. Capacities are construc
 | `aitos.markets.shadow_consumer.CrossMarketShadowConsumer._queue` / 2,048 default (runtime constructor configurable) | Market-event subscriptions → shadow analytics worker | `put_nowait`; stale/overload events rejected and counted; processing exceptions isolated from market-data/trading; optional shadow analytics, no trading-path ACK | Cancels subscriptions, optionally drains via `queue.join`, or explicitly discards/counts queued work when drain=false |
 
 The source-level 11-site count includes the currently inactive 50,000-entry legacy trade-persistence queue. It must remain explicitly labelled inactive until a producer is added or the dead queue/worker is removed. Runtime inventory must report actual queue instances, not merely source constructor sites; the same class may create multiple per-symbol/per-subscription instances.
+
+
+## P0 capacity-expression resolution
+
+The static inventory's five root-reachable unresolved capacity expressions have now been source-reviewed against constructor defaults, the tuning model, the staging container environment, and the call sites. These are source/configuration values; the runtime profiler must still confirm which objects were actually instantiated and their observed occupancy.
+
+| Resource site | Source expression / constructor default | Effective staging value | Runtime status |
+|---|---|---:|---|
+| `OnDemandHistoricalIntelligence._semaphore` | `HistoricalIntelligenceConfig.max_concurrency`, default `2`; `StagedScanner` constructs the config without an override | `2` | Lazy service; actual instance/occupancy still needs runtime trace |
+| `HigherTimeframeCandleCache._semaphore` | `ScannerTuning.htf_fetch_concurrency`, default `4`; no staging env override found | `4` | Constructed by `OpportunityScanner`; runtime occupancy still needs trace |
+| `OpportunityScanner._analysis_semaphore` | `min(analysis.expensive_analysis_concurrency, hardware.cpu_worker_budget)` | `min(1, 1) = 1` | Staging container explicitly sets both tuning values to `1` |
+| `DeepOrderBookCollector._queue` | Constructor default `queue_capacity=20000`; ingestion call site does not override | `20000` if enabled | Not instantiated in staging: `AITOS_ENABLE_DEEP_HISTORY` is unset and defaults to false |
+| `CanonicalMarketDataPersistenceSink._queue` | Constructor default `queue_capacity=10000`; ingestion call site does not override | `10000` | Persistence sink is wired by ingestion when the ClickHouse repository is present; runtime object/occupancy still needs trace |
+
+Additional effective settings observed in the existing staging paper container (read-only inspection): `AITOS_MODE=paper`, tuning profile defaults to `balanced`, `AITOS_TUNING_ANALYSIS_EXPENSIVE_ANALYSIS_CONCURRENCY=1`, `AITOS_TUNING_HARDWARE_CPU_WORKER_BUDGET=1`; no override was present for `HTF_FETCH_CONCURRENCY` or deep-history enablement. These observations describe the old staging image's environment and must be rechecked against the exact PR image after deployment.
+
+The callgraph audit now resolves queue capacities supplied through constructor parameter defaults (for example `queue_capacity=20000`) rather than reporting them as unknown names. Instance-derived expressions that depend on injected tuning/configuration remain explicitly unresolved until the runtime snapshot confirms their concrete values.
