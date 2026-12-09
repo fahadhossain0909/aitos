@@ -73,6 +73,7 @@ async def test_reconnect_sleep_uses_bounded_jitter_and_reports_actual_delay(
     assert state["last_reconnect_delay_seconds"] == 1.2
     assert state["consecutive_failures"] == 1
 
+
 @pytest.mark.asyncio
 async def test_recovery_latency_is_recorded_from_failure_to_first_accepted_event(
     monkeypatch,
