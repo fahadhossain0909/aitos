@@ -62,6 +62,19 @@ LOCK_MARKERS = ("lock", "semaphore", "condition", "event", "queue")
 LOG_MARKERS = ("logger", "logging", "log")
 
 
+def _matches_marker(call: str, marker: str) -> bool:
+    parts = call.lower().split(".")
+    tail = parts[-1]
+    if marker in parts or any(part.endswith(f"_{marker}") for part in parts):
+        return True
+    if marker in {"redis", "clickhouse", "sqlite", "websocket"}:
+        return any(part.startswith(marker) for part in parts)
+    if marker in {"xread", "fetch", "insert", "write"}:
+        return tail.startswith(f"{marker}_") or tail == marker
+    return tail == marker
+
+
+
 def _static_value(node: ast.AST, constants: dict[str, object]) -> object | None:
     """Evaluate side-effect-free literal capacity expressions for the inventory."""
     if isinstance(node, ast.Constant) and isinstance(
@@ -133,13 +146,13 @@ class FunctionScan(ast.NodeVisitor):
         name = dotted(node.func)
         lower = name.lower()
         kinds = []
-        if any(marker in lower for marker in IO_MARKERS):
+        if any(_matches_marker(name, marker) for marker in IO_MARKERS):
             kinds.append("io_or_network_candidate")
         if any(marker in lower for marker in SERIAL_MARKERS):
             kinds.append("serialization_candidate")
         if any(marker in lower for marker in LOCK_MARKERS):
             kinds.append("queue_or_lock_candidate")
-        if any(marker in lower for marker in LOG_MARKERS):
+        if any(_matches_marker(call, marker) for marker in LOG_MARKERS):
             kinds.append("logging_candidate")
         receiver = (
             dotted(node.func.value) if isinstance(node.func, ast.Attribute) else None
@@ -555,7 +568,7 @@ def collect(paths: list[str]) -> dict[str, object]:
         tail = call.rsplit(".", 1)[-1]
         receiver = str(item.get("receiver") or "").lower()
         classes = []
-        if any(marker in lower for marker in SERIAL_MARKERS) or tail in {
+        if any(_matches_marker(call, marker) for marker in SERIAL_MARKERS) or tail in {
             "model_dump",
             "to_dict",
             "from_dict",
@@ -563,7 +576,7 @@ def collect(paths: list[str]) -> dict[str, object]:
             classes.append("serialization_candidate")
         if any(marker in lower for marker in LOG_MARKERS):
             classes.append("logging_candidate")
-        if any(marker in lower for marker in LOCK_MARKERS) or (
+        if any(_matches_marker(call, marker) for marker in LOCK_MARKERS) or (
             tail in {"get", "put", "task_done", "join"}
             and any(token in receiver for token in ("queue", "channel", "buffer"))
         ):
@@ -619,7 +632,7 @@ def collect(paths: list[str]) -> dict[str, object]:
             classes.append("in_memory_container_or_value_operation")
         elif receiver.endswith(("rng", "_rng")) or receiver in {"math", "numpy", "np"}:
             classes.append("numerical_compute_candidate")
-        elif not classes and any(marker in lower for marker in IO_MARKERS):
+        elif not classes and any(_matches_marker(call, marker) for marker in IO_MARKERS):
             classes.append("io_or_network_candidate")
         if item.get("dynamic_dispatch_candidate"):
             classes.append("dynamic_dispatch_candidate")
