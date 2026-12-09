@@ -187,11 +187,11 @@ def collect(
             "samples": len(rows),
             "recovery_count": max_recoveries,
             "sequence_resync_after_reconnect_successes": max_resyncs,
-            "sequence_resync_failures": int(
-                latest.get("sequence_resync_failures", 0)
-            ),
+            "sequence_resync_failures": int(latest.get("sequence_resync_failures", 0)),
             "sequence_gap_count": int(
-                latest.get("sequence_gap_count", latest.get("sequence_gap_reconnects", 0))
+                latest.get(
+                    "sequence_gap_count", latest.get("sequence_gap_reconnects", 0)
+                )
             ),
             "latest": latest,
             "errors": errors[venue],
@@ -236,9 +236,7 @@ def main() -> int:
         metavar="VENUE=URL",
         help="One read-only health endpoint per active venue adapter; repeatable.",
     )
-    parser.add_argument(
-        "--expected-venues", default="binance,bybit,okx"
-    )
+    parser.add_argument("--expected-venues", default="binance,bybit,okx")
     parser.add_argument("--duration-seconds", type=float, default=900.0)
     parser.add_argument("--interval-seconds", type=float, default=5.0)
     parser.add_argument("--timeout-seconds", type=float, default=10.0)
@@ -257,14 +255,10 @@ def main() -> int:
             parser.error(f"duplicate --target venue: {venue}")
         targets[venue] = url.strip()
     expected = {
-        item.strip().lower()
-        for item in args.expected_venues.split(",")
-        if item.strip()
+        item.strip().lower() for item in args.expected_venues.split(",") if item.strip()
     }
     if set(targets) != expected:
-        parser.error(
-            f"targets must exactly match expected venues {sorted(expected)}"
-        )
+        parser.error(f"targets must exactly match expected venues {sorted(expected)}")
     if (
         args.duration_seconds < 0
         or args.interval_seconds <= 0
