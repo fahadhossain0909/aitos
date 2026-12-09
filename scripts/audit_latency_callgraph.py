@@ -717,7 +717,9 @@ def collect(paths: list[str]) -> dict[str, object]:
             classes.append("in_memory_container_or_value_operation")
         elif receiver.endswith(("rng", "_rng")) or receiver in {"math", "numpy", "np"}:
             classes.append("numerical_compute_candidate")
-        elif not classes and any(_matches_marker(call, marker) for marker in IO_MARKERS):
+        elif not classes and any(
+            _matches_marker(call, marker) for marker in IO_MARKERS
+        ):
             classes.append("io_or_network_candidate")
         if item.get("dynamic_dispatch_candidate"):
             classes.append("dynamic_dispatch_candidate")
