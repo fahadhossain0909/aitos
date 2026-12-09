@@ -204,10 +204,12 @@ jobs:
           echo "Running captured ClickHouse replay and venue reconnect regressions"
           pytest -vv --timeout=120 --timeout-method=signal -o faulthandler_timeout=60 \
             tests/test_replay_clickhouse_capture.py \
+            tests/test_collect_venue_recovery_evidence.py \
             tests/market_data/test_websocket_recovery.py \
             tests/market_data/test_runtime_reconnect_backoff.py \
             tests/exchange/test_managed_stream_queue_telemetry.py
           python scripts/replay_clickhouse_capture.py --help >/dev/null
+          python scripts/collect_venue_recovery_evidence.py --help >/dev/null
       - name: Full unit/integration test suite
         env:
           PYTHONPATH: .
