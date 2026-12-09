@@ -609,12 +609,59 @@ def collect(paths: list[str]) -> dict[str, object]:
     filesystem_methods = {
         "exists",
         "expanduser",
+        "glob",
+        "is_dir",
+        "is_file",
         "mkdir",
         "read_bytes",
         "read_text",
         "resolve",
         "write_bytes",
         "write_text",
+    }
+    stdlib_value_methods = {
+        "astimezone",
+        "endswith",
+        "hexdigest",
+        "is_absolute",
+        "isalnum",
+        "isascii",
+        "isdecimal",
+        "isdigit",
+        "isoformat",
+        "join",
+        "lstrip",
+        "partition",
+        "replace",
+        "rstrip",
+        "split",
+        "splitlines",
+        "total_seconds",
+    }
+    lifecycle_methods = {
+        "add_handler",
+        "add_signal_handler",
+        "callback",
+        "cancel",
+        "close",
+        "done",
+        "initialize",
+        "pop_all",
+        "register_modules",
+        "request_stop",
+        "restore",
+        "run_forever",
+        "set_name",
+        "set_startup_ready",
+        "shutdown",
+        "start",
+        "stop",
+    }
+    database_lifecycle_methods = {
+        "ensure_schema",
+        "get_recent_klines",
+        "persist_trade",
+        "resubscribe_restored_positions",
     }
 
     def classify_unresolved(item: dict[str, object]) -> dict[str, object]:
@@ -647,8 +694,35 @@ def collect(paths: list[str]) -> dict[str, object]:
             "monotonic",
             "perf_counter",
             "time",
+            "timedelta",
         }:
             classes.append("clock_or_time_candidate")
+        if tail in {"RLock", "Lock", "locking", "flock"} or "threading." in lower:
+            classes.append("queue_or_synchronization_candidate")
+        if call.startswith(("inspect.", "re.")):
+            classes.append("reflection_or_regex_compute_candidate")
+        if call.startswith(("glob.", "pathlib.")) or tail in {
+            "fileno",
+            "seek",
+            "tell",
+        }:
+            classes.append("filesystem_io_candidate")
+        if call.startswith(("os.cpu_count", "os.sched_getaffinity")):
+            classes.append("runtime_resource_introspection_candidate")
+        if tail in lifecycle_methods:
+            classes.append("lifecycle_or_task_control_candidate")
+        if tail in database_lifecycle_methods or any(
+            token in receiver for token in ("market_repo", "journal_repo", "postgres_journal")
+        ):
+            classes.append("database_lifecycle_or_state_io_candidate")
+        if tail in stdlib_value_methods:
+            classes.append("stdlib_value_or_format_operation")
+        if tail in {"deepcopy", "fromkeys", "hexdigest", "sha256", "default_rng"}:
+            classes.append("builtin_or_stdlib_compute_candidate")
+        if tail in {"setlevel", "setformatter", "addhandler"}:
+            classes.append("logging_candidate")
+        if tail == "push_async_callback" or tail == "on_subscription_change":
+            classes.append("lifecycle_registration_candidate")
         if (
             "sqlite" in lower
             or "clickhouse" in lower
@@ -723,8 +797,12 @@ def collect(paths: list[str]) -> dict[str, object]:
             classes.append("io_or_network_candidate")
         if item.get("dynamic_dispatch_candidate"):
             classes.append("dynamic_dispatch_candidate")
-        if not classes:
-            classes.append("unresolved_external_or_injected_call")
+        if not classes and receiver:
+            classes.append("object_or_injected_method_requires_source_review")
+        elif not classes and tail[:1].isupper():
+            classes.append("type_constructor_or_factory_candidate")
+        elif not classes:
+            classes.append("unresolved_callable_requires_source_review")
         return {
             **item,
             "operation_classes": sorted(set(classes)),
