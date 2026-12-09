@@ -459,7 +459,6 @@ def test_callgraph_resolves_resource_capacity_from_constructor_parameter_default
     } == {(17, "parameter_default"), (17, "instance_attribute")}
 
 
-
 def test_callgraph_classifies_lifecycle_lock_filesystem_and_injected_calls(
     tmp_path, monkeypatch
 ):
