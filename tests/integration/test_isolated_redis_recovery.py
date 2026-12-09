@@ -469,13 +469,19 @@ async def test_two_independent_consumers_serialize_same_group_completion(
         await asyncio.wait_for(first_started.wait(), timeout=2.0)
 
         await bus_b.subscribe(
-            "audit.cross-process-order",
+            "audit.cross-process-order.trade",
+            make_handler(),
+            group="stateful-cross-process",
+            max_in_flight=1,
+        )
+        await bus_b.subscribe(
+            "audit.cross-process-order.book",
             make_handler(),
             group="stateful-cross-process",
             max_in_flight=1,
         )
         await bus_a.publish(
-            Event(topic="audit.cross-process-order", payload={"sequence": 2})
+            Event(topic="audit.cross-process-order.book", payload={"sequence": 2})
         )
         await asyncio.sleep(0.15)
         assert not second_started.is_set()
@@ -484,10 +490,18 @@ async def test_two_independent_consumers_serialize_same_group_completion(
         release_first.set()
 
         async def complete():
-            return completed == [1, 2] and await no_pending(
-                client_a,
-                "stream:audit.cross-process-order",
-                "stateful-cross-process",
+            return (
+                completed == [1, 2]
+                and await no_pending(
+                    client_a,
+                    "stream:audit.cross-process-order.trade",
+                    "stateful-cross-process",
+                )
+                and await no_pending(
+                    client_a,
+                    "stream:audit.cross-process-order.book",
+                    "stateful-cross-process",
+                )
             )
 
         await wait_until(complete)
@@ -506,11 +520,18 @@ def _cross_process_consumer_lease_worker(
     async def run():
         redis = Redis(unix_socket_path=socket_path)
         order_key = "aitos:test:consumer-completion-order"
+        group = "stateful-cross-process"
+        stream = (
+            "stream:market.trade.BTCUSDT"
+            if owner == "first"
+            else "stream:market.book.snapshot.BTCUSDT"
+        )
         lease = RedisConsumerLease(
             redis,
-            "stream:market.trade.BTCUSDT",
-            "stateful-cross-process",
+            stream,
+            group,
             owner,
+            scope=f"group:{group}",
         )
         if owner == "first":
             if not await lease.acquire():
