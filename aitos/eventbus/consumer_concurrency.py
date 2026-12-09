@@ -320,8 +320,6 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
             concurrency_class
         )
 
-        active_lease: RedisConsumerLease | None = None
-
         async def _process_entry(
             stream_key: str, entry_id: Any, fields: dict[str, Any]
         ) -> None:
@@ -351,7 +349,9 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         if lease_token is not None:
                             reset_consumer_lease(lease_token)
 
-        async def _consume_stream_owned(stream_topic: str) -> None:
+        async def _consume_stream_owned(
+            stream_topic: str, active_lease: RedisConsumerLease
+        ) -> None:
             stream_key = f"stream:{stream_topic}"
             next_reclaim_at = 0.0
             next_live_cleanup_at = 0.0
@@ -504,13 +504,12 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     continue
 
                 lost = asyncio.Event()
-                active_lease = lease
                 renewal_task = asyncio.create_task(
                     lease.maintain(lost),
                     name=f"consumer-lease-renew-{stream_topic}",
                 )
                 worker_task = asyncio.create_task(
-                    _consume_stream_owned(stream_topic),
+                    _consume_stream_owned(stream_topic, lease),
                     name=f"consumer-owned-{stream_topic}",
                 )
                 try:
@@ -530,7 +529,6 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                             task.cancel()
                     await asyncio.gather(worker_task, renewal_task, return_exceptions=True)
                     await lease.release()
-                    active_lease = None
 
                 if lost.is_set():
                     logger.warning(
