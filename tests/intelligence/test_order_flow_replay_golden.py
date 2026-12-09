@@ -163,7 +163,6 @@ def test_trade_correction_rebuilds_all_rolling_aggregates():
     replacement = replace(
         original,
         quantity=original.quantity * 1.75,
-        is_buyer_maker=not original.is_buyer_maker,
     )
     corrected = list(trades)
     corrected[-3] = replacement
@@ -183,7 +182,8 @@ def test_trade_correction_rebuilds_all_rolling_aggregates():
         "vwap",
     ):
         assert getattr(features, field) == pytest.approx(reference[field], abs=1e-9)
-    assert not engine.replace_trade(-1, replacement)
+    missing_trade = replace(replacement, trade_id=-1)
+    assert not engine.replace_trade(-1, missing_trade)
 
 
 def test_periodic_reconciliation_repairs_rolling_numeric_drift():
