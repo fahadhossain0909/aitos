@@ -424,3 +424,72 @@ async def test_live_tail_does_not_reclaim_historical_pending_entries(isolated_re
         assert (await client.xpending(stream, group))["pending"] == 1
     finally:
         await bus.shutdown()
+
+
+async def test_two_independent_consumers_serialize_same_group_completion(isolated_redis):
+    """Two Redis clients cannot overtake a blocked stateful handler in one group."""
+    client_a = isolated_redis.client
+    client_b = Redis(unix_socket_path=str(isolated_redis.socket))
+    bus_a = EventBus(client_a)
+    bus_b = EventBus(client_b)
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    second_started = asyncio.Event()
+    completed = []
+
+    async def make_handler(_name):
+        async def handler(event):
+            sequence = event.payload["sequence"]
+            if sequence == 1:
+                first_started.set()
+                await release_first.wait()
+            elif sequence == 2:
+                second_started.set()
+            completed.append(sequence)
+
+        return handler
+
+    await bus_a.initialize({})
+    await bus_b.initialize({})
+    try:
+        await bus_a.subscribe(
+            "audit.cross-process-order",
+            await make_handler("a"),
+            group="stateful-cross-process",
+            max_in_flight=1,
+        )
+        await bus_a.publish(
+            Event(topic="audit.cross-process-order", payload={"sequence": 1})
+        )
+        await asyncio.wait_for(first_started.wait(), timeout=2.0)
+
+        await bus_b.subscribe(
+            "audit.cross-process-order",
+            await make_handler("b"),
+            group="stateful-cross-process",
+            max_in_flight=1,
+        )
+        await bus_a.publish(
+            Event(topic="audit.cross-process-order", payload={"sequence": 2})
+        )
+        await asyncio.sleep(0.15)
+        assert not second_started.is_set()
+        assert completed == []
+
+        release_first.set()
+
+        async def complete():
+            return completed == [1, 2] and await no_pending(
+                client_a,
+                "stream:audit.cross-process-order",
+                "stateful-cross-process",
+            )
+
+        await wait_until(complete)
+        assert completed == [1, 2]
+        assert not second_started.is_set() or completed == [1, 2]
+    finally:
+        release_first.set()
+        await bus_a.shutdown()
+        await bus_b.shutdown()
+        await client_b.aclose()
