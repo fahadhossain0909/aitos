@@ -132,7 +132,6 @@ def test_rolling_window_eviction_matches_reference_on_captured_trades():
     assert optimized.direction == reference["direction"]
 
 
-
 def test_authoritative_rebuild_recovers_after_trade_sequence_gap():
     _capture, trades = _captured_trades()
     recovered = trades[::2]
