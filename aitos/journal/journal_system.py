@@ -101,11 +101,13 @@ class JournalSystem(AITOSModule):
                         "decision.snapshot",
                         self._on_decision_snapshot,
                         group="decision-journal",
+                        single_active_group=True,
                     ),
                     await self._event_bus.subscribe(
                         "decision.opportunity",
                         self._on_decision_opportunity,
                         group="decision-journal",
+                        single_active_group=True,
                     ),
                 ]
             )
