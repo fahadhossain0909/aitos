@@ -11,6 +11,7 @@ from typing import Any
 
 from aitos.core.contracts import Event
 from aitos.core.immutable import freeze_value
+from aitos.eventbus.consumer_fencing import assert_current_consumer_fence
 from aitos.eventbus.redis_bus import EventBus, Subscription
 from aitos.intelligence.order_flow_engine import OrderFlowEngine
 from aitos.intelligence.trade_depth_matcher import TradeDepthMatcher
@@ -382,6 +383,8 @@ class LiveScannerCache:
             except Exception:
                 pass
             return
+        await assert_current_consumer_fence()
+        await assert_current_consumer_fence()
         state.trades.append(trade)
         state.order_flow.ingest(trade)
         state.trade_depth_matcher.add_trade(trade)
@@ -453,6 +456,8 @@ class LiveScannerCache:
                 != state.order_book.last_update_id
             )
         )
+        await assert_current_consumer_fence()
+        await assert_current_consumer_fence()
         if depth_sequence_gap:
             state.depth_event_history.clear()
             state.trade_depth_matcher.reset()
