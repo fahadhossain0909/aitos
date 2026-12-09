@@ -419,6 +419,17 @@ def run(args):
     """
     results = {}
     disk_before = _disk_snapshot(client)
+    min_free_before = min(
+        (item["free_bytes"] for item in disk_before), default=0
+    )
+    min_free_before_gib = min_free_before / (1024**3)
+    if min_free_before_gib < args.minimum_free_disk_gb:
+        client.close()
+        raise RuntimeError(
+            f"preflight disk headroom {min_free_before_gib:.2f} GiB is below "
+            f"configured {args.minimum_free_disk_gb:.2f} GiB safety floor; "
+            "refusing to create benchmark tables"
+        )
     try:
         for mode, table in tables.items():
             client.command(create_sql.format(table=table))
@@ -460,12 +471,14 @@ def run(args):
             )
             results[mode] = result
         disk_after = _disk_snapshot(client)
-        min_free = min((item["free_bytes"] for item in disk_after), default=0)
-        min_free_gb = min_free / (1024**3)
-        if min_free_gb < args.minimum_free_disk_gb:
+        min_free_after = min(
+            (item["free_bytes"] for item in disk_after), default=0
+        )
+        min_free_after_gib = min_free_after / (1024**3)
+        if min_free_after_gib < args.minimum_free_disk_gb:
             raise RuntimeError(
-                f"disk headroom {min_free_gb:.2f} GiB is below configured "
-                f"{args.minimum_free_disk_gb:.2f} GiB safety floor"
+                f"post-run disk headroom {min_free_after_gib:.2f} GiB is below "
+                f"configured {args.minimum_free_disk_gb:.2f} GiB safety floor"
             )
         return {
             "schema_version": 1,
@@ -482,6 +495,13 @@ def run(args):
             "results": results,
             "disk_before": disk_before,
             "disk_after": disk_after,
+            "disk_pressure": {
+                "minimum_free_before_bytes": min_free_before,
+                "minimum_free_after_bytes": min_free_after,
+                "minimum_free_before_gib": round(min_free_before_gib, 3),
+                "minimum_free_after_gib": round(min_free_after_gib, 3),
+                "minimum_free_bytes_delta": min_free_after - min_free_before,
+            },
             "disk_safety_floor_gib": args.minimum_free_disk_gb,
             "complete": True,
         }
