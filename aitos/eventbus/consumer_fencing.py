@@ -206,9 +206,7 @@ class RedisConsumerLeaseManager:
             scope=scope,
         )
         self._lock = asyncio.Lock()
-        self.handler_semaphore = (
-            asyncio.Semaphore(1) if serialize_handlers else None
-        )
+        self.handler_semaphore = asyncio.Semaphore(1) if serialize_handlers else None
         self.lease.handler_semaphore = self.handler_semaphore
         self._references = 0
         self._ready = asyncio.Event()
