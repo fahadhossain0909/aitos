@@ -87,6 +87,17 @@ def test_scanner_market_feature_bundle_matches_inline_calculation():
     assert compute_scanner_market_features(klines, trades, 500) == expected
 
 
+
+def test_scanner_market_features_are_order_independent_for_replayed_trades():
+    klines, trades = _klines(), _trades()
+    expected = compute_scanner_market_features(klines, trades, 500)
+    replayed = compute_scanner_market_features(
+        klines, [trades[2], trades[0], trades[1], *trades[3:], trades[1]], 500
+    )
+
+    assert replayed == expected
+
+
 @pytest.mark.asyncio
 async def test_spawned_worker_matches_inline_scanner_market_features():
     args = (_klines(), _trades(), 500)
