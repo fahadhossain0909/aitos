@@ -232,8 +232,6 @@ def test_check_limits_includes_pending_orders_in_position_and_sector_projection(
     assert "max_open_positions" in names
     assert "max_sector_exposure_pct[crypto-major]" in names
 
-
-
 @pytest.mark.asyncio
 async def test_risk_replay_golden_numeric_tolerance_and_exact_action(event_bus):
     engine = RiskEngine(event_bus=event_bus)
