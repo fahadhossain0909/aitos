@@ -75,9 +75,7 @@ class _BookAdapter(JsonWebSocketAdapter):
 @pytest.mark.asyncio
 async def test_book_stream_waits_for_snapshot_after_initial_connect_and_reconnect():
     adapter = _BookAdapter()
-    stream = adapter._stream(
-        ["BTCUSDT"], {"op": "subscribe"}, adapter._parse_book
-    )
+    stream = adapter._stream(["BTCUSDT"], {"op": "subscribe"}, adapter._parse_book)
 
     first = await anext(stream)
     second = await anext(stream)
@@ -97,6 +95,7 @@ async def test_book_stream_waits_for_snapshot_after_initial_connect_and_reconnec
     assert evidence["recovery_latency"]["count"] == 1
     assert evidence["recovery_latency"]["p50_seconds"] >= 0
     assert evidence["recovery_latency"]["p95_seconds"] >= 0
+
 
 @pytest.mark.asyncio
 async def test_explicit_previous_sequence_gap_forces_reconnect_and_snapshot():
@@ -142,6 +141,7 @@ async def test_explicit_previous_sequence_gap_forces_reconnect_and_snapshot():
     assert evidence["sequence_gap_reconnects"] == 1
     assert evidence["sequence_resync_successes"] == 2
     assert evidence["recovery_count"] == 1
+
 
 def test_bybit_and_okx_book_parsers_preserve_previous_sequence_ids():
     bybit = BybitCanonicalMarketDataAdapter()
