@@ -492,10 +492,8 @@ def test_callgraph_classifies_lifecycle_lock_filesystem_and_injected_calls(
     assert "filesystem_io_candidate" in calls["glob.glob"]
     assert "queue_or_synchronization_candidate" in calls["threading.RLock"]
     assert "builtin_or_stdlib_compute_candidate" in calls["copy.deepcopy"]
-    assert "lifecycle_registration_candidate" in calls[
-        "cleanup.push_async_callback"
-    ]
-    assert "object_or_injected_method_requires_source_review" in calls[
-        "service.refresh"
-    ]
+    assert "lifecycle_registration_candidate" in calls["cleanup.push_async_callback"]
+    assert (
+        "object_or_injected_method_requires_source_review" in calls["service.refresh"]
+    )
     assert "type_constructor_or_factory_candidate" in calls["RiskLimits"]
