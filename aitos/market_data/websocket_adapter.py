@@ -89,7 +89,9 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
             stream_key,
             {
                 "connection_attempts": 0,
+                "connection_failures_before_first_event": 0,
                 "reconnects": 0,
+                "ever_received_event": False,
                 "recovery_count": 0,
                 "last_recovery_seconds": None,
                 "recovery_samples_seconds": [],
@@ -203,14 +205,20 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                             state["last_recovery_at"] = time.time()
                             state["last_disconnect_monotonic"] = None
                         for event in publishable:
+                            state["ever_received_event"] = True
                             yield event
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 reconnect_attempts += 1
-                state["reconnects"] = int(state["reconnects"]) + 1
-                state["last_disconnect_monotonic"] = time.monotonic()
-                state["last_disconnect_at"] = time.time()
+                if state.get("ever_received_event"):
+                    state["reconnects"] = int(state["reconnects"]) + 1
+                    state["last_disconnect_monotonic"] = time.monotonic()
+                    state["last_disconnect_at"] = time.time()
+                else:
+                    state["connection_failures_before_first_event"] = int(
+                        state["connection_failures_before_first_event"]
+                    ) + 1
                 if stream_key == "_parse_book":
                     state["sequence_resync_pending"] = True
                 logger.warning(
