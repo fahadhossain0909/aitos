@@ -237,6 +237,9 @@ class RedisConsumerLeaseManager:
     async def wait_lost(self) -> None:
         await self._lost.wait()
 
+    def mark_lost(self) -> None:
+        self._lost.set()
+
     async def detach(self) -> None:
         async with self._lock:
             if self._references <= 0:
