@@ -272,8 +272,11 @@ class MultiTimeframeAnalyzer:
         neutral_min_score: float = 6.0,
         countertrend_min_score: float = 7.0,
         alignment_balance_threshold: float = 0.25,
+        as_of: datetime | None = None,
     ) -> MultiTimeframeResult:
-        now = _utc(datetime.now(timezone.utc))
+        # Replay callers pin the evaluation clock to the captured market window;
+        # live callers retain the current UTC clock by default.
+        now = _utc(as_of or datetime.now(timezone.utc))
 
         async def load(tf: str) -> TimeframeSnapshot:
             candles, cache_diag = await self.cache.get(
