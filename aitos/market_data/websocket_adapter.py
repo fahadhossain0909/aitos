@@ -96,6 +96,7 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                 "last_recovery_seconds": None,
                 "recovery_samples_seconds": [],
                 "sequence_resync_successes": 0,
+                "sequence_resync_after_reconnect_successes": 0,
                 "sequence_resync_failures": 0,
                 "sequence_resync_pending": stream_key == "_parse_book",
                 "sequence_gap_reconnects": 0,
@@ -201,6 +202,14 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                                     state["sequence_resync_successes"] = (
                                         int(state["sequence_resync_successes"]) + 1
                                     )
+                                    if state.get("ever_received_event"):
+                                        state[
+                                            "sequence_resync_after_reconnect_successes"
+                                        ] = int(
+                                            state[
+                                                "sequence_resync_after_reconnect_successes"
+                                            ]
+                                        ) + 1
                                     state["last_book_sequence"] = event.sequence
                                 elif event_kind == "book_snapshot":
                                     state["last_book_sequence"] = event.sequence
