@@ -57,6 +57,7 @@ def install_eventbus_attribution(eventbus_cls: type[Any]) -> None:
         max_in_flight: int = 1,
         recover_pending: bool = False,
         concurrency_class: str = "default",
+        single_active_group: bool = False,
     ) -> Any:
         @wraps(handler)
         async def observed_handler(event: Any) -> Any:
@@ -83,6 +84,7 @@ def install_eventbus_attribution(eventbus_cls: type[Any]) -> None:
             max_in_flight=max_in_flight,
             recover_pending=recover_pending,
             concurrency_class=concurrency_class,
+            single_active_group=single_active_group,
         )
 
     async def health_wrapper(self: Any):
