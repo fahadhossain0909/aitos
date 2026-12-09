@@ -505,6 +505,7 @@ def _cross_process_consumer_lease_worker(
 ):
     async def run():
         redis = Redis(unix_socket_path=socket_path)
+        order_key = "aitos:test:consumer-completion-order"
         lease = RedisConsumerLease(
             redis,
             "stream:market.trade.BTCUSDT",
@@ -517,6 +518,8 @@ def _cross_process_consumer_lease_worker(
             result_queue.put((owner, lease.fence.token))
             first_acquired.set()
             await asyncio.to_thread(release_first.wait, 10)
+            await lease.assert_owned()
+            await redis.rpush(order_key, owner)
             await lease.release()
         else:
             if not await asyncio.to_thread(first_acquired.wait, 10):
@@ -530,6 +533,8 @@ def _cross_process_consumer_lease_worker(
                     )
                 await asyncio.sleep(0.02)
             result_queue.put((owner, lease.fence.token))
+            await lease.assert_owned()
+            await redis.rpush(order_key, owner)
             await lease.release()
         await redis.aclose()
 
@@ -563,6 +568,7 @@ def test_separate_os_processes_observe_monotonic_consumer_fencing(isolated_redis
         ),
     )
     try:
+        await isolated_redis.client.delete("aitos:test:consumer-completion-order")
         first.start()
         assert first_acquired.wait(5)
         second.start()
@@ -575,6 +581,14 @@ def test_separate_os_processes_observe_monotonic_consumer_fencing(isolated_redis
         second.join(5)
         assert first.exitcode == 0
         assert second.exitcode == 0
+        completion_order = await isolated_redis.client.lrange(
+            "aitos:test:consumer-completion-order", 0, -1
+        )
+        completion_order = [
+            value.decode() if isinstance(value, bytes) else value
+            for value in completion_order
+        ]
+        assert completion_order == ["first", "second"]
     finally:
         release_first.set()
         for process in (first, second):
