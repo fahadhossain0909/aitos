@@ -245,13 +245,30 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
     def forensics_snapshot(self) -> dict[str, Any]:
         """Return bounded per-stream reconnect and sequence-resync evidence."""
         streams = getattr(self, "_canonical_stream_recovery", {})
+        snapshots = {}
+        for name, state in streams.items():
+            values = sorted(float(value) for value in state.get("recovery_samples_seconds", []))
+            def percentile(fraction: float) -> float | None:
+                if not values:
+                    return None
+                index = min(len(values) - 1, int((len(values) - 1) * fraction + 0.5))
+                return round(values[index], 4)
+            snapshot = {
+                key: (list(value) if isinstance(value, list) else value)
+                for key, value in state.items()
+                if key != "last_disconnect_monotonic"
+            }
+            snapshot["recovery_latency"] = {
+                "count": len(values),
+                "p50_seconds": percentile(0.50),
+                "p95_seconds": percentile(0.95),
+                "max_seconds": round(values[-1], 4) if values else None,
+            }
+            snapshots[name] = snapshot
         return {
             "venue": str(getattr(getattr(self, "venue", None), "value", getattr(self, "venue", "unknown"))),
             "market_type": str(getattr(getattr(self, "market_type", None), "value", getattr(self, "market_type", "unknown"))),
-            "streams": {
-                name: {key: (list(value) if isinstance(value, list) else value) for key, value in state.items() if key != "last_disconnect_monotonic"}
-                for name, state in streams.items()
-            },
+            "streams": snapshots,
         }
 
     @staticmethod
