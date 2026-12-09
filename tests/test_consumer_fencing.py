@@ -50,11 +50,12 @@ async def test_two_consumer_instances_cannot_own_same_stream_group():
     second = RedisConsumerLease(redis, "stream:market.trade.BTCUSDT", "state", "p2")
 
     assert await first.acquire()
+    first_token = first.fence.token
     assert not await second.acquire()
     await first.assert_owned()
     await first.release()
     assert await second.acquire()
-    assert second.fence.token > first.fence.token if first.token else True
+    assert second.fence.token > first_token
     await second.release()
 
 
