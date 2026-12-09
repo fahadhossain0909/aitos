@@ -182,7 +182,6 @@ async def assert_current_consumer_fence() -> None:
         await lease.assert_owned()
 
 
-
 class RedisConsumerLeaseManager:
     """Share one fenced owner across every stream using the same group name."""
 
@@ -232,9 +231,7 @@ class RedisConsumerLeaseManager:
             raise
         if self._lost.is_set():
             await self.detach()
-            raise ConsumerLeaseLost(
-                f"consumer group lease lost for {self.group}"
-            )
+            raise ConsumerLeaseLost(f"consumer group lease lost for {self.group}")
         return self.lease
 
     async def wait_lost(self) -> None:
