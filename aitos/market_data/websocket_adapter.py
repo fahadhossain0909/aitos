@@ -193,25 +193,43 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                                 event_kind = event.event_type.value
                                 if state.get("sequence_resync_pending"):
                                     if event_kind != "book_snapshot":
-                                        state["sequence_resync_failures"] = int(state["sequence_resync_failures"]) + 1
+                                        state["sequence_resync_failures"] = (
+                                            int(state["sequence_resync_failures"]) + 1
+                                        )
                                         continue
                                     state["sequence_resync_pending"] = False
-                                    state["sequence_resync_successes"] = int(state["sequence_resync_successes"]) + 1
+                                    state["sequence_resync_successes"] = (
+                                        int(state["sequence_resync_successes"]) + 1
+                                    )
                                     state["last_book_sequence"] = event.sequence
                                 elif event_kind == "book_snapshot":
                                     state["last_book_sequence"] = event.sequence
                                 elif event_kind == "book_delta":
                                     last_sequence = state.get("last_book_sequence")
-                                    previous_sequence = event.payload.get("previous_update_id")
-                                    if previous_sequence is not None and last_sequence is not None and int(previous_sequence) != int(last_sequence):
-                                        state["sequence_gap_reconnects"] = int(state["sequence_gap_reconnects"]) + 1
+                                    previous_sequence = event.payload.get(
+                                        "previous_update_id"
+                                    )
+                                    if (
+                                        previous_sequence is not None
+                                        and last_sequence is not None
+                                        and int(previous_sequence) != int(last_sequence)
+                                    ):
+                                        state["sequence_gap_reconnects"] = (
+                                            int(state["sequence_gap_reconnects"]) + 1
+                                        )
                                         state["sequence_resync_pending"] = True
                                         state["last_book_sequence"] = None
                                         raise RuntimeError(
                                             f"order-book sequence gap: expected previous {last_sequence}, got {previous_sequence}"
                                         )
-                                    if event.sequence is not None and last_sequence is not None and int(event.sequence) <= int(last_sequence):
-                                        state["sequence_duplicates"] = int(state["sequence_duplicates"]) + 1
+                                    if (
+                                        event.sequence is not None
+                                        and last_sequence is not None
+                                        and int(event.sequence) <= int(last_sequence)
+                                    ):
+                                        state["sequence_duplicates"] = (
+                                            int(state["sequence_duplicates"]) + 1
+                                        )
                                         continue
                                     state["last_book_sequence"] = event.sequence
                             publishable.append(event)
@@ -219,7 +237,9 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                             continue
                         pending_since = state.get("last_disconnect_monotonic")
                         if isinstance(pending_since, (int, float)):
-                            recovery_seconds = max(0.0, time.monotonic() - pending_since)
+                            recovery_seconds = max(
+                                0.0, time.monotonic() - pending_since
+                            )
                             samples = state.setdefault("recovery_samples_seconds", [])
                             samples.append(recovery_seconds)
                             del samples[:-128]
@@ -239,9 +259,9 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                     state["last_disconnect_monotonic"] = time.monotonic()
                     state["last_disconnect_at"] = time.time()
                 else:
-                    state["connection_failures_before_first_event"] = int(
-                        state["connection_failures_before_first_event"]
-                    ) + 1
+                    state["connection_failures_before_first_event"] = (
+                        int(state["connection_failures_before_first_event"]) + 1
+                    )
                 if stream_key == "_parse_book":
                     state["sequence_resync_pending"] = True
                 logger.warning(
@@ -278,11 +298,15 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
         streams = getattr(self, "_canonical_stream_recovery", {})
         snapshots = {}
         for name, state in streams.items():
-            values = sorted(float(value) for value in state.get("recovery_samples_seconds", []))
+            values = sorted(
+                float(value) for value in state.get("recovery_samples_seconds", [])
+            )
             def percentile(fraction: float) -> float | None:
                 if not values:
                     return None
-                index = min(len(values) - 1, int((len(values) - 1) * fraction + 0.5))
+                index = min(
+                    len(values) - 1, int((len(values) - 1) * fraction + 0.5)
+                )
                 return round(values[index], 4)
             snapshot = {
                 key: (list(value) if isinstance(value, list) else value)
@@ -297,8 +321,20 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
             }
             snapshots[name] = snapshot
         return {
-            "venue": str(getattr(getattr(self, "venue", None), "value", getattr(self, "venue", "unknown"))),
-            "market_type": str(getattr(getattr(self, "market_type", None), "value", getattr(self, "market_type", "unknown"))),
+            "venue": str(
+                getattr(
+                    getattr(self, "venue", None),
+                    "value",
+                    getattr(self, "venue", "unknown"),
+                )
+            ),
+            "market_type": str(
+                getattr(
+                    getattr(self, "market_type", None),
+                    "value",
+                    getattr(self, "market_type", "unknown"),
+                )
+            ),
             "streams": snapshots,
         }
 
