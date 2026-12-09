@@ -114,6 +114,9 @@ async def test_managed_orderbook_reports_reconnect_recovery_and_sequence_gap_met
     assert snapshot["reconnect_count"] == 1
     assert recovery["count"] == 1
     assert recovery["last_recovery_ms"] >= 10
+    assert recovery["recovery_latency"]["count"] == 1
+    assert recovery["recovery_latency"]["p50_ms"] >= 10
+    assert recovery["recovery_latency"]["p95_ms"] >= 10
     assert recovery["pending"] is False
     assert snapshot["books"] == {}
     await stream.aclose()
