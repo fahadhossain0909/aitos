@@ -534,7 +534,11 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         worker_task.cancel()
                         await asyncio.gather(worker_task, return_exceptions=True)
                     elif worker_task in done:
-                        await worker_task
+                        try:
+                            await worker_task
+                        except ConsumerLeaseLost:
+                            lease_lost = True
+                            lease_manager.mark_lost()
                 finally:
                     for task in (worker_task, lost_task):
                         if not task.done():
