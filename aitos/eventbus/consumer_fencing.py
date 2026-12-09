@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -52,6 +53,11 @@ class ConsumerFence:
     group: str
     owner: str
     token: int
+
+
+_CURRENT_CONSUMER_LEASE: ContextVar[RedisConsumerLease | None] = ContextVar(
+    "aitos_current_consumer_lease", default=None
+)
 
 
 class RedisConsumerLease:
@@ -144,3 +150,25 @@ class RedisConsumerLease:
             raise
         except Exception:
             lost.set()
+
+
+def bind_consumer_lease(lease: RedisConsumerLease):
+    """Bind a lease to the current handler task and restore the prior context."""
+    return _CURRENT_CONSUMER_LEASE.set(lease)
+
+
+def reset_consumer_lease(token: Any) -> None:
+    _CURRENT_CONSUMER_LEASE.reset(token)
+
+
+def current_consumer_fence() -> ConsumerFence | None:
+    """Return the fencing token for the current handler, if it has one."""
+    lease = _CURRENT_CONSUMER_LEASE.get()
+    return lease.fence if lease is not None else None
+
+
+async def assert_current_consumer_fence() -> None:
+    """Fail closed if the current handler's distributed ownership is stale."""
+    lease = _CURRENT_CONSUMER_LEASE.get()
+    if lease is not None:
+        await lease.assert_owned()
