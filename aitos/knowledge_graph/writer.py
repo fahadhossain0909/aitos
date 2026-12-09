@@ -257,16 +257,19 @@ class KnowledgeGraphWriter(AITOSModule):
                     "trade.position_opened",
                     self._on_position_opened,
                     group="knowledge-graph",
+                    single_active_group=True,
                 ),
                 await self._event_bus.subscribe(
                     "trade.position_closed",
                     self._on_position_closed,
                     group="knowledge-graph",
+                    single_active_group=True,
                 ),
                 await self._event_bus.subscribe(
                     "journal.mistake_recorded",
                     self._on_mistake_recorded,
                     group="knowledge-graph",
+                    single_active_group=True,
                 ),
             ]
         )
