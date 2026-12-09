@@ -238,6 +238,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
             await assert_current_consumer_fence()
             ack_helper = getattr(self, "_ack_with_telemetry", None)
             while True:
+                await assert_current_consumer_fence()
                 ack_started = time.perf_counter()
                 try:
                     if callable(ack_helper):
