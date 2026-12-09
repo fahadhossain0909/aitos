@@ -321,7 +321,10 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
         )
 
         async def _process_entry(
-            stream_key: str, entry_id: Any, fields: dict[str, Any]
+            stream_key: str,
+            entry_id: Any,
+            fields: dict[str, Any],
+            active_lease: RedisConsumerLease,
         ) -> None:
             wait_started = time.perf_counter()
             async with class_semaphore:
@@ -395,7 +398,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                                 chunk = pending[offset : offset + max_in_flight]
                                 await asyncio.gather(
                                     *(
-                                        _process_entry(stream_key, entry_id, fields)
+                                        _process_entry(stream_key, entry_id, fields, active_lease)
                                         for entry_id, fields in chunk
                                     )
                                 )
@@ -471,7 +474,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                             chunk = messages[offset : offset + max_in_flight]
                             await asyncio.gather(
                                 *(
-                                    _process_entry(returned_stream, entry_id, fields)
+                                    _process_entry(returned_stream, entry_id, fields, active_lease)
                                     for entry_id, fields in chunk
                                 )
                             )
