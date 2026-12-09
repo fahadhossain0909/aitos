@@ -48,7 +48,6 @@ IO_MARKERS = (
     "select",
     "fetch",
     "request",
-    "get",
     "post",
     "websocket",
     "connect",
@@ -59,7 +58,7 @@ IO_MARKERS = (
     "flush",
 )
 SERIAL_MARKERS = ("dumps", "loads", "encode", "decode", "json", "pickle", "msgpack")
-LOCK_MARKERS = ("lock", "semaphore", "condition", "event", "queue", "put", "get")
+LOCK_MARKERS = ("lock", "semaphore", "condition", "event", "queue")
 LOG_MARKERS = ("logger", "logging", "log")
 
 
@@ -420,7 +419,7 @@ def collect(paths: list[str]) -> dict[str, object]:
                 elif name:
                     unresolved.append(record)
 
-    external_markers = tuple(marker for marker in IO_MARKERS if marker not in {"get"})
+    external_markers = IO_MARKERS
     builtin_names = set(dir(builtins))
     external_call_candidates = [
         item
@@ -494,24 +493,136 @@ def collect(paths: list[str]) -> dict[str, object]:
         item for item in dynamic_dispatch_candidates if item["source"] in reachable
     ]
 
+    exception_names = {
+        "ArithmeticError",
+        "AssertionError",
+        "AttributeError",
+        "IndexError",
+        "KeyError",
+        "RuntimeError",
+        "SystemExit",
+        "TimeoutError",
+        "TypeError",
+        "ValueError",
+    }
+    container_methods = {
+        "add",
+        "append",
+        "clear",
+        "copy",
+        "difference",
+        "discard",
+        "extend",
+        "get",
+        "intersection",
+        "items",
+        "keys",
+        "lower",
+        "pop",
+        "remove",
+        "setdefault",
+        "startswith",
+        "strip",
+        "union",
+        "update",
+        "upper",
+        "values",
+    }
+    async_scheduling_methods = {
+        "create_task",
+        "gather",
+        "get_running_loop",
+        "sleep",
+        "to_thread",
+        "wait",
+        "wait_for",
+    }
+    database_methods = {"commit", "connect", "execute", "executemany", "executescript", "insert"}
+    filesystem_methods = {
+        "exists",
+        "expanduser",
+        "mkdir",
+        "read_bytes",
+        "read_text",
+        "resolve",
+        "write_bytes",
+        "write_text",
+    }
+
     def classify_unresolved(item: dict[str, object]) -> dict[str, object]:
-        call = str(item["call"]).lower()
+        call = str(item["call"])
+        lower = call.lower()
+        tail = call.rsplit(".", 1)[-1]
+        receiver = str(item.get("receiver") or "").lower()
         classes = []
-        if any(marker in call for marker in IO_MARKERS):
-            classes.append("io_or_network_candidate")
-        if any(marker in call for marker in SERIAL_MARKERS):
+        if any(marker in lower for marker in SERIAL_MARKERS) or tail in {
+            "model_dump",
+            "to_dict",
+            "from_dict",
+        }:
             classes.append("serialization_candidate")
-        if any(marker in call for marker in LOCK_MARKERS):
-            classes.append("queue_or_synchronization_candidate")
-        if any(marker in call for marker in LOG_MARKERS):
+        if any(marker in lower for marker in LOG_MARKERS):
             classes.append("logging_candidate")
+        if any(marker in lower for marker in LOCK_MARKERS) or (
+            tail in {"get", "put", "task_done", "join"}
+            and any(token in receiver for token in ("queue", "channel", "buffer"))
+        ):
+            classes.append("queue_or_synchronization_candidate")
+        if call.startswith(("asyncio.", "threading.")) and tail in async_scheduling_methods:
+            classes.append("async_scheduling_candidate")
+        if call.startswith(("os.getenv", "os.environ")):
+            classes.append("configuration_lookup_candidate")
+        if call.startswith(("datetime.", "time.")) or tail in {
+            "monotonic",
+            "perf_counter",
+            "time",
+        }:
+            classes.append("clock_or_time_candidate")
+        if (
+            "sqlite" in lower
+            or "clickhouse" in lower
+            or any(token in receiver for token in ("_conn", "connection", "cursor", "database"))
+            or tail in database_methods
+        ):
+            classes.append("database_io_candidate")
+        if any(
+            token in lower
+            for token in (
+                "redis",
+                "xadd",
+                "xread",
+                "xack",
+                "websocket",
+                "exchange.",
+                "request",
+                "http",
+            )
+        ) or any(token in receiver for token in ("redis", "websocket", "exchange", "http_client")):
+            classes.append("network_or_cache_io_candidate")
+        if call.startswith("components.") or call.startswith("module."):
+            classes.append("injected_component_call")
+        if call.startswith(("pathlib.", "Path.")) or tail in filesystem_methods:
+            classes.append("filesystem_io_candidate")
+        if tail in exception_names:
+            classes.append("exception_or_control_flow_candidate")
+        elif tail in builtin_names:
+            if tail in {"open", "input"}:
+                classes.append("filesystem_io_candidate")
+            else:
+                classes.append("builtin_compute_candidate")
+        elif tail in container_methods:
+            classes.append("in_memory_container_or_value_operation")
+        elif receiver.endswith(("rng", "_rng")) or receiver in {"math", "numpy", "np"}:
+            classes.append("numerical_compute_candidate")
+        elif not classes and any(marker in lower for marker in IO_MARKERS):
+            classes.append("io_or_network_candidate")
         if item.get("dynamic_dispatch_candidate"):
             classes.append("dynamic_dispatch_candidate")
         if not classes:
             classes.append("unresolved_external_or_injected_call")
         return {
             **item,
-            "operation_classes": classes,
+            "operation_classes": sorted(set(classes)),
             "classification_confidence": "name_heuristic_requires_source_review",
         }
 
