@@ -437,7 +437,7 @@ async def test_two_independent_consumers_serialize_same_group_completion(isolate
     second_started = asyncio.Event()
     completed = []
 
-    async def make_handler(_name):
+    def make_handler():
         async def handler(event):
             sequence = event.payload["sequence"]
             if sequence == 1:
@@ -454,7 +454,7 @@ async def test_two_independent_consumers_serialize_same_group_completion(isolate
     try:
         await bus_a.subscribe(
             "audit.cross-process-order",
-            await make_handler("a"),
+            make_handler(),
             group="stateful-cross-process",
             max_in_flight=1,
         )
@@ -465,7 +465,7 @@ async def test_two_independent_consumers_serialize_same_group_completion(isolate
 
         await bus_b.subscribe(
             "audit.cross-process-order",
-            await make_handler("b"),
+            make_handler(),
             group="stateful-cross-process",
             max_in_flight=1,
         )
@@ -487,7 +487,7 @@ async def test_two_independent_consumers_serialize_same_group_completion(isolate
 
         await wait_until(complete)
         assert completed == [1, 2]
-        assert not second_started.is_set() or completed == [1, 2]
+        assert second_started.is_set()
     finally:
         release_first.set()
         await bus_a.shutdown()
