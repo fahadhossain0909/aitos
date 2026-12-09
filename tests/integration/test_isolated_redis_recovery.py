@@ -458,13 +458,19 @@ async def test_two_independent_consumers_serialize_same_group_completion(
     await bus_b.initialize({})
     try:
         await bus_a.subscribe(
-            "audit.cross-process-order",
+            "audit.cross-process-order.trade",
+            make_handler(),
+            group="stateful-cross-process",
+            max_in_flight=1,
+        )
+        await bus_a.subscribe(
+            "audit.cross-process-order.book",
             make_handler(),
             group="stateful-cross-process",
             max_in_flight=1,
         )
         await bus_a.publish(
-            Event(topic="audit.cross-process-order", payload={"sequence": 1})
+            Event(topic="audit.cross-process-order.trade", payload={"sequence": 1})
         )
         await asyncio.wait_for(first_started.wait(), timeout=2.0)
 
