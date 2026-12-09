@@ -395,6 +395,7 @@ def test_callgraph_classifies_builtin_container_database_clock_and_file_calls(
         "async def main(cfg, db):\n"
         "    min([1, 2])\n"
         "    cfg.get('limit')\n"
+        "    selected.values()\n"
         "    db.execute('select 1')\n"
         "    await asyncio.sleep(0)\n"
         "    path = Path('audit.txt')\n"
@@ -418,6 +419,8 @@ def test_callgraph_classifies_builtin_container_database_clock_and_file_calls(
 
     assert "builtin_compute_candidate" in calls["min"]
     assert "in_memory_container_or_value_operation" in calls["cfg.get"]
+    assert "in_memory_container_or_value_operation" in calls["selected.values"]
+    assert "io_or_network_candidate" not in calls["selected.values"]
     assert "database_io_candidate" in calls["db.execute"]
     assert "async_scheduling_candidate" in calls["asyncio.sleep"]
     assert "filesystem_io_candidate" in calls["path.write_text"]
