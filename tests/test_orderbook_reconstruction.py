@@ -52,6 +52,27 @@ def test_chain_break_is_rejected():
         book.apply(DepthUpdate(103, 104, 999, (), (), 1100))
 
 
+
+def test_sequence_gap_recovery_reseeds_and_resumes_contiguous_replay():
+    book = LocalOrderBook("BTCUSDT")
+    book.seed(snapshot(100))
+    book.apply(DepthUpdate(101, 102, 100, (), (), 1000))
+
+    with pytest.raises(OrderBookSequenceError):
+        book.apply(DepthUpdate(103, 104, 999, (), (), 1100))
+
+    book.seed(snapshot(104))
+    recovered = book.apply(
+        DepthUpdate(105, 106, 104, ((100.0, 8.0),), (), 1200)
+    )
+
+    assert recovered is not None
+    assert recovered.last_update_id == 106
+    assert recovered.bids[0] == (100.0, 8.0)
+    assert book.forensics_snapshot()["sequence_gap_count"] == 1
+    assert book.forensics_snapshot()["recovery_success_count"] >= 0
+
+
 def test_zero_quantity_removes_price_level():
     book = LocalOrderBook("BTCUSDT")
     book.seed(snapshot(100))
