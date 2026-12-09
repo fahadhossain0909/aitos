@@ -201,6 +201,12 @@ jobs:
           done
           echo "Running isolated live-start regression"
           pytest -vv --timeout=120 --timeout-method=signal -o faulthandler_timeout=60 tests/test_event_bus_live_start.py
+          echo "Running captured ClickHouse replay and venue reconnect regressions"
+          pytest -vv --timeout=120 --timeout-method=signal -o faulthandler_timeout=60 \
+            tests/test_replay_clickhouse_capture.py \
+            tests/market_data/test_websocket_recovery.py \
+            tests/market_data/test_runtime_reconnect_backoff.py
+          python scripts/replay_clickhouse_capture.py --help >/dev/null
       - name: Full unit/integration test suite
         env:
           PYTHONPATH: .
