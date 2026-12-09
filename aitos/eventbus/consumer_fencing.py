@@ -192,9 +192,11 @@ class RedisConsumerLeaseManager:
         consumer: str,
         *,
         ttl_ms: int = LEASE_TTL_MS,
+        scope: str | None = None,
+        serialize_handlers: bool = False,
     ) -> None:
         self.group = group
-        scope = f"group:{group}"
+        scope = scope or f"group:{group}"
         self.lease = RedisConsumerLease(
             redis,
             stream=scope,
@@ -204,7 +206,10 @@ class RedisConsumerLeaseManager:
             scope=scope,
         )
         self._lock = asyncio.Lock()
-        self.handler_semaphore = asyncio.Semaphore(1)
+        self.handler_semaphore = (
+            asyncio.Semaphore(1) if serialize_handlers else None
+        )
+        self.lease.handler_semaphore = self.handler_semaphore
         self._references = 0
         self._ready = asyncio.Event()
         self._lost = asyncio.Event()
