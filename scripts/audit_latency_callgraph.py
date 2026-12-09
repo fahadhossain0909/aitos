@@ -576,6 +576,9 @@ def collect(paths: list[str]) -> dict[str, object]:
         "extend",
         "get",
         "intersection",
+        "issubset",
+        "issuperset",
+        "isdisjoint",
         "items",
         "keys",
         "lower",
@@ -597,6 +600,8 @@ def collect(paths: list[str]) -> dict[str, object]:
         "to_thread",
         "wait",
         "wait_for",
+        "shield",
+        "slot",
     }
     database_methods = {
         "commit",
@@ -688,7 +693,7 @@ def collect(paths: list[str]) -> dict[str, object]:
             and tail in async_scheduling_methods
         ):
             classes.append("async_scheduling_candidate")
-        if call.startswith(("os.getenv", "os.environ")):
+        if call.startswith(("os.getenv", "os.environ")) or tail == "load_dotenv":
             classes.append("configuration_lookup_candidate")
         if call.startswith(("datetime.", "time.")) or tail in {
             "monotonic",
@@ -697,7 +702,12 @@ def collect(paths: list[str]) -> dict[str, object]:
             "timedelta",
         }:
             classes.append("clock_or_time_candidate")
-        if tail in {"RLock", "Lock", "locking", "flock"} or "threading." in lower:
+        if (
+            tail in {"RLock", "Lock", "locking", "flock", "acquire", "release"}
+            or "threading." in lower
+            or "fcntl." in lower
+            or "msvcrt." in lower
+        ):
             classes.append("queue_or_synchronization_candidate")
         if call.startswith(("inspect.", "re.")):
             classes.append("reflection_or_regex_compute_candidate")
@@ -717,8 +727,20 @@ def collect(paths: list[str]) -> dict[str, object]:
             classes.append("database_lifecycle_or_state_io_candidate")
         if tail in stdlib_value_methods:
             classes.append("stdlib_value_or_format_operation")
-        if tail in {"deepcopy", "fromkeys", "hexdigest", "sha256", "default_rng"}:
+        if tail in {
+            "deepcopy",
+            "fromkeys",
+            "hexdigest",
+            "sha256",
+            "default_rng",
+            "isfinite",
+            "is_finite",
+            "uniform",
+            "normal",
+        }:
             classes.append("builtin_or_stdlib_compute_candidate")
+        if tail in {"__setattr__", "setattr"}:
+            classes.append("in_memory_object_mutation_candidate")
         if tail in {"setlevel", "setformatter", "addhandler"}:
             classes.append("logging_candidate")
         if tail == "push_async_callback" or tail == "on_subscription_change":
