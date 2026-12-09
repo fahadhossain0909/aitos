@@ -30,6 +30,10 @@ async def test_lifecycle_registers_each_price_and_cost_route_once():
         ("market.trade.*", "trade-lifecycle-prices"),
         ("trade.cost_adjustment", "trade-lifecycle-costs"),
     ]
+    assert all(
+        call.kwargs["single_active_group"] is True
+        for call in bus.subscribe.await_args_list
+    )
     assert len(system._price_feed_subscriptions) == 3
     await shutdown_all(system)
     for subscription in system._price_feed_subscriptions:
