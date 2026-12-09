@@ -526,8 +526,11 @@ class CanonicalMarketDataRuntime:
                 return
             state["last_failure_kind"] = failure_kind
             state["last_failure_elapsed_seconds"] = round(elapsed, 3)
-            state["last_failure_at"] = state.get("last_failure_at") or time.time()
-            if state.get("recovery_pending_since_monotonic") is None:
+            state["last_failure_at"] = time.time()
+            if (
+                int(state.get("accepted", 0)) > 0
+                and state.get("recovery_pending_since_monotonic") is None
+            ):
                 state["recovery_pending_since_monotonic"] = time.monotonic()
             logger.warning(
                 "canonical market-data stream restarting",
