@@ -382,3 +382,42 @@ def test_callgraph_classifies_unresolved_calls_per_paper_and_live_root(
     assert report["summary"]["reachable_unresolved_classified_calls"] == sum(
         len(calls) for calls in by_root.values()
     )
+
+
+
+def test_callgraph_classifies_builtin_container_database_clock_and_file_calls(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "run_paper_trading.py").write_text(
+        "import asyncio\n"
+        "from datetime import datetime\n"
+        "from pathlib import Path\n"
+        "async def main(cfg, db):\n"
+        "    min([1, 2])\n"
+        "    cfg.get('limit')\n"
+        "    db.execute('select 1')\n"
+        "    await asyncio.sleep(0)\n"
+        "    Path('audit.txt').write_text('ok')\n"
+        "    datetime.now()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "run_live_trading.py").write_text(
+        "async def main():\n    return None\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+
+    report = audit.collect(["run_paper_trading.py", "run_live_trading.py"])
+    calls = {
+        call["call"]: set(call["operation_classes"])
+        for call in report["reachable_unresolved_calls_by_root"][
+            "run_paper_trading.main"
+        ]
+    }
+
+    assert "builtin_compute_candidate" in calls["min"]
+    assert "in_memory_container_or_value_operation" in calls["cfg.get"]
+    assert "database_io_candidate" in calls["db.execute"]
+    assert "async_scheduling_candidate" in calls["asyncio.sleep"]
+    assert "filesystem_io_candidate" in calls["Path.write_text"]
+    assert "clock_or_time_candidate" in calls["datetime.now"]
