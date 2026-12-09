@@ -428,3 +428,29 @@ def test_callgraph_classifies_builtin_container_database_clock_and_file_calls(
     assert "async_scheduling_candidate" in calls["asyncio.sleep"]
     assert "filesystem_io_candidate" in calls["path.write_text"]
     assert "clock_or_time_candidate" in calls["datetime.now"]
+
+
+
+def test_callgraph_resolves_resource_capacity_from_constructor_parameter_default(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "run_paper_trading.py").write_text(
+        "import asyncio\n"
+        "class Collector:\n"
+        "    def __init__(self, queue_capacity=17):\n"
+        "        self.queue = asyncio.Queue(maxsize=queue_capacity)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "run_live_trading.py").write_text(
+        "async def main():\n    return None\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(audit, "ROOT", tmp_path)
+
+    report = audit.collect(["run_paper_trading.py", "run_live_trading.py"])
+    functions = report["modules"]["run_paper_trading.py"]["functions"]
+    sites = [site for function in functions for site in function["resource_sites"]]
+    queue_site = next(site for site in sites if site["kind"] == "queue")
+
+    assert queue_site["capacity_value"] == 17
+    assert queue_site["capacity_source"] == "parameter_default"
