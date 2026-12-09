@@ -231,3 +231,24 @@ def test_check_limits_includes_pending_orders_in_position_and_sector_projection(
     assert portfolio.projected_open_position_count == 2
     assert "max_open_positions" in names
     assert "max_sector_exposure_pct[crypto-major]" in names
+
+
+
+@pytest.mark.asyncio
+async def test_risk_replay_golden_numeric_tolerance_and_exact_action(event_bus):
+    engine = RiskEngine(event_bus=event_bus)
+    await engine.initialize({})
+
+    result = await engine.assess(make_healthy_portfolio())
+
+    # Numeric values are compared with a narrow tolerance; the action and
+    # breach set are discrete acceptance gates and must match exactly.
+    assert result.position_risk == pytest.approx(32.0, rel=0.0, abs=0.01)
+    assert result.market_risk == pytest.approx(13.33, rel=0.0, abs=0.01)
+    assert result.system_risk == pytest.approx(1.42, rel=0.0, abs=0.01)
+    assert result.portfolio_risk == pytest.approx(10.0, rel=0.0, abs=0.01)
+    assert result.total == pytest.approx(16.15, rel=0.0, abs=0.01)
+    assert result.action is RiskAction.NORMAL
+    assert result.explanation == []
+    assert engine.check_limits(make_healthy_portfolio()) == []
+    assert engine.circuit_breaker.state.value == "closed"
