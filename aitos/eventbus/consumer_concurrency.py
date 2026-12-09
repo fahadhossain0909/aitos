@@ -338,34 +338,45 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
             fields: dict[str, Any],
             active_lease: RedisConsumerLease,
         ) -> None:
-            wait_started = time.perf_counter()
-            async with class_semaphore:
-                async with global_semaphore:
-                    wait_ms = (time.perf_counter() - wait_started) * 1000.0
-                    wait_samples = getattr(
-                        self, "_consumer_semaphore_wait_samples_ms", None
-                    )
-                    if wait_samples is not None:
-                        wait_samples.append(wait_ms)
-                    _record_consumer_timing(
-                        "redis_consumer_semaphore_wait",
-                        wait_ms,
-                        stream=stream_key,
-                        group=group,
-                        concurrency_class=concurrency_class,
-                    )
-                    lease_token = (
-                        bind_consumer_lease(active_lease, stream=stream_key)
-                        if active_lease
-                        else None
-                    )
-                    try:
-                        await self._process_message(
-                            stream_key, entry_id, fields, group, handler
+            group_wait_started = time.perf_counter()
+            async with lease_manager.handler_semaphore:
+                group_wait_ms = (
+                    time.perf_counter() - group_wait_started
+                ) * 1000.0
+                _record_consumer_timing(
+                    "redis_consumer_group_serial_wait",
+                    group_wait_ms,
+                    stream=stream_key,
+                    group=group,
+                )
+                wait_started = time.perf_counter()
+                async with class_semaphore:
+                    async with global_semaphore:
+                        wait_ms = (time.perf_counter() - wait_started) * 1000.0
+                        wait_samples = getattr(
+                            self, "_consumer_semaphore_wait_samples_ms", None
                         )
-                    finally:
-                        if lease_token is not None:
-                            reset_consumer_lease(lease_token)
+                        if wait_samples is not None:
+                            wait_samples.append(wait_ms)
+                        _record_consumer_timing(
+                            "redis_consumer_semaphore_wait",
+                            wait_ms,
+                            stream=stream_key,
+                            group=group,
+                            concurrency_class=concurrency_class,
+                        )
+                        lease_token = (
+                            bind_consumer_lease(active_lease, stream=stream_key)
+                            if active_lease
+                            else None
+                        )
+                        try:
+                            await self._process_message(
+                                stream_key, entry_id, fields, group, handler
+                            )
+                        finally:
+                            if lease_token is not None:
+                                reset_consumer_lease(lease_token)
 
         async def _consume_stream_owned(
             stream_topic: str, active_lease: RedisConsumerLease
