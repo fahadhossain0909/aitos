@@ -252,6 +252,7 @@ class LiveScannerCache:
                         group=LIVE_SCANNER_GROUP,
                         live_only=True,
                         concurrency_class="critical",
+                        single_active_group=True,
                     ),
                     await self._event_bus.subscribe(
                         "market.book.snapshot",
@@ -268,6 +269,7 @@ class LiveScannerCache:
                         trade_handler,
                         group=LIVE_SCANNER_GROUP,
                         start_id="$",
+                        single_active_group=True,
                     ),
                     await self._event_bus.subscribe(
                         "market.book.snapshot",
@@ -285,6 +287,7 @@ class LiveScannerCache:
                     group=LIVE_SCANNER_GROUP,
                     live_only=True,
                     concurrency_class="critical",
+                    single_active_group=True,
                 ),
                 await self._bus.subscribe(
                     MarketEventType.BOOK_SNAPSHOT,
