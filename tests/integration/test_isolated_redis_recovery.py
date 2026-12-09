@@ -541,7 +541,10 @@ def _cross_process_consumer_lease_worker(
     asyncio.run(run())
 
 
-def test_separate_os_processes_observe_monotonic_consumer_fencing(isolated_redis):
+@pytest.mark.asyncio
+async def test_separate_os_processes_observe_monotonic_consumer_fencing(
+    isolated_redis,
+):
     """Real Redis leases serialize independent OS processes, not just tasks."""
     context = multiprocessing.get_context("spawn")
     first_acquired = context.Event()
