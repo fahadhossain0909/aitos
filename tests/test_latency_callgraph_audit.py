@@ -384,7 +384,6 @@ def test_callgraph_classifies_unresolved_calls_per_paper_and_live_root(
     )
 
 
-
 def test_callgraph_classifies_builtin_container_database_clock_and_file_calls(
     tmp_path, monkeypatch
 ):
@@ -428,7 +427,6 @@ def test_callgraph_classifies_builtin_container_database_clock_and_file_calls(
     assert "async_scheduling_candidate" in calls["asyncio.sleep"]
     assert "filesystem_io_candidate" in calls["path.write_text"]
     assert "clock_or_time_candidate" in calls["datetime.now"]
-
 
 
 def test_callgraph_resolves_resource_capacity_from_constructor_parameter_default(
