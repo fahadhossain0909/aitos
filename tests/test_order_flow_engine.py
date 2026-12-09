@@ -146,7 +146,6 @@ def test_incremental_rolling_aggregates_match_reference_window_after_eviction():
         assert features.vwap == pytest.approx(expected_vwap, rel=1e-10, abs=1e-12)
 
 
-
 def test_duplicate_trade_delivery_is_idempotent():
     event = trade(10, 100.0, 2.0, TradeSide.BUY)
     engine = OrderFlowEngine()
