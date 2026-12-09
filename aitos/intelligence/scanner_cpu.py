@@ -59,8 +59,10 @@ def compute_amt_footprint_features(
     ib_minutes: int,
     imbalance_threshold: float,
     min_level_volume: float,
+    session_start: Any | None = None,
 ) -> tuple[Any, Any]:
     """Compute AMT and footprint features in an isolated CPU process."""
+
     from aitos.intelligence.amt.engine import AMTEngine
     from aitos.intelligence.footprint import FootprintEngine
     from aitos.intelligence.footprint_signals import FootprintSignalEngine
@@ -72,6 +74,7 @@ def compute_amt_footprint_features(
         klines=klines,
         book=order_book,
         previous_profile=previous_profile,
+        session_start=session_start,
     )
     footprint = FootprintEngine(tick_size).build(trades)
     signals = FootprintSignalEngine(
@@ -128,6 +131,7 @@ def compute_scanner_feature_bundle(
     imbalance_threshold: float,
     min_level_volume: float,
     flow_features_override: Any | None = None,
+    session_start: Any | None = None,
 ) -> tuple[Any, Any, Any, Any, Any, float, Any, Any]:
     """Compute all per-symbol CPU features in one process-pool round-trip.
 
@@ -151,6 +155,7 @@ def compute_scanner_feature_bundle(
         ib_minutes,
         imbalance_threshold,
         min_level_volume,
+        session_start,
     )
     return (*core, amt_context, footprint_signals)
 
