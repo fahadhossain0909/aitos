@@ -538,7 +538,6 @@ async def test_immutable_snapshot_keeps_trace_identity_at_its_market_version():
     assert first_snapshot.last_trade_trace_id == "trace-1"
 
 
-
 class _LeaseRedis:
     def __init__(self):
         self.values = {}
