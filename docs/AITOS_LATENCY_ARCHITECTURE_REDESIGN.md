@@ -264,7 +264,8 @@ The async repository insert path previously captured a query ID only when `summa
 - [x] Implement and unit-test joining client query IDs to `system.asynchronous_insert_log.query_id`, `flush_query_id` and `system.query_log` durations; the `log_comment` token is absent from the observed server query log.
 - [ ] Validate the query-ID join against a representative staging insert window and retain the resulting client/server correlation evidence.
 - [x] Build a synthetic BTC/LTC mixed trade/depth benchmark sweep across batch sizes and durable async-insert flush windows, with exact row-count verification.
-- [ ] Replay captured exchange events for a representative BTC/LTC workload; synthetic payloads are not acceptance evidence.
+- [x] Add `scripts/replay_clickhouse_capture.py` to replay complete captured BTC/LTC trade/depth/kline events into isolated scratch MergeTree tables, compare durable bulk and async inserts, correlate flush-query IDs, force/measure merges, verify exact row counts and record disk headroom with a configurable safety floor.
+- [ ] Run the captured-event replay on staging and retain query/flush/merge/part/disk evidence. The script refuses incomplete captures and never writes production tables.
 
 ### P4 — Market-data gateway and state
 - [x] Retain bounded ingress, freshness checks, sequence-aware event policy and publication batching in the gateway.
@@ -272,7 +273,9 @@ The async repository insert path previously captured a query ID only when `summa
 - [x] Verify managed order-book reconnect invalidation/reseed before publish, depth sequence-gap resnapshot, reconnect-marker preservation and gateway FIFO across concurrent drain batches in adapter/gateway tests.
 
 - [x] Add bounded reconnect jitter to stream retry backoff and expose the selected delay in telemetry.
-- [ ] Collect recovery-time and sequence-resynchronization evidence for all active venue adapters under representative exchange conditions; the current staging sample has zero market-data rows in the preceding 10 minutes and must not be used as acceptance evidence.
+- [x] Add per-stream reconnect-to-first-accepted-event recovery timing with bounded p50/p95/max samples to the canonical runtime stream telemetry.
+- [x] Add Binance/Bybit/OKX adapter recovery diagnostics; generic JSON WebSocket book streams fail closed after connect/reconnect until a fresh book snapshot arrives, and count sequence-resync successes/failures plus recovery-time percentiles.
+- [ ] Collect recovery-time and sequence-resynchronization evidence for every active venue/market adapter under representative exchange conditions. Instrumentation and deterministic reconnect tests are not a substitute for exchange-condition evidence.
 
 ### P5 — Calculation equivalence
 - [x] Add cache invalidation tests for candle, trade, book and previous AMT profile changes.
@@ -338,3 +341,13 @@ The remaining unchecked P0–P6 items below stay open until their code, regressi
 - **F-39 — Runtime queue capacity inventory is implemented.** During an opt-in trace, queue and semaphore constructor arguments are recorded without replacing their types; at shutdown a bounded GC snapshot records live asyncio/stdlib queue capacities, occupancy, semaphore configured capacity/available permits/waiters and best-effort owning attribute candidates. This resolves environment/config-derived values at the point objects are constructed, rather than substituting static defaults. Runtime owner candidates are not considered authoritative when ambiguous; producer/consumer/retry/ACK/shutdown semantics remain source-reviewed.
 - **F-40 — Reachable unresolved static calls are now classified per root.** The AST report now emits paper/live-root reachable unresolved call lists with explicit heuristic operation classes for I/O/network, serialization, synchronization, logging, dynamic dispatch or unresolved external/injected calls. Every heuristic carries an explicit low-confidence marker requiring source review; it is not silently promoted to a resolved edge.
 - **P0 remains open pending runtime evidence.** These changes complete the tracing and inventory mechanisms, not the runtime discovery itself. A bounded paper-only trace must run on the exact validated immutable PR image with representative market-data traffic. A safe live-entrypoint dry-run with order submission disabled must separately validate live-root edges. The runtime call-edge, CPU profile and queue-resource artifacts must be attached; every reachable edge and capacity must be reconciled with `docs/latency-hot-path-manual-inventory.md`. No production/live trading run is permitted for this audit.
+
+
+### Execution update — 2026-12-09 captured-workload and venue-recovery instrumentation
+
+- Added `scripts/replay_clickhouse_capture.py`. It requires a complete BTCUSDT+LTCUSDT capture with trade, depth, closed-kline and seed evidence for both symbols; replays the captured payloads in event-time order into uniquely named scratch MergeTree tables; benchmarks durable bulk and async inserts; joins source query IDs to async flush IDs and flush query-log durations; verifies exact rows; measures forced-merge duration/parts and records disk headroom. A configurable free-disk safety floor blocks the run before accepting a low-headroom result. Scratch tables are dropped in a finally block.
+- Added replay unit tests for both symbols, all event classes, chronological ordering, partial/incomplete capture rejection and batch-tail accounting.
+- Added runtime stream recovery metrics from failure to first accepted WebSocket event, including venue/market identity and bounded p50/p95/max samples.
+- Added generic JSON WebSocket adapter recovery metrics for Bybit/OKX-style adapters. Book streams discard deltas until a fresh snapshot is observed after each connection/reconnection; telemetry records snapshot resynchronization success/failure and reconnect recovery latency. Adapter diagnostics are surfaced through the canonical runtime health snapshot.
+- Added deterministic tests proving delta frames are not released before a post-reconnect snapshot and that recovery percentiles are populated.
+- **Still open:** run the captured replay and query-ID join against a representative staging window; collect actual per-active-adapter exchange reconnect and sequence-resync samples; verify the exact deployed PR image; and retain insert/merge/disk-pressure evidence. The current staging history gaps remain a hard blocker for claiming representative BTC/LTC replay. Do not synthesize or infer missing market events.
