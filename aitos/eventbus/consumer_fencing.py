@@ -169,7 +169,9 @@ def current_consumer_fence() -> ConsumerFence | None:
     if bound is None:
         return None
     lease, stream = bound
-    return ConsumerFence(stream, lease.group, lease.owner, lease.token or 0)
+    if lease.token is None:
+        return None
+    return ConsumerFence(stream, lease.group, lease.owner, lease.token)
 
 
 async def assert_current_consumer_fence() -> None:
