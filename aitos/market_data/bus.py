@@ -647,6 +647,7 @@ class MarketDataBus:
         max_in_flight: int = 1,
         recover_pending: bool = False,
         concurrency_class: str = "default",
+        single_active_group: bool = False,
     ) -> SubscriptionProtocol:
         if concurrency_class not in {"default", "critical"}:
             raise ValueError("concurrency_class must be 'default' or 'critical'")
@@ -726,4 +727,6 @@ class MarketDataBus:
             subscribe_kwargs["recover_pending"] = True
         if concurrency_class != "default":
             subscribe_kwargs["concurrency_class"] = concurrency_class
+        if single_active_group:
+            subscribe_kwargs["single_active_group"] = True
         return await self._event_bus.subscribe(channel, _handle, **subscribe_kwargs)
