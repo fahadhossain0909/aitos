@@ -187,7 +187,7 @@ def test_trade_correction_rebuilds_all_rolling_aggregates():
 
 def test_periodic_reconciliation_repairs_rolling_numeric_drift():
     _capture, trades = _captured_trades()
-    repeated = (trades * 50)[:2050]
+    repeated = [trades[index % len(trades)] for index in range(2050)]
     engine = OrderFlowEngine(max_trades=100)
     engine.ingest_many(repeated)
     engine._cvd += 123.0
