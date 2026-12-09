@@ -77,16 +77,20 @@ class JournalSystem(AITOSModule):
         self._subscriptions.extend(
             [
                 await self._event_bus.subscribe(
-                    "trade.position_opened", self._on_position_opened, group="journal"
+                    "trade.position_opened", self._on_position_opened, group="journal",
+                    single_active_group=True
                 ),
                 await self._event_bus.subscribe(
-                    "trade.position_closed", self._on_position_closed, group="journal"
+                    "trade.position_closed", self._on_position_closed, group="journal",
+                    single_active_group=True
                 ),
                 await self._event_bus.subscribe(
-                    "trade.rejected", self._on_rejected, group="journal"
+                    "trade.rejected", self._on_rejected, group="journal",
+                    single_active_group=True
                 ),
                 await self._event_bus.subscribe(
-                    "decision.exit", self._on_exit_decision, group="journal"
+                    "decision.exit", self._on_exit_decision, group="journal",
+                    single_active_group=True
                 ),
             ]
         )
