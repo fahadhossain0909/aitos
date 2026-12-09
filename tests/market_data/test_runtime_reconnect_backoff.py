@@ -111,6 +111,7 @@ async def test_recovery_latency_is_recorded_from_failure_to_first_accepted_event
             return True
 
     runtime.gateway = FakeGateway()
+
     async def stream_factory():
         yield SimpleNamespace(source=MarketSource.WEBSOCKET)
 
