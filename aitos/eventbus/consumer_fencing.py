@@ -56,7 +56,7 @@ class ConsumerFence:
     token: int
 
 
-_CURRENT_CONSUMER_LEASE: ContextVar[RedisConsumerLease | None] = ContextVar(
+_CURRENT_CONSUMER_LEASE: ContextVar[tuple[RedisConsumerLease, str] | None] = ContextVar(
     "aitos_current_consumer_lease", default=None
 )
 
@@ -72,6 +72,7 @@ class RedisConsumerLease:
         consumer: str,
         *,
         ttl_ms: int = LEASE_TTL_MS,
+        scope: str | None = None,
     ) -> None:
         if ttl_ms < 3_000:
             raise ValueError("consumer lease TTL must be at least 3000ms")
@@ -80,7 +81,7 @@ class RedisConsumerLease:
         self.group = group
         self.owner = f"{consumer}:{uuid.uuid4().hex}"
         # Redis Cluster hash tags keep the lease and counter in one slot.
-        identity = f"{stream}|{group}"
+        identity = f"{scope or stream}|{group}"
         slot = uuid.uuid5(uuid.NAMESPACE_URL, identity).hex
         self.lease_key = f"aitos:consumer:lease:{{{slot}}}"
         self.fence_key = f"aitos:consumer:fence:{{{slot}}}"
@@ -153,9 +154,9 @@ class RedisConsumerLease:
             lost.set()
 
 
-def bind_consumer_lease(lease: RedisConsumerLease):
-    """Bind a lease to the current handler task and restore the prior context."""
-    return _CURRENT_CONSUMER_LEASE.set(lease)
+def bind_consumer_lease(lease: RedisConsumerLease, stream: str | None = None):
+    """Bind a lease and its actual stream to the current handler task."""
+    return _CURRENT_CONSUMER_LEASE.set((lease, stream or lease.stream))
 
 
 def reset_consumer_lease(token: Any) -> None:
@@ -164,12 +165,107 @@ def reset_consumer_lease(token: Any) -> None:
 
 def current_consumer_fence() -> ConsumerFence | None:
     """Return the fencing token for the current handler, if it has one."""
-    lease = _CURRENT_CONSUMER_LEASE.get()
-    return lease.fence if lease is not None else None
+    bound = _CURRENT_CONSUMER_LEASE.get()
+    if bound is None:
+        return None
+    lease, stream = bound
+    return ConsumerFence(stream, lease.group, lease.owner, lease.token or 0)
 
 
 async def assert_current_consumer_fence() -> None:
     """Fail closed if the current handler's distributed ownership is stale."""
-    lease = _CURRENT_CONSUMER_LEASE.get()
-    if lease is not None:
+    bound = _CURRENT_CONSUMER_LEASE.get()
+    if bound is not None:
+        lease, _stream = bound
         await lease.assert_owned()
+
+
+
+class RedisConsumerLeaseManager:
+    """Share one fenced owner across every stream using the same group name."""
+
+    def __init__(
+        self,
+        redis: Any,
+        group: str,
+        consumer: str,
+        *,
+        ttl_ms: int = LEASE_TTL_MS,
+    ) -> None:
+        self.group = group
+        scope = f"group:{group}"
+        self.lease = RedisConsumerLease(
+            redis,
+            stream=scope,
+            group=group,
+            consumer=consumer,
+            ttl_ms=ttl_ms,
+            scope=scope,
+        )
+        self._lock = asyncio.Lock()
+        self._references = 0
+        self._ready = asyncio.Event()
+        self._lost = asyncio.Event()
+        self._maintenance_task: asyncio.Task | None = None
+
+    async def attach(self) -> RedisConsumerLease:
+        async with self._lock:
+            if self._lost.is_set():
+                if self._references:
+                    raise ConsumerLeaseLost(
+                        f"consumer group lease lost for {self.group}"
+                    )
+                self._ready.clear()
+                self._lost.clear()
+            self._references += 1
+            if self._maintenance_task is None:
+                self._maintenance_task = asyncio.create_task(
+                    self._maintain(),
+                    name=f"consumer-group-lease-{self.group}",
+                )
+        try:
+            await self._ready.wait()
+        except asyncio.CancelledError:
+            await self.detach()
+            raise
+        if self._lost.is_set():
+            await self.detach()
+            raise ConsumerLeaseLost(
+                f"consumer group lease lost for {self.group}"
+            )
+        return self.lease
+
+    async def wait_lost(self) -> None:
+        await self._lost.wait()
+
+    async def detach(self) -> None:
+        async with self._lock:
+            if self._references <= 0:
+                return
+            self._references -= 1
+            if self._references:
+                return
+            task = self._maintenance_task
+            self._maintenance_task = None
+            if task is not None:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            await self.lease.release()
+            self._ready.clear()
+            self._lost.clear()
+
+    async def _maintain(self) -> None:
+        while True:
+            try:
+                acquired = await self.lease.acquire()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                await asyncio.sleep(LEASE_RETRY_INTERVAL_SECONDS)
+                continue
+            if acquired:
+                self._ready.set()
+                await self.lease.maintain(self._lost)
+                return
+            await asyncio.sleep(LEASE_RETRY_INTERVAL_SECONDS)
