@@ -204,6 +204,7 @@ class RedisConsumerLeaseManager:
             scope=scope,
         )
         self._lock = asyncio.Lock()
+        self.handler_semaphore = asyncio.Semaphore(1)
         self._references = 0
         self._ready = asyncio.Event()
         self._lost = asyncio.Event()
