@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -129,3 +130,95 @@ def test_rolling_window_eviction_matches_reference_on_captured_trades():
     assert optimized.buy_volume == pytest.approx(reference["buy_volume"], abs=1e-12)
     assert optimized.sell_volume == pytest.approx(reference["sell_volume"], abs=1e-12)
     assert optimized.direction == reference["direction"]
+
+
+
+def test_authoritative_rebuild_recovers_after_trade_sequence_gap():
+    _capture, trades = _captured_trades()
+    recovered = trades[::2]
+    engine = OrderFlowEngine(max_trades=500)
+
+    features = engine.rebuild(recovered)
+    reference = _reference_order_flow(recovered)
+
+    assert features.trade_count == len(recovered)
+    for field in (
+        "buy_volume",
+        "sell_volume",
+        "delta",
+        "cvd",
+        "buy_ratio",
+        "aggression",
+        "imbalance",
+        "vwap",
+    ):
+        assert getattr(features, field) == pytest.approx(reference[field], abs=1e-9)
+
+
+def test_trade_correction_rebuilds_all_rolling_aggregates():
+    _capture, trades = _captured_trades()
+    engine = OrderFlowEngine(max_trades=500)
+    engine.ingest_many(trades)
+    original = trades[-3]
+    replacement = replace(
+        original,
+        quantity=original.quantity * 1.75,
+        is_buyer_maker=not original.is_buyer_maker,
+    )
+    corrected = list(trades)
+    corrected[-3] = replacement
+
+    assert engine.replace_trade(original.trade_id, replacement)
+    reference = _reference_order_flow(corrected)
+    features = engine.snapshot()
+
+    for field in (
+        "buy_volume",
+        "sell_volume",
+        "delta",
+        "cvd",
+        "buy_ratio",
+        "aggression",
+        "imbalance",
+        "vwap",
+    ):
+        assert getattr(features, field) == pytest.approx(reference[field], abs=1e-9)
+    assert not engine.replace_trade(-1, replacement)
+
+
+def test_periodic_reconciliation_repairs_rolling_numeric_drift():
+    _capture, trades = _captured_trades()
+    repeated = (trades * 50)[:2050]
+    engine = OrderFlowEngine(max_trades=100)
+    engine.ingest_many(repeated)
+    engine._cvd += 123.0
+    engine._buy_volume += 61.5
+    engine._notional_volume += 999.0
+
+    features = engine.reconcile()
+    reference = _reference_order_flow(repeated[-100:])
+
+    for field in (
+        "buy_volume",
+        "sell_volume",
+        "delta",
+        "cvd",
+        "buy_ratio",
+        "aggression",
+        "imbalance",
+        "vwap",
+    ):
+        assert getattr(features, field) == pytest.approx(reference[field], abs=1e-9)
+
+
+def test_rolling_window_automatically_reconciles_after_bounded_update_count():
+    _capture, trades = _captured_trades()
+    repeated = (trades * 50)[:2050]
+    engine = OrderFlowEngine(max_trades=100)
+
+    features = engine.ingest_many(repeated)
+    reference = _reference_order_flow(repeated[-100:])
+
+    assert engine._updates_since_reconcile == 2
+    assert features.cvd == pytest.approx(reference["cvd"], abs=1e-9)
+    assert features.vwap == pytest.approx(reference["vwap"], abs=1e-9)
