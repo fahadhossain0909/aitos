@@ -439,6 +439,7 @@ def install_trade_lifecycle_market_bridge() -> None:
         max_in_flight: int = 1,
         recover_pending: bool = False,
         concurrency_class: str = "default",
+        single_active_group: bool = False,
     ):
         """Preserve EventBus.subscribe compatibility while binding the bridge.
 
@@ -487,6 +488,7 @@ def install_trade_lifecycle_market_bridge() -> None:
             max_in_flight=max_in_flight,
             recover_pending=recover_pending,
             concurrency_class=concurrency_class,
+            single_active_group=single_active_group,
         )
 
     EventBus.subscribe = _canonical_subscribe  # type: ignore[method-assign]
