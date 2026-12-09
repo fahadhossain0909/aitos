@@ -214,3 +214,32 @@ def test_orderbook_apply_exposes_per_stage_thread_cpu_and_wall_timings():
         "last_ask_sort_thread_cpu_seconds",
     ):
         assert metrics[key] >= 0.0
+
+
+
+def test_duplicate_depth_update_is_ignored_idempotently():
+    book = LocalOrderBook("BTCUSDT")
+    book.seed(snapshot(100))
+    update = DepthUpdate(101, 102, 100, ((100.0, 7.0),), (), 1000)
+
+    first = book.apply(update)
+    duplicate = book.apply(update)
+
+    assert first is not None
+    assert duplicate is None
+    assert book.last_update_id == 102
+    assert book.snapshot().bids[0] == (100.0, 7.0)
+    assert book.forensics_snapshot()["stale_updates"] == 1
+
+
+def test_older_out_of_order_depth_update_is_discarded_without_rollback():
+    book = LocalOrderBook("BTCUSDT")
+    book.seed(snapshot(100))
+    book.apply(DepthUpdate(101, 102, 100, ((100.0, 7.0),), (), 1000))
+
+    stale = book.apply(DepthUpdate(101, 101, 100, ((100.0, 1.0),), (), 900))
+
+    assert stale is None
+    assert book.last_update_id == 102
+    assert book.snapshot().bids[0] == (100.0, 7.0)
+    assert book.forensics_snapshot()["stale_updates"] == 1
