@@ -260,6 +260,7 @@ class LiveScannerCache:
                         group=LIVE_SCANNER_GROUP,
                         live_only=True,
                         concurrency_class="critical",
+                        single_active_group=True,
                     ),
                 ]
             except TypeError:
@@ -276,6 +277,7 @@ class LiveScannerCache:
                         book_handler,
                         group=LIVE_SCANNER_GROUP,
                         start_id="$",
+                        single_active_group=True,
                     ),
                 ]
         else:
@@ -295,6 +297,7 @@ class LiveScannerCache:
                     group=LIVE_SCANNER_GROUP,
                     live_only=True,
                     concurrency_class="critical",
+                    single_active_group=True,
                 ),
             ]
         self._initialized = True
