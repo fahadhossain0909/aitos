@@ -5,6 +5,8 @@ import pytest
 
 from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
 from aitos.market_data.websocket_adapter import JsonWebSocketAdapter
+from aitos.market_data.bybit_adapter import BybitCanonicalMarketDataAdapter
+from aitos.market_data.okx_adapter import OKXCanonicalMarketDataAdapter
 
 
 class _FakeWebSocket:
@@ -140,3 +142,41 @@ async def test_explicit_previous_sequence_gap_forces_reconnect_and_snapshot():
     assert evidence["sequence_gap_reconnects"] == 1
     assert evidence["sequence_resync_successes"] == 2
     assert evidence["recovery_count"] == 1
+
+def test_bybit_and_okx_book_parsers_preserve_previous_sequence_ids():
+    bybit = BybitCanonicalMarketDataAdapter()
+    bybit_event = bybit._parse_book(
+        {
+            "topic": "orderbook.50.BTCUSDT",
+            "type": "delta",
+            "ts": 1_800_000_000_000,
+            "data": {
+                "s": "BTCUSDT",
+                "u": 102,
+                "pu": 101,
+                "seq": 9001,
+                "b": [["50000", "1"]],
+                "a": [["50001", "2"]],
+            },
+        }
+    )
+    okx = OKXCanonicalMarketDataAdapter()
+    okx_event = okx._parse_book(
+        {
+            "arg": {"channel": "books", "instId": "BTC-USDT-SWAP"},
+            "data": [
+                {
+                    "instId": "BTC-USDT-SWAP",
+                    "seqId": "202",
+                    "prevSeqId": "201",
+                    "ts": "1800000000000",
+                    "action": "update",
+                    "bids": [["50000", "1", "0", "1"]],
+                    "asks": [["50001", "2", "0", "1"]],
+                }
+            ],
+        }
+    )
+
+    assert bybit_event.payload["previous_update_id"] == 101
+    assert okx_event.payload["previous_update_id"] == "201"
