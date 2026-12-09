@@ -198,6 +198,8 @@ def collect(
         }
         if not rows:
             blockers.append(f"{venue}: no valid health samples")
+        elif any(row.get("health_status") != "healthy" for row in rows):
+            blockers.append(f"{venue}: health was not healthy for every sample")
         if max_recoveries < minimum_recoveries:
             blockers.append(
                 f"{venue}: observed {max_recoveries} recoveries; "
