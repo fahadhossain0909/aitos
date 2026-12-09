@@ -494,12 +494,14 @@ class CanonicalMarketDataRuntime:
                             samples.append(recovery_seconds)
                             del samples[:-128]
                             ordered = sorted(float(value) for value in samples)
+
                             def _recovery_percentile(fraction: float) -> float:
                                 index = min(
                                     len(ordered) - 1,
                                     int((len(ordered) - 1) * fraction + 0.5),
                                 )
                                 return round(ordered[index], 4)
+
                             state["recovery_count"] = (
                                 int(state.get("recovery_count", 0)) + 1
                             )
