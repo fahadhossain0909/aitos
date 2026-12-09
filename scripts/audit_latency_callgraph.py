@@ -633,9 +633,7 @@ def collect(paths: list[str]) -> dict[str, object]:
             classes.append("logging_candidate")
         if any(_matches_marker(call, marker) for marker in LOCK_MARKERS) or (
             tail in {"get", "put", "task_done", "join"}
-            and any(
-                token in receiver for token in ("queue", "channel", "buffer")
-            )
+            and any(token in receiver for token in ("queue", "channel", "buffer"))
         ):
             classes.append("queue_or_synchronization_candidate")
         if (
@@ -703,7 +701,16 @@ def collect(paths: list[str]) -> dict[str, object]:
                 classes.append("builtin_compute_candidate")
         elif tail in container_methods and not any(
             token in receiver
-            for token in ("redis", "client", "exchange", "http", "connection", "cursor", "database", "_conn")
+            for token in (
+                "redis",
+                "client",
+                "exchange",
+                "http",
+                "connection",
+                "cursor",
+                "database",
+                "_conn",
+            )
         ):
             classes.append("in_memory_container_or_value_operation")
         elif tail in {"Path", "deque", "OrderedDict", "defaultdict", "Counter"}:
