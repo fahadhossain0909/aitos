@@ -601,7 +601,7 @@ def collect(paths: list[str]) -> dict[str, object]:
             classes.append("network_or_cache_io_candidate")
         if call.startswith("components.") or call.startswith("module."):
             classes.append("injected_component_call")
-        if call.startswith(("pathlib.", "Path.")) or tail in filesystem_methods:
+        if call.startswith(("pathlib.", "Path.")) or tail in filesystem_methods or tail == "Path":
             classes.append("filesystem_io_candidate")
         if tail in exception_names:
             classes.append("exception_or_control_flow_candidate")
@@ -610,7 +610,12 @@ def collect(paths: list[str]) -> dict[str, object]:
                 classes.append("filesystem_io_candidate")
             else:
                 classes.append("builtin_compute_candidate")
-        elif tail in container_methods:
+        elif tail in container_methods and not any(
+            token in receiver
+            for token in ("redis", "client", "exchange", "http", "connection", "cursor", "database", "_conn")
+        ):
+            classes.append("in_memory_container_or_value_operation")
+        elif tail in {"Path", "deque", "OrderedDict", "defaultdict", "Counter"}:
             classes.append("in_memory_container_or_value_operation")
         elif receiver.endswith(("rng", "_rng")) or receiver in {"math", "numpy", "np"}:
             classes.append("numerical_compute_candidate")
