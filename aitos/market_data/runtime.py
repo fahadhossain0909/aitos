@@ -168,16 +168,20 @@ class CanonicalMarketDataRuntime:
                 },
                 "venue": str(
                     getattr(
-                        getattr(self.adapter, "venue", None),
+                        getattr(getattr(self, "adapter", None), "venue", None),
                         "value",
-                        getattr(self.adapter, "venue", "unknown"),
+                        getattr(getattr(self, "adapter", None), "venue", "unknown"),
                     )
                 ),
                 "market_type": str(
                     getattr(
-                        getattr(self.adapter, "market_type", None),
+                        getattr(getattr(self, "adapter", None), "market_type", None),
                         "value",
-                        getattr(self.adapter, "market_type", "unknown"),
+                        getattr(
+                            getattr(self, "adapter", None),
+                            "market_type",
+                            "unknown",
+                        ),
                     )
                 ),
             },
