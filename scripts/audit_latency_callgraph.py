@@ -185,7 +185,7 @@ class FunctionScan(ast.NodeVisitor):
             kinds.append("serialization_candidate")
         if any(marker in lower for marker in LOCK_MARKERS):
             kinds.append("queue_or_lock_candidate")
-        if any(_matches_marker(call, marker) for marker in LOG_MARKERS):
+        if any(_matches_marker(name, marker) for marker in LOG_MARKERS):
             kinds.append("logging_candidate")
         receiver = (
             dotted(node.func.value) if isinstance(node.func, ast.Attribute) else None
