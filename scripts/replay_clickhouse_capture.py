@@ -95,6 +95,10 @@ def _capture_rows(report: dict[str, Any]) -> list[tuple[Any, ...]]:
             )
         for depth in sources["depth"]:
             payload = dict(depth.get("payload") or {})
+            payload.setdefault("final_update_id", int(depth["final_update_id"]))
+            payload.setdefault(
+                "previous_update_id", int(depth["previous_update_id"])
+            )
             bids = payload.get("b") or payload.get("bids") or []
             asks = payload.get("a") or payload.get("asks") or []
             levels = []
