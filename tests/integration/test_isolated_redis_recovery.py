@@ -7,7 +7,9 @@ Redis URL is accepted; these tests never connect to an existing database.
 from __future__ import annotations
 
 import asyncio
+import multiprocessing
 import os
+import queue
 import shutil
 import subprocess
 from pathlib import Path
@@ -19,6 +21,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from aitos.core.contracts import Event
 from aitos.eventbus import redis_bus
+from aitos.eventbus.consumer_fencing import RedisConsumerLease
 from aitos.eventbus.redis_bus import EventBus
 
 pytestmark = pytest.mark.integration
@@ -495,3 +498,89 @@ async def test_two_independent_consumers_serialize_same_group_completion(
         await bus_a.shutdown()
         await bus_b.shutdown()
         await client_b.aclose()
+
+
+
+def _cross_process_consumer_lease_worker(
+    socket_path, owner, first_acquired, release_first, result_queue
+):
+    async def run():
+        redis = Redis(unix_socket_path=socket_path)
+        lease = RedisConsumerLease(
+            redis,
+            "stream:market.trade.BTCUSDT",
+            "stateful-cross-process",
+            owner,
+        )
+        if owner == "first":
+            if not await lease.acquire():
+                raise AssertionError("first process did not acquire the empty lease")
+            result_queue.put((owner, lease.fence.token))
+            first_acquired.set()
+            await asyncio.to_thread(release_first.wait, 10)
+            await lease.release()
+        else:
+            if not await asyncio.to_thread(first_acquired.wait, 10):
+                raise TimeoutError("first process did not acquire the lease")
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 5
+            while not await lease.acquire():
+                if loop.time() >= deadline:
+                    raise TimeoutError("successor process could not acquire released lease")
+                await asyncio.sleep(0.02)
+            result_queue.put((owner, lease.fence.token))
+            await lease.release()
+        await redis.aclose()
+
+    asyncio.run(run())
+
+
+def test_separate_os_processes_observe_monotonic_consumer_fencing(isolated_redis):
+    """Real Redis leases serialize independent OS processes, not just tasks."""
+    context = multiprocessing.get_context("spawn")
+    first_acquired = context.Event()
+    release_first = context.Event()
+    result_queue = context.Queue()
+    first = context.Process(
+        target=_cross_process_consumer_lease_worker,
+        args=(
+            str(isolated_redis.socket),
+            "first",
+            first_acquired,
+            release_first,
+            result_queue,
+        ),
+    )
+    second = context.Process(
+        target=_cross_process_consumer_lease_worker,
+        args=(
+            str(isolated_redis.socket),
+            "second",
+            first_acquired,
+            release_first,
+            result_queue,
+        ),
+    )
+    try:
+        first.start()
+        assert first_acquired.wait(5)
+        second.start()
+        assert result_queue.get(timeout=5) == ("first", 1)
+        with pytest.raises(queue.Empty):
+            result_queue.get(timeout=0.2)
+        release_first.set()
+        assert result_queue.get(timeout=5) == ("second", 2)
+        first.join(5)
+        second.join(5)
+        assert first.exitcode == 0
+        assert second.exitcode == 0
+    finally:
+        release_first.set()
+        for process in (first, second):
+            if process.pid is not None:
+                process.join(5)
+                if process.is_alive():
+                    process.terminate()
+                    process.join(5)
+        result_queue.close()
+        result_queue.join_thread()
