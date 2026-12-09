@@ -9,7 +9,12 @@ def _symbol_capture():
     now = datetime.now(timezone.utc).isoformat()
     return {
         "complete_for_replay": True,
-        "counts": {"trade_ticks": 1, "depth_events": 1, "klines": 1, "book_seed": 1},
+        "counts": {
+            "trade_ticks": 1,
+            "depth_events": 1,
+            "klines": 1,
+            "book_seed": 1,
+        },
         "book_seed": {
             "time": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
             "bids": [["49999", "2.0"]],
@@ -77,7 +82,9 @@ def test_capture_replay_rejects_incomplete_or_missing_symbol_capture():
         _capture_rows({"complete_for_replay": False, "symbols": {}})
 
     with pytest.raises(ValueError, match="both BTCUSDT and LTCUSDT"):
-        _capture_rows({"complete_for_replay": True, "symbols": {"BTCUSDT": _symbol_capture()}})
+        _capture_rows(
+            {"complete_for_replay": True, "symbols": {"BTCUSDT": _symbol_capture()}}
+        )
 
 
 def test_capture_replay_requires_all_event_types_per_symbol():
