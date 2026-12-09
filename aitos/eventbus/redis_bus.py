@@ -1213,6 +1213,9 @@ class EventBus(AITOSModule):
         first and only then is the failed entry acknowledged. This preserves
         at-least-once semantics even if Redis rejects the retry write.
         """
+        from .consumer_fencing import assert_current_consumer_fence
+
+        await assert_current_consumer_fence()
         fields = _normalize_fields(fields)
         attempts = int(fields.get("_delivery_attempts", 0)) + 1
         if attempts >= MAX_DELIVERY_ATTEMPTS:
@@ -1228,7 +1231,9 @@ class EventBus(AITOSModule):
             await self._redis.xadd(
                 DLQ_STREAM, dlq_fields, maxlen=25_000, approximate=True
             )
-            ack_latency_ms = await self._ack_with_telemetry(stream_key, group, entry_id)
+            await assert_current_consumer_fence()
+            await assert_current_consumer_fence()
+        ack_latency_ms = await self._ack_with_telemetry(stream_key, group, entry_id)
             self._consumer_ack_samples_ms.append(ack_latency_ms)
             self._dlq_events += 1
             self._acked_events += 1
