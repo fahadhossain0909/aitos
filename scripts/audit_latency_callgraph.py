@@ -607,13 +607,21 @@ def collect(paths: list[str]) -> dict[str, object]:
                 "xack",
                 "websocket",
                 "exchange.",
-                "request",
                 "http",
             )
         ) or any(token in receiver for token in ("redis", "websocket", "exchange", "http_client")):
             classes.append("network_or_cache_io_candidate")
         if call.startswith("components.") or call.startswith("module."):
             classes.append("injected_component_call")
+        if any(
+            _matches_marker(call, marker)
+            for marker in ("publish", "send", "recv", "xadd", "xread", "xack")
+        ):
+            classes.append("message_bus_io_candidate")
+        if tail == "request" and any(
+            token in receiver for token in ("client", "session", "http")
+        ):
+            classes.append("network_or_cache_io_candidate")
         if call.startswith(("pathlib.", "Path.")) or tail in filesystem_methods or tail == "Path":
             classes.append("filesystem_io_candidate")
         if tail in exception_names:
