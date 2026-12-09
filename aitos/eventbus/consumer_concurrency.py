@@ -310,6 +310,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
         start_id: str = "0",
         max_in_flight: int = 1,
         concurrency_class: str = "default",
+        single_active_group: bool = False,
     ) -> None:
         streams_seen: set[str] = set()
         stream_tasks: dict[str, asyncio.Task] = {}
@@ -327,10 +328,25 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
         if not isinstance(lease_managers, dict):
             lease_managers = {}
             setattr(self, "_aitos_consumer_lease_managers", lease_managers)
-        lease_manager = lease_managers.get(group)
-        if lease_manager is None:
-            lease_manager = RedisConsumerLeaseManager(self._redis, group, consumer)
-            lease_managers[group] = lease_manager
+
+        def _lease_manager_for(stream_topic: str) -> RedisConsumerLeaseManager:
+            key = (
+                ("group", group)
+                if single_active_group
+                else ("stream", group, stream_topic)
+            )
+            lease_manager = lease_managers.get(key)
+            if lease_manager is None:
+                scope = f"group:{group}" if single_active_group else stream_topic
+                lease_manager = RedisConsumerLeaseManager(
+                    self._redis,
+                    group,
+                    consumer,
+                    scope=scope,
+                    serialize_handlers=single_active_group,
+                )
+                lease_managers[key] = lease_manager
+            return lease_manager
 
         async def _process_entry(
             stream_key: str,
@@ -338,17 +354,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
             fields: dict[str, Any],
             active_lease: RedisConsumerLease,
         ) -> None:
-            group_wait_started = time.perf_counter()
-            async with lease_manager.handler_semaphore:
-                group_wait_ms = (
-                    time.perf_counter() - group_wait_started
-                ) * 1000.0
-                _record_consumer_timing(
-                    "redis_consumer_group_serial_wait",
-                    group_wait_ms,
-                    stream=stream_key,
-                    group=group,
-                )
+            async def _run_handler() -> None:
                 wait_started = time.perf_counter()
                 async with class_semaphore:
                     async with global_semaphore:
@@ -365,18 +371,34 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                             group=group,
                             concurrency_class=concurrency_class,
                         )
-                        lease_token = (
-                            bind_consumer_lease(active_lease, stream=stream_key)
-                            if active_lease
-                            else None
+                        lease_token = bind_consumer_lease(
+                            active_lease, stream=stream_key
                         )
                         try:
                             await self._process_message(
                                 stream_key, entry_id, fields, group, handler
                             )
                         finally:
-                            if lease_token is not None:
-                                reset_consumer_lease(lease_token)
+                            reset_consumer_lease(lease_token)
+
+            handler_semaphore = active_lease.handler_semaphore
+            if handler_semaphore is None:
+                await _run_handler()
+                return
+
+            group_wait_started = time.perf_counter()
+            await handler_semaphore.acquire()
+            group_wait_ms = (time.perf_counter() - group_wait_started) * 1000.0
+            _record_consumer_timing(
+                "redis_consumer_group_serial_wait",
+                group_wait_ms,
+                stream=stream_key,
+                group=group,
+            )
+            try:
+                await _run_handler()
+            finally:
+                handler_semaphore.release()
 
         async def _consume_stream_owned(
             stream_topic: str, active_lease: RedisConsumerLease
@@ -516,7 +538,8 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     cursors.pop((stream_key, group, consumer), None)
 
         async def consume_stream(stream_topic: str) -> None:
-            """Run every stream in this group under one process-wide lease."""
+            """Run this stream under its scoped fenced consumer lease."""
+            lease_manager = _lease_manager_for(stream_topic)
             while True:
                 try:
                     active_lease = await lease_manager.attach()
