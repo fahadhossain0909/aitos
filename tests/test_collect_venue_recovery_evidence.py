@@ -10,9 +10,7 @@ def _health(transport):
         "modules": [
             {
                 "module_id": "data-ingestion-service",
-                "details": {
-                    "canonical_market_data": {"transport": transport}
-                },
+                "details": {"canonical_market_data": {"transport": transport}},
             }
         ],
     }
@@ -132,7 +130,9 @@ def test_collector_blocks_missing_recovery_and_resync_evidence(monkeypatch):
     monkeypatch.setattr(
         "scripts.collect_venue_recovery_evidence._fetch_health", fake_fetch
     )
-    monkeypatch.setattr("scripts.collect_venue_recovery_evidence.time.sleep", lambda _s: None)
+    monkeypatch.setattr(
+        "scripts.collect_venue_recovery_evidence.time.sleep", lambda _s: None
+    )
 
     report = collect(
         {
@@ -149,4 +149,6 @@ def test_collector_blocks_missing_recovery_and_resync_evidence(monkeypatch):
 
     assert report["complete"] is False
     assert len(report["blockers"]) == 6
-    assert all(report["summaries"][venue]["samples"] == 1 for venue in report["targets"])
+    assert all(
+        report["summaries"][venue]["samples"] == 1 for venue in report["targets"]
+    )
