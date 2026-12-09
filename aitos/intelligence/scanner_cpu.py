@@ -105,9 +105,9 @@ def compute_scanner_market_features(
     market_structure = indicators.analyze_market_structure(klines)
     flow_features = flow_features_override
     if flow_features is None and trades:
-        flow_features = OrderFlowEngine(
-            max_trades=max(100, int(max_trades))
-        ).replay(trades)
+        flow_features = OrderFlowEngine(max_trades=max(100, int(max_trades))).replay(
+            trades
+        )
     candle_cvd = indicators.cvd_trend_score(klines)
     return (
         atr,
