@@ -216,7 +216,6 @@ def test_orderbook_apply_exposes_per_stage_thread_cpu_and_wall_timings():
         assert metrics[key] >= 0.0
 
 
-
 def test_duplicate_depth_update_is_ignored_idempotently():
     book = LocalOrderBook("BTCUSDT")
     book.seed(snapshot(100))
