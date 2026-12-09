@@ -573,7 +573,10 @@ async def initialize_all(components: SystemComponents, *, timeout: float = 5.0) 
     ):
         components._price_feed_subscriptions.append(
             await components.event_bus.subscribe(
-                topic, components.trade_lifecycle.handle_event, group=group
+                topic,
+                components.trade_lifecycle.handle_event,
+                group=group,
+                single_active_group=True,
             )
         )
     shadow_consumer = getattr(components, "market_shadow_consumer", None)
