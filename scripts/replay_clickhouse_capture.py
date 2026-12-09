@@ -62,10 +62,14 @@ def _capture_rows(report: dict[str, Any]) -> list[tuple[Any, ...]]:
         for side in (seed_payload["bids"], seed_payload["asks"]):
             for level in side:
                 if isinstance(level, dict):
-                    seed_levels.append((float(level.get("price", 0)), float(level.get("quantity", 0))))
+                    seed_levels.append(
+                        (float(level.get("price", 0)), float(level.get("quantity", 0)))
+                    )
                 elif len(level) >= 2:
                     seed_levels.append((float(level[0]), float(level[1])))
-        seed_price = statistics.fmean([item[0] for item in seed_levels]) if seed_levels else 0.0
+        seed_price = (
+            statistics.fmean([item[0] for item in seed_levels]) if seed_levels else 0.0
+        )
         seed_quantity = sum(item[1] for item in seed_levels)
         events.append(
             (
@@ -97,7 +101,12 @@ def _capture_rows(report: dict[str, Any]) -> list[tuple[Any, ...]]:
             for side in (bids, asks):
                 for level in side:
                     if isinstance(level, dict):
-                        levels.append((float(level.get("price", 0)), float(level.get("quantity", 0))))
+                        levels.append(
+                            (
+                                float(level.get("price", 0)),
+                                float(level.get("quantity", 0)),
+                            )
+                        )
                     elif len(level) >= 2:
                         levels.append((float(level[0]), float(level[1])))
             price = statistics.fmean([item[0] for item in levels]) if levels else 0.0
@@ -135,7 +144,14 @@ def _capture_rows(report: dict[str, Any]) -> list[tuple[Any, ...]]:
             quantity,
             json.dumps(payload, separators=(",", ":"), sort_keys=True),
         )
-        for index, (event_time, symbol, event_type, price, quantity, payload) in enumerate(events)
+        for index, (
+            event_time,
+            symbol,
+            event_type,
+            price,
+            quantity,
+            payload,
+        ) in enumerate(events)
     ]
 
 
@@ -171,7 +187,9 @@ def _config(args: argparse.Namespace) -> dict[str, Any]:
     return {
         "host": host,
         "port": int(os.getenv("CLICKHOUSE_PORT", "8443" if args.secure else "8123")),
-        "username": os.getenv("CLICKHOUSE_USERNAME", os.getenv("CLICKHOUSE_USER", "default")),
+        "username": os.getenv(
+            "CLICKHOUSE_USERNAME", os.getenv("CLICKHOUSE_USER", "default")
+        ),
         "password": os.getenv("CLICKHOUSE_PASSWORD", ""),
         "database": os.getenv("CLICKHOUSE_DATABASE", "aitos"),
         "secure": args.secure,
@@ -209,13 +227,31 @@ def _insert_batch(config, table, batch, *, async_insert, flush_window_ms, log_co
     client.insert(
         table,
         batch,
-        column_names=["sequence_id", "symbol", "event_type", "event_time", "price", "quantity", "payload"],
+        column_names=[
+            "sequence_id",
+            "symbol",
+            "event_type",
+            "event_time",
+            "price",
+            "quantity",
+            "payload",
+        ],
         settings=settings,
     )
     return len(batch), (time.perf_counter() - started) * 1000.0
 
 
-def _run_mode(config, table, rows, *, batch_size, workers, async_insert, flush_window_ms, log_comment):
+def _run_mode(
+    config,
+    table,
+    rows,
+    *,
+    batch_size,
+    workers,
+    async_insert,
+    flush_window_ms,
+    log_comment,
+):
     batches = _chunks(rows, batch_size)
     started = time.perf_counter()
     latencies = []
@@ -355,7 +391,11 @@ def _table_snapshot(client, database, table):
         """,
         parameters={"database": database, "table": table},
     ).result_rows[0]
-    return {"active_parts": int(row[0]), "rows": int(row[1] or 0), "bytes_on_disk": int(row[2] or 0)}
+    return {
+        "active_parts": int(row[0]),
+        "rows": int(row[1] or 0),
+        "bytes_on_disk": int(row[2] or 0),
+    }
 
 
 def run(args):
@@ -393,9 +433,7 @@ def run(args):
             )
             client.command("SYSTEM FLUSH LOGS")
             actual_rows = int(
-                client.query(
-                    f"SELECT count() FROM {table}"
-                ).result_rows[0][0]
+                client.query(f"SELECT count() FROM {table}").result_rows[0][0]
             )
             if actual_rows != len(rows) or result["rows_acknowledged"] != len(rows):
                 raise RuntimeError(
@@ -407,11 +445,17 @@ def run(args):
                 result["server_async_flush"] = _async_flush_summary(
                     client, config["database"], table, comment
                 )
-            result["parts_before_merge"] = _table_snapshot(client, config["database"], table)
+            result["parts_before_merge"] = _table_snapshot(
+                client, config["database"], table
+            )
             merge_started = time.perf_counter()
             client.command(f"OPTIMIZE TABLE {table} FINAL")
-            result["forced_merge_seconds"] = round(time.perf_counter() - merge_started, 4)
-            result["parts_after_merge"] = _table_snapshot(client, config["database"], table)
+            result["forced_merge_seconds"] = round(
+                time.perf_counter() - merge_started, 4
+            )
+            result["parts_after_merge"] = _table_snapshot(
+                client, config["database"], table
+            )
             results[mode] = result
         disk_after = _disk_snapshot(client)
         min_free = min((item["free_bytes"] for item in disk_after), default=0)
@@ -426,7 +470,8 @@ def run(args):
             "capture_type": report.get("capture_type"),
             "symbols": sorted(report["symbols"]),
             "source_counts": {
-                symbol: report["symbols"][symbol]["counts"] for symbol in sorted(report["symbols"])
+                symbol: report["symbols"][symbol]["counts"]
+                for symbol in sorted(report["symbols"])
             },
             "replayed_rows_per_mode": len(rows),
             "batch_size": args.batch_size,
