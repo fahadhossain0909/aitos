@@ -12,6 +12,8 @@ from typing import Any
 
 from aitos.logging_setup import get_logger
 
+from .consumer_fencing import RedisConsumerLease
+from .consumer_fencing import LEASE_RETRY_INTERVAL_SECONDS
 from .redis_bus import (
     CONSUMER_BLOCK_MS,
     MAX_DELIVERY_ATTEMPTS,
@@ -332,7 +334,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         stream_key, entry_id, fields, group, handler
                     )
 
-        async def consume_stream(stream_topic: str) -> None:
+        async def _consume_stream_owned(stream_topic: str) -> None:
             stream_key = f"stream:{stream_topic}"
             next_reclaim_at = 0.0
             next_live_cleanup_at = 0.0
@@ -462,6 +464,61 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                 cursors = getattr(self, "_pending_reclaim_cursors", None)
                 if cursors is not None:
                     cursors.pop((stream_key, group, consumer), None)
+
+        async def consume_stream(stream_topic: str) -> None:
+            """Run one stream only while this process owns its distributed fence."""
+            stream_key = f"stream:{stream_topic}"
+            while True:
+                lease = RedisConsumerLease(self._redis, stream_key, group, consumer)
+                try:
+                    acquired = await lease.acquire()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    self._last_error = str(exc)[:500]
+                    logger.warning(
+                        "single-active-consumer lease acquisition failed closed",
+                        extra={"aitos_extra": {"stream": stream_key, "group": group, "error": str(exc)}},
+                    )
+                    await asyncio.sleep(LEASE_RETRY_INTERVAL_SECONDS)
+                    continue
+                if not acquired:
+                    await asyncio.sleep(LEASE_RETRY_INTERVAL_SECONDS)
+                    continue
+
+                lost = asyncio.Event()
+                renewal_task = asyncio.create_task(
+                    lease.maintain(lost),
+                    name=f"consumer-lease-renew-{stream_topic}",
+                )
+                worker_task = asyncio.create_task(
+                    _consume_stream_owned(stream_topic),
+                    name=f"consumer-owned-{stream_topic}",
+                )
+                try:
+                    done, _ = await asyncio.wait(
+                        {renewal_task, worker_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if renewal_task in done and lost.is_set():
+                        # Cancel in-flight handler tasks before stale work can ACK.
+                        worker_task.cancel()
+                        await asyncio.gather(worker_task, return_exceptions=True)
+                    elif worker_task in done:
+                        await worker_task
+                finally:
+                    for task in (worker_task, renewal_task):
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(worker_task, renewal_task, return_exceptions=True)
+                    await lease.release()
+
+                if lost.is_set():
+                    logger.warning(
+                        "consumer lease lost; stream processing paused before reacquisition",
+                        extra={"aitos_extra": {"stream": stream_key, "group": group}},
+                    )
+                    await asyncio.sleep(LEASE_RETRY_INTERVAL_SECONDS)
 
         def _on_stream_task_done(topic: str, task: asyncio.Task) -> None:
             # A completed older task must never remove a newer replacement.
