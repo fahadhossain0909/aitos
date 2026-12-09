@@ -164,10 +164,12 @@ async def test_recorder_can_be_restarted_without_duplicate_subscriptions():
     class FakeBus:
         def __init__(self):
             self.subscriptions = []
+            self.subscription_kwargs = []
 
         async def subscribe(self, *args, **kwargs):
             subscription = Subscription()
             self.subscriptions.append(subscription)
+            self.subscription_kwargs.append(kwargs)
             return subscription
 
     class SchemaRepository(FakeRepository):
@@ -182,6 +184,9 @@ async def test_recorder_can_be_restarted_without_duplicate_subscriptions():
     await recorder.initialize({})
     first_pair = list(bus.subscriptions)
     assert len(first_pair) == 4
+    assert all(
+        kwargs["single_active_group"] is True for kwargs in bus.subscription_kwargs
+    )
 
     await recorder.shutdown()
     assert all(subscription.cancelled for subscription in first_pair)
