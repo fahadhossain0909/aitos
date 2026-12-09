@@ -149,6 +149,19 @@ class CanonicalMarketDataRuntime:
                 "last_failure_elapsed_seconds": 0.0,
                 "consecutive_failures": 0,
                 "last_reconnect_delay_seconds": None,
+                "recovery_pending_since_monotonic": None,
+                "recovery_count": 0,
+                "last_recovery_seconds": None,
+                "last_recovery_at": None,
+                "recovery_samples_seconds": [],
+                "recovery_latency": {
+                    "count": 0,
+                    "p50_seconds": None,
+                    "p95_seconds": None,
+                    "max_seconds": None,
+                },
+                "venue": str(getattr(getattr(self.adapter, "venue", None), "value", getattr(self.adapter, "venue", "unknown"))),
+                "market_type": str(getattr(getattr(self.adapter, "market_type", None), "value", getattr(self.adapter, "market_type", "unknown"))),
             },
         )
 
@@ -451,6 +464,29 @@ class CanonicalMarketDataRuntime:
                         state["accepted"] = int(state["accepted"]) + 1
                     state["last_event_at"] = time.time()
                     if accepted and event.source == MarketSource.WEBSOCKET:
+                        recovery_started = state.get("recovery_pending_since_monotonic")
+                        if isinstance(recovery_started, (int, float)):
+                            recovery_seconds = max(0.0, time.monotonic() - recovery_started)
+                            samples = state.setdefault("recovery_samples_seconds", [])
+                            if not isinstance(samples, list):
+                                samples = []
+                                state["recovery_samples_seconds"] = samples
+                            samples.append(recovery_seconds)
+                            del samples[:-128]
+                            ordered = sorted(float(value) for value in samples)
+                            def _recovery_percentile(fraction: float) -> float:
+                                index = min(len(ordered) - 1, int((len(ordered) - 1) * fraction + 0.5))
+                                return round(ordered[index], 4)
+                            state["recovery_count"] = int(state.get("recovery_count", 0)) + 1
+                            state["last_recovery_seconds"] = round(recovery_seconds, 4)
+                            state["last_recovery_at"] = time.time()
+                            state["recovery_latency"] = {
+                                "count": len(ordered),
+                                "p50_seconds": _recovery_percentile(0.50),
+                                "p95_seconds": _recovery_percentile(0.95),
+                                "max_seconds": round(ordered[-1], 4),
+                            }
+                            state["recovery_pending_since_monotonic"] = None
                         self._first_canonical_event_seen = True
                         self.gateway.mark_connected()
                 if self._stopped:
@@ -482,6 +518,9 @@ class CanonicalMarketDataRuntime:
                 return
             state["last_failure_kind"] = failure_kind
             state["last_failure_elapsed_seconds"] = round(elapsed, 3)
+            state["last_failure_at"] = state.get("last_failure_at") or time.time()
+            if state.get("recovery_pending_since_monotonic") is None:
+                state["recovery_pending_since_monotonic"] = time.monotonic()
             logger.warning(
                 "canonical market-data stream restarting",
                 extra={
