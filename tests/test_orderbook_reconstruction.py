@@ -52,7 +52,6 @@ def test_chain_break_is_rejected():
         book.apply(DepthUpdate(103, 104, 999, (), (), 1100))
 
 
-
 def test_sequence_gap_recovery_reseeds_and_resumes_contiguous_replay():
     book = LocalOrderBook("BTCUSDT")
     book.seed(snapshot(100))
@@ -62,9 +61,7 @@ def test_sequence_gap_recovery_reseeds_and_resumes_contiguous_replay():
         book.apply(DepthUpdate(103, 104, 999, (), (), 1100))
 
     book.seed(snapshot(104))
-    recovered = book.apply(
-        DepthUpdate(105, 106, 104, ((100.0, 8.0),), (), 1200)
-    )
+    recovered = book.apply(DepthUpdate(105, 106, 104, ((100.0, 8.0),), (), 1200))
 
     assert recovered is not None
     assert recovered.last_update_id == 106
