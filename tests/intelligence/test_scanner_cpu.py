@@ -116,6 +116,57 @@ def test_isolated_feature_function_preserves_amt_and_footprint_outputs():
     assert actual[1] is not None
 
 
+def test_amt_replay_uses_explicit_capture_session_start():
+    trades = _trades()
+    session_start = trades[0].timestamp
+
+    expected = AMTEngine(0.1, value_area_pct=0.70, ib_minutes=60).analyze(
+        trades,
+        klines=_klines(),
+        book=None,
+        previous_profile=None,
+        session_start=session_start,
+    )
+    actual = compute_amt_footprint_features(
+        trades,
+        _klines(),
+        None,
+        None,
+        0.1,
+        0.70,
+        60,
+        0.60,
+        0.0,
+        session_start,
+    )
+
+    assert actual[0] == expected
+    assert actual[0].ib_high == max(trade.price for trade in trades)
+    assert actual[0].ib_low == min(trade.price for trade in trades)
+
+
+def test_consolidated_bundle_propagates_capture_session_start_to_amt():
+    klines, trades = _klines(), _trades()
+    session_start = trades[0].timestamp
+    result = compute_scanner_feature_bundle(
+        klines,
+        trades,
+        500,
+        None,
+        None,
+        0.1,
+        0.70,
+        60,
+        0.60,
+        0.0,
+        None,
+        session_start,
+    )
+
+    assert result[6].ib_high == max(trade.price for trade in trades)
+    assert result[6].ib_low == min(trade.price for trade in trades)
+
+
 @pytest.mark.asyncio
 async def test_spawned_cpu_worker_matches_inline_feature_results():
     trades = _trades()
