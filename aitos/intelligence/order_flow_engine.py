@@ -44,6 +44,9 @@ class OrderFlowEngine:
             raise ValueError("max_trades must be >= 1")
         self._max_trades = max_trades
         self._trades: deque[TradeTick] = deque(maxlen=max_trades)
+        # Bounded-window identity index makes duplicate live deliveries
+        # idempotent without scanning the rolling deque on every trade.
+        self._trade_by_id: dict[int, TradeTick] = {}
         self._cvd = 0.0
         self._buy_volume = 0.0
         self._sell_volume = 0.0
@@ -57,6 +60,7 @@ class OrderFlowEngine:
 
     def reset(self) -> None:
         self._trades.clear()
+        self._trade_by_id.clear()
         self._cvd = 0.0
         self._buy_volume = 0.0
         self._sell_volume = 0.0
@@ -64,9 +68,26 @@ class OrderFlowEngine:
         self._updates_since_reconcile = 0
 
     def _append_trade(self, trade: TradeTick) -> None:
-        """Update rolling volume/notional aggregates in O(1)."""
+        """Append one chronologically ordered trade, ignoring exact duplicates."""
+        existing = self._trade_by_id.get(trade.trade_id)
+        if existing is not None:
+            if existing != trade:
+                raise ValueError(
+                    f"conflicting duplicate trade_id={trade.trade_id}; "
+                    "use replace_trade() for an explicit source correction"
+                )
+            return
+        if self._trades and (trade.timestamp, trade.trade_id) < (
+            self._trades[-1].timestamp,
+            self._trades[-1].trade_id,
+        ):
+            raise ValueError(
+                f"out-of-order trade_id={trade.trade_id}; use replay() to "
+                "rebuild from an authoritative event window"
+            )
         if len(self._trades) == self._max_trades:
             evicted = self._trades[0]
+            self._trade_by_id.pop(evicted.trade_id, None)
             signed_evicted = self._signed(evicted)
             self._cvd -= signed_evicted
             if signed_evicted > 0:
@@ -76,6 +97,7 @@ class OrderFlowEngine:
             self._notional_volume -= evicted.price * abs(evicted.quantity)
 
         self._trades.append(trade)
+        self._trade_by_id[trade.trade_id] = trade
         signed = self._signed(trade)
         self._cvd += signed
         if signed > 0:
@@ -88,16 +110,34 @@ class OrderFlowEngine:
             self.reconcile()
 
     def rebuild(self, trades: Sequence[TradeTick]) -> OrderFlowFeatures:
-        """Rebuild the bounded window from an authoritative ordered snapshot.
+        """Rebuild from an authoritative window, sorting late events and deduping IDs.
 
-        Use this after a detected sequence gap or when replaying corrected source
-        data. Only the newest configured window is retained.
+        Exact duplicate deliveries are idempotent. Conflicting versions of the
+        same trade are rejected so callers must use replace_trade when a source
+        correction is authoritative. Ordering is canonicalized by exchange
+        timestamp and then trade ID before rolling aggregates rebuild.
         """
+        unique: dict[int, TradeTick] = {}
+        for trade in trades:
+            existing = unique.get(trade.trade_id)
+            if existing is not None and existing != trade:
+                raise ValueError(
+                    f"conflicting duplicate trade_id={trade.trade_id}; "
+                    "apply the correction with replace_trade()"
+                )
+            unique[trade.trade_id] = trade
+        ordered = sorted(
+            unique.values(), key=lambda item: (item.timestamp, item.trade_id)
+        )
         self.reset()
-        for trade in trades[-self._max_trades :]:
+        for trade in ordered[-self._max_trades :]:
             self._append_trade(trade)
         self._updates_since_reconcile = 0
         return self.features()
+
+    def replay(self, trades: Sequence[TradeTick]) -> OrderFlowFeatures:
+        """Replay a possibly late/out-of-order event batch deterministically."""
+        return self.rebuild(trades)
 
     def replace_trade(self, trade_id: int, replacement: TradeTick) -> bool:
         """Apply an in-window source correction and fully recompute aggregates.
