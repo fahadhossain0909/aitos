@@ -390,7 +390,9 @@ class ManagedOrderBookStream:
         ordered = sorted(float(value) for value in samples)
 
         def percentile(fraction: float) -> float:
-            index = min(len(ordered) - 1, int((len(ordered) - 1) * fraction + 0.5))
+            index = min(
+                len(ordered) - 1, int((len(ordered) - 1) * fraction + 0.5)
+            )
             return round(ordered[index], 3)
 
         self._reconnect_recovery_by_symbol[symbol] = {
