@@ -307,6 +307,7 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                     return None
                 index = min(len(values) - 1, int((len(values) - 1) * fraction + 0.5))
                 return round(values[index], 4)
+
             snapshot = {
                 key: (list(value) if isinstance(value, list) else value)
                 for key, value in state.items()
