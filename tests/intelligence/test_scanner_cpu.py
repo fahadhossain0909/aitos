@@ -87,7 +87,6 @@ def test_scanner_market_feature_bundle_matches_inline_calculation():
     assert compute_scanner_market_features(klines, trades, 500) == expected
 
 
-
 def test_scanner_market_features_are_order_independent_for_replayed_trades():
     klines, trades = _klines(), _trades()
     expected = compute_scanner_market_features(klines, trades, 500)
