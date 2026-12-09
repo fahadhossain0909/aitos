@@ -50,6 +50,33 @@ def _capture_rows(report: dict[str, Any]) -> list[tuple[Any, ...]]:
         }
         if any(not rows for rows in sources.values()):
             raise ValueError(f"{symbol} requires trade, depth and kline events")
+        seed = capture.get("book_seed")
+        if not isinstance(seed, dict):
+            raise ValueError(f"{symbol} requires its pre-window order-book seed")
+        seed_payload = {
+            "last_update_id": int(seed["last_update_id"]),
+            "bids": seed.get("bids") or [],
+            "asks": seed.get("asks") or [],
+        }
+        seed_levels = []
+        for side in (seed_payload["bids"], seed_payload["asks"]):
+            for level in side:
+                if isinstance(level, dict):
+                    seed_levels.append((float(level.get("price", 0)), float(level.get("quantity", 0))))
+                elif len(level) >= 2:
+                    seed_levels.append((float(level[0]), float(level[1])))
+        seed_price = statistics.fmean([item[0] for item in seed_levels]) if seed_levels else 0.0
+        seed_quantity = sum(item[1] for item in seed_levels)
+        events.append(
+            (
+                _timestamp(seed["time"]),
+                symbol,
+                "book_snapshot",
+                seed_price,
+                seed_quantity,
+                seed_payload,
+            )
+        )
         for trade in sources["trade"]:
             payload = dict(trade)
             events.append(
@@ -79,7 +106,7 @@ def _capture_rows(report: dict[str, Any]) -> list[tuple[Any, ...]]:
                 (
                     _timestamp(depth["event_time"]),
                     symbol,
-                    "depth",
+                    "book_delta",
                     price,
                     quantity,
                     payload,
