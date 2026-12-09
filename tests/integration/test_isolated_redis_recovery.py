@@ -526,7 +526,9 @@ def _cross_process_consumer_lease_worker(
             deadline = loop.time() + 5
             while not await lease.acquire():
                 if loop.time() >= deadline:
-                    raise TimeoutError("successor process could not acquire released lease")
+                    raise TimeoutError(
+                        "successor process could not acquire released lease"
+                    )
                 await asyncio.sleep(0.02)
             result_queue.put((owner, lease.fence.token))
             await lease.release()
