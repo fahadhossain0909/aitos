@@ -55,7 +55,6 @@ def test_live_state_empty_update_clears_previous_levels():
     assert store.snapshot_model("BTCUSDT").liquidity_levels == ()
 
 
-
 def test_live_state_duplicate_and_late_trade_replays_do_not_mutate_cursor():
     from aitos.models.market import TradeSide, TradeTick
 
