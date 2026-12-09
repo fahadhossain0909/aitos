@@ -14,6 +14,7 @@ from aitos.logging_setup import get_logger
 
 from .consumer_fencing import (
     LEASE_RETRY_INTERVAL_SECONDS,
+    ConsumerLeaseLost,
     RedisConsumerLease,
     assert_current_consumer_fence,
     bind_consumer_lease,
@@ -147,6 +148,8 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     response = await handler(event)
                     await assert_current_consumer_fence()
                     last_error = None
+                except ConsumerLeaseLost:
+                    raise
                 except Exception as exc:
                     last_error = exc
                 finally:
