@@ -88,6 +88,7 @@ async def test_book_stream_waits_for_snapshot_after_initial_connect_and_reconnec
 
     evidence = adapter.forensics_snapshot()["streams"]["_parse_book"]
     assert evidence["sequence_resync_successes"] == 2
+    assert evidence["sequence_resync_after_reconnect_successes"] == 1
     assert evidence["sequence_resync_failures"] == 2
     assert evidence["reconnects"] == 1
     assert evidence["recovery_count"] == 1
@@ -140,6 +141,7 @@ async def test_explicit_previous_sequence_gap_forces_reconnect_and_snapshot():
     evidence = adapter.forensics_snapshot()["streams"]["_parse_book"]
     assert evidence["sequence_gap_reconnects"] == 1
     assert evidence["sequence_resync_successes"] == 2
+    assert evidence["sequence_resync_after_reconnect_successes"] == 1
     assert evidence["recovery_count"] == 1
 
 
