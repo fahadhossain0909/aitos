@@ -500,7 +500,6 @@ async def test_two_independent_consumers_serialize_same_group_completion(
         await client_b.aclose()
 
 
-
 def _cross_process_consumer_lease_worker(
     socket_path, owner, first_acquired, release_first, result_queue
 ):
