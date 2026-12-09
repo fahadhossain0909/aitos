@@ -107,7 +107,7 @@ def compute_scanner_market_features(
     if flow_features is None and trades:
         flow_features = OrderFlowEngine(
             max_trades=max(100, int(max_trades))
-        ).ingest_many(trades)
+        ).replay(trades)
     candle_cvd = indicators.cvd_trend_score(klines)
     return (
         atr,
