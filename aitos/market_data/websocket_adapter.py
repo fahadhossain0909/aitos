@@ -98,6 +98,9 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                 "sequence_resync_successes": 0,
                 "sequence_resync_failures": 0,
                 "sequence_resync_pending": stream_key == "_parse_book",
+                "sequence_gap_reconnects": 0,
+                "sequence_duplicates": 0,
+                "last_book_sequence": None,
                 "last_disconnect_at": None,
             },
         )
@@ -119,6 +122,7 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                     await ws.send(json.dumps(subscribe_message))
                     if stream_key == "_parse_book":
                         state["sequence_resync_pending"] = True
+                        state["last_book_sequence"] = None
                     logger.info(
                         "canonical websocket subscription sent",
                         extra={
@@ -185,12 +189,31 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                         events = parsed if isinstance(parsed, list) else [parsed]
                         publishable = []
                         for event in events:
-                            if stream_key == "_parse_book" and state.get("sequence_resync_pending"):
-                                if event.event_type.value != "book_snapshot":
-                                    state["sequence_resync_failures"] = int(state["sequence_resync_failures"]) + 1
-                                    continue
-                                state["sequence_resync_pending"] = False
-                                state["sequence_resync_successes"] = int(state["sequence_resync_successes"]) + 1
+                            if stream_key == "_parse_book":
+                                event_kind = event.event_type.value
+                                if state.get("sequence_resync_pending"):
+                                    if event_kind != "book_snapshot":
+                                        state["sequence_resync_failures"] = int(state["sequence_resync_failures"]) + 1
+                                        continue
+                                    state["sequence_resync_pending"] = False
+                                    state["sequence_resync_successes"] = int(state["sequence_resync_successes"]) + 1
+                                    state["last_book_sequence"] = event.sequence
+                                elif event_kind == "book_snapshot":
+                                    state["last_book_sequence"] = event.sequence
+                                elif event_kind == "book_delta":
+                                    last_sequence = state.get("last_book_sequence")
+                                    previous_sequence = event.payload.get("previous_update_id")
+                                    if previous_sequence is not None and last_sequence is not None and int(previous_sequence) != int(last_sequence):
+                                        state["sequence_gap_reconnects"] = int(state["sequence_gap_reconnects"]) + 1
+                                        state["sequence_resync_pending"] = True
+                                        state["last_book_sequence"] = None
+                                        raise RuntimeError(
+                                            f"order-book sequence gap: expected previous {last_sequence}, got {previous_sequence}"
+                                        )
+                                    if event.sequence is not None and last_sequence is not None and int(event.sequence) <= int(last_sequence):
+                                        state["sequence_duplicates"] = int(state["sequence_duplicates"]) + 1
+                                        continue
+                                    state["last_book_sequence"] = event.sequence
                             publishable.append(event)
                         if not publishable:
                             continue
