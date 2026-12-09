@@ -146,7 +146,6 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                 try:
                     await assert_current_consumer_fence()
                     response = await handler(event)
-                    await assert_current_consumer_fence()
                     last_error = None
                 except ConsumerLeaseLost:
                     raise
@@ -350,7 +349,6 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         bind_consumer_lease(active_lease) if active_lease else None
                     )
                     try:
-                        await assert_current_consumer_fence()
                         await self._process_message(
                             stream_key, entry_id, fields, group, handler
                         )
