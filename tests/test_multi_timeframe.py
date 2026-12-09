@@ -186,9 +186,10 @@ def test_sweep_reclaim_requires_directional_displacement_for_confirmation(
     assert bearish["bearish_sweep_displacement"] == 1.0
 
 
-
 @pytest.mark.asyncio
-async def test_mtf_replay_uses_pinned_as_of_time_for_freshness(deterministic_indicators):
+async def test_mtf_replay_uses_pinned_as_of_time_for_freshness(
+    deterministic_indicators,
+):
     as_of = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
     cache = FakeCache(now=as_of)
     result = await MultiTimeframeAnalyzer(cache).analyze(
