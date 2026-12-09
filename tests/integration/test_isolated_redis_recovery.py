@@ -463,14 +463,14 @@ async def test_two_independent_consumers_serialize_same_group_completion(
             make_handler(),
             group="stateful-cross-process",
             max_in_flight=1,
-        single_active_group=True,
+            single_active_group=True,
         )
         await bus_a.subscribe(
             "audit.cross-process-order.book",
             make_handler(),
             group="stateful-cross-process",
             max_in_flight=1,
-        single_active_group=True,
+            single_active_group=True,
         )
         await bus_a.publish(
             Event(topic="audit.cross-process-order.trade", payload={"sequence": 1})
@@ -482,14 +482,14 @@ async def test_two_independent_consumers_serialize_same_group_completion(
             make_handler(),
             group="stateful-cross-process",
             max_in_flight=1,
-        single_active_group=True,
+            single_active_group=True,
         )
         await bus_b.subscribe(
             "audit.cross-process-order.book",
             make_handler(),
             group="stateful-cross-process",
             max_in_flight=1,
-        single_active_group=True,
+            single_active_group=True,
         )
         await bus_a.publish(
             Event(topic="audit.cross-process-order.book", payload={"sequence": 2})
