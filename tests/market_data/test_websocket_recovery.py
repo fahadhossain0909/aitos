@@ -92,3 +92,6 @@ async def test_book_stream_waits_for_snapshot_after_initial_connect_and_reconnec
     assert evidence["reconnects"] == 1
     assert evidence["recovery_count"] == 1
     assert evidence["last_recovery_seconds"] >= 0
+    assert evidence["recovery_latency"]["count"] == 1
+    assert evidence["recovery_latency"]["p50_seconds"] >= 0
+    assert evidence["recovery_latency"]["p95_seconds"] >= 0
