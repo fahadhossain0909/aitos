@@ -69,7 +69,21 @@ def _matches_marker(call: str, marker: str) -> bool:
         return True
     if marker in {"redis", "clickhouse", "sqlite", "websocket"}:
         return any(part.startswith(marker) for part in parts)
-    if marker in {"xread", "fetch", "insert", "write"}:
+    if marker in {
+        "xread",
+        "fetch",
+        "insert",
+        "write",
+        "select",
+        "execute",
+        "commit",
+        "publish",
+        "send",
+        "recv",
+        "post",
+        "connect",
+        "flush",
+    }:
         return tail.startswith(f"{marker}_") or tail == marker
     return tail == marker
 
