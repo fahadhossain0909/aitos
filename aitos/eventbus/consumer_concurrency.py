@@ -324,7 +324,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
         )
 
         lease_managers = getattr(self, "_aitos_consumer_lease_managers", None)
-        if lease_managers is None:
+        if not isinstance(lease_managers, dict):
             lease_managers = {}
             setattr(self, "_aitos_consumer_lease_managers", lease_managers)
         lease_manager = lease_managers.get(group)
