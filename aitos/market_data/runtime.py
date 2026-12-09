@@ -102,6 +102,14 @@ class CanonicalMarketDataRuntime:
         snapshot["runtime_streams"] = {
             name: dict(value) for name, value in self._stream_telemetry.items()
         }
+        adapter_forensics = getattr(self.adapter, "forensics_snapshot", None)
+        if callable(adapter_forensics):
+            try:
+                snapshot["adapter_recovery"] = adapter_forensics()
+            except Exception as exc:
+                snapshot["adapter_recovery"] = {
+                    "diagnostics_error": type(exc).__name__
+                }
         orderbook_forensics = getattr(
             self._orderbook_stream, "forensics_snapshot", None
         )
