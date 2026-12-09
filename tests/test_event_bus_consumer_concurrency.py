@@ -27,6 +27,31 @@ def test_consumer_concurrency_is_bounded(monkeypatch):
 class _FakeRedis:
     def __init__(self, batches):
         self.batches = {key: list(value) for key, value in batches.items()}
+        self._lease_values = {}
+        self._fence_values = {}
+
+    async def eval(self, script, numkeys, *args):
+        if "redis.call('exists'" in script:
+            lease_key, fence_key, owner, _ttl = args
+            if lease_key in self._lease_values:
+                return 0
+            token = self._fence_values.get(fence_key, 0) + 1
+            self._fence_values[fence_key] = token
+            self._lease_values[lease_key] = f"{owner}:{token}"
+            return token
+        if "redis.call('pexpire'" in script:
+            lease_key, value, _ttl = args
+            return int(self._lease_values.get(lease_key) == value)
+        if "redis.call('del'" in script:
+            lease_key, value = args
+            if self._lease_values.get(lease_key) == value:
+                del self._lease_values[lease_key]
+                return 1
+            return 0
+        if "return 1 end" in script:
+            lease_key, value = args
+            return int(self._lease_values.get(lease_key) == value)
+        raise AssertionError(f"unrecognized Redis Lua script: {script}")
 
     async def xreadgroup(self, *, streams, block=None, **_kwargs):
         stream_key = next(iter(streams))
