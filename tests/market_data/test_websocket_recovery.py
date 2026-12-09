@@ -3,10 +3,10 @@ from datetime import datetime, timezone
 
 import pytest
 
-from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
-from aitos.market_data.websocket_adapter import JsonWebSocketAdapter
 from aitos.market_data.bybit_adapter import BybitCanonicalMarketDataAdapter
+from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
 from aitos.market_data.okx_adapter import OKXCanonicalMarketDataAdapter
+from aitos.market_data.websocket_adapter import JsonWebSocketAdapter
 
 
 class _FakeWebSocket:
