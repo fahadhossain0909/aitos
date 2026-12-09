@@ -119,18 +119,12 @@ class OrderFlowEngine:
         """Recompute all rolling aggregates to remove accumulated numeric drift."""
         trades = tuple(self._trades)
         buy_volume = sum(
-            abs(trade.quantity)
-            for trade in trades
-            if self._signed(trade) > 0
+            abs(trade.quantity) for trade in trades if self._signed(trade) > 0
         )
         sell_volume = sum(
-            abs(trade.quantity)
-            for trade in trades
-            if self._signed(trade) < 0
+            abs(trade.quantity) for trade in trades if self._signed(trade) < 0
         )
-        notional_volume = sum(
-            trade.price * abs(trade.quantity) for trade in trades
-        )
+        notional_volume = sum(trade.price * abs(trade.quantity) for trade in trades)
         self._buy_volume = buy_volume
         self._sell_volume = sell_volume
         self._cvd = buy_volume - sell_volume
