@@ -88,11 +88,11 @@ class OrderFlowEngine:
             self.reconcile()
 
     def rebuild(self, trades: Sequence[TradeTick]) -> OrderFlowFeatures:
-        \"\"\"Rebuild the bounded window from an authoritative ordered snapshot.
+        """Rebuild the bounded window from an authoritative ordered snapshot.
 
         Use this after a detected sequence gap or when replaying corrected source
         data. Only the newest configured window is retained.
-        \"\"\"
+        """
         self.reset()
         for trade in trades[-self._max_trades :]:
             self._append_trade(trade)
@@ -100,13 +100,13 @@ class OrderFlowEngine:
         return self.features()
 
     def replace_trade(self, trade_id: int, replacement: TradeTick) -> bool:
-        \"\"\"Apply an in-window source correction and fully recompute aggregates.
+        """Apply an in-window source correction and fully recompute aggregates.
 
         Returns false when the corrected trade has already fallen outside the
         rolling window. A replacement with a different ID is rejected.
-        \"\"\"
+        """
         if replacement.trade_id != trade_id:
-            raise ValueError(\"replacement trade_id must match corrected trade_id\")
+            raise ValueError("replacement trade_id must match corrected trade_id")
         trades = list(self._trades)
         for index, current in enumerate(trades):
             if current.trade_id == trade_id:
@@ -116,7 +116,7 @@ class OrderFlowEngine:
         return False
 
     def reconcile(self) -> OrderFlowFeatures:
-        \"\"\"Recompute all rolling aggregates to remove accumulated numeric drift.\"\"\"
+        """Recompute all rolling aggregates to remove accumulated numeric drift."""
         trades = tuple(self._trades)
         buy_volume = sum(
             abs(trade.quantity)
