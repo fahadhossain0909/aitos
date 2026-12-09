@@ -13,14 +13,15 @@ from aitos.models.trade import TradeSide
 
 
 class FakeCache:
-    def __init__(self, stale=False):
+    def __init__(self, stale=False, now=None):
         self.stale = stale
+        self.now = now or datetime.now(timezone.utc)
         self.calls = []
 
     async def get(self, symbol, timeframe, limit, fetch):
         self.calls.append((symbol, timeframe, limit))
         age = timeframe_delta(timeframe) * (3 if self.stale else 0.5)
-        candle = SimpleNamespace(close_time=datetime.now(timezone.utc) - age)
+        candle = SimpleNamespace(close_time=self.now - age)
         return [candle] * 40, {"cache": "refreshed", "stale": False}
 
 
@@ -183,3 +184,26 @@ def test_sweep_reclaim_requires_directional_displacement_for_confirmation(
     bearish = multi_timeframe._candle_evidence(candles)
     assert bearish["upper_sweep_reclaim"] == 1.0
     assert bearish["bearish_sweep_displacement"] == 1.0
+
+
+
+@pytest.mark.asyncio
+async def test_mtf_replay_uses_pinned_as_of_time_for_freshness(deterministic_indicators):
+    as_of = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    cache = FakeCache(now=as_of)
+    result = await MultiTimeframeAnalyzer(cache).analyze(
+        FakeExchange(),
+        "BTCUSDT",
+        TradeSide.LONG,
+        [SimpleNamespace()] * 40,
+        flow_score=8.0,
+        structure_bias="bullish",
+        as_of=as_of,
+    )
+
+    assert result.accepted is True
+    assert result.decision.mode == "aligned"
+    for snapshot in result.snapshots:
+        assert snapshot.context.diagnostics["age_seconds"] == pytest.approx(
+            timeframe_delta(snapshot.timeframe).total_seconds() * 0.5
+        )
