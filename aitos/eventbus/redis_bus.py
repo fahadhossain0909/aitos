@@ -1232,8 +1232,9 @@ class EventBus(AITOSModule):
                 DLQ_STREAM, dlq_fields, maxlen=25_000, approximate=True
             )
             await assert_current_consumer_fence()
-            await assert_current_consumer_fence()
-        ack_latency_ms = await self._ack_with_telemetry(stream_key, group, entry_id)
+            ack_latency_ms = await self._ack_with_telemetry(
+                stream_key, group, entry_id
+            )
             self._consumer_ack_samples_ms.append(ack_latency_ms)
             self._dlq_events += 1
             self._acked_events += 1
@@ -1246,6 +1247,7 @@ class EventBus(AITOSModule):
         await self._redis.xadd(
             stream_key, retry_fields, maxlen=maxlen, approximate=True
         )
+        await assert_current_consumer_fence()
         ack_latency_ms = await self._ack_with_telemetry(stream_key, group, entry_id)
         self._consumer_ack_samples_ms.append(ack_latency_ms)
         self._retry_events += 1
