@@ -419,9 +419,7 @@ def run(args):
     """
     results = {}
     disk_before = _disk_snapshot(client)
-    min_free_before = min(
-        (item["free_bytes"] for item in disk_before), default=0
-    )
+    min_free_before = min((item["free_bytes"] for item in disk_before), default=0)
     min_free_before_gib = min_free_before / (1024**3)
     if min_free_before_gib < args.minimum_free_disk_gb:
         client.close()
@@ -471,9 +469,7 @@ def run(args):
             )
             results[mode] = result
         disk_after = _disk_snapshot(client)
-        min_free_after = min(
-            (item["free_bytes"] for item in disk_after), default=0
-        )
+        min_free_after = min((item["free_bytes"] for item in disk_after), default=0)
         min_free_after_gib = min_free_after / (1024**3)
         if min_free_after_gib < args.minimum_free_disk_gb:
             raise RuntimeError(
