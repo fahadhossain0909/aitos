@@ -1098,8 +1098,6 @@ def test_scanner_marks_missing_kline_source_time():
         "alignment_status": "missing_kline_source_time",
     }
 
-
-
 @pytest.mark.parametrize(
     ("structure", "flow", "bias", "event", "expected"),
     [
