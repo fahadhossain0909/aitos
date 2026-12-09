@@ -285,6 +285,7 @@ class KnowledgeGraphWriter(AITOSModule):
                     topic,
                     self._on_semantic_event,
                     group="knowledge-graph-semantic",
+                    single_active_group=True,
                     live_only=True,
                 )
             )
