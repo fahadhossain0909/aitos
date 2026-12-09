@@ -3,6 +3,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from aitos.eventbus.consumer_fencing import (
+    ConsumerLeaseLost,
+    RedisConsumerLease,
+    bind_consumer_lease,
+    reset_consumer_lease,
+)
 from aitos.intelligence.live_scanner import LiveScannerCache
 from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
 from aitos.models.market import OrderBookSnapshot, TradeSide, TradeTick
@@ -530,3 +536,58 @@ async def test_immutable_snapshot_keeps_trace_identity_at_its_market_version():
     # A later market event cannot rewrite the provenance of an earlier scan.
     assert first_snapshot.last_trade_event_id == "trade-event-1"
     assert first_snapshot.last_trade_trace_id == "trace-1"
+
+
+
+class _LeaseRedis:
+    def __init__(self):
+        self.values = {}
+        self.counters = {}
+
+    async def eval(self, script, numkeys, *args):
+        if "redis.call('exists'" in script:
+            lease_key, fence_key, owner, _ttl = args
+            if lease_key in self.values:
+                return 0
+            token = self.counters.get(fence_key, 0) + 1
+            self.counters[fence_key] = token
+            self.values[lease_key] = f"{owner}:{token}"
+            return token
+        if "redis.call('pexpire'" in script:
+            lease_key, value, _ttl = args
+            return int(self.values.get(lease_key) == value)
+        if "redis.call('del'" in script:
+            lease_key, value = args
+            if self.values.get(lease_key) == value:
+                del self.values[lease_key]
+                return 1
+            return 0
+        if "return 1 end" in script:
+            lease_key, value = args
+            return int(self.values.get(lease_key) == value)
+        raise AssertionError(f"unrecognized Redis Lua script: {script}")
+
+
+@pytest.mark.asyncio
+async def test_live_scanner_rejects_canonical_state_mutation_after_lease_loss():
+    redis = _LeaseRedis()
+    lease = RedisConsumerLease(
+        redis, "stream:market.trade", "live-scanner-cache-v1", "paper-process"
+    )
+    assert await lease.acquire()
+    context_token = bind_consumer_lease(lease)
+    cache = LiveScannerCache(FakeBus(), ["BTCUSDT"], max_trades=10)
+    timestamp = datetime.now(timezone.utc)
+    trade = TradeTick("BTCUSDT", 1, 100.0, 2.0, TradeSide.BUY, False, timestamp)
+
+    try:
+        redis.values.pop(lease.lease_key)  # Simulate lease expiry before mutation.
+        with pytest.raises(ConsumerLeaseLost):
+            await cache._on_trade_event(trade_event(trade))
+        state = cache.snapshot("BTCUSDT")
+        assert state is not None
+        assert list(state.trades) == []
+        assert state.version == 0
+    finally:
+        reset_consumer_lease(context_token)
+        await lease.release()
