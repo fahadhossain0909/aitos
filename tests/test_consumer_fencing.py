@@ -7,6 +7,9 @@ import pytest
 from aitos.eventbus.consumer_fencing import (
     ConsumerLeaseLost,
     RedisConsumerLease,
+    assert_current_consumer_fence,
+    bind_consumer_lease,
+    reset_consumer_lease,
 )
 
 
@@ -117,3 +120,19 @@ async def test_independent_consumers_complete_stateful_entries_in_lease_order():
     await asyncio.gather(first_task, second_task)
 
     assert completion_order == ["older", "newer"]
+
+
+@pytest.mark.asyncio
+async def test_handler_fence_context_rejects_a_stale_consumer_epoch():
+    redis = _SharedRedis()
+    lease = RedisConsumerLease(redis, "stream:market.trade.ADAUSDT", "state", "p1")
+    assert await lease.acquire()
+    context_token = bind_consumer_lease(lease)
+    try:
+        await assert_current_consumer_fence()
+        redis.values.pop(lease.lease_key)
+        with pytest.raises(ConsumerLeaseLost):
+            await assert_current_consumer_fence()
+    finally:
+        reset_consumer_lease(context_token)
+        await lease.release()
