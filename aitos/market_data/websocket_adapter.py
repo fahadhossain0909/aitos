@@ -205,11 +205,14 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                                     if state.get("ever_received_event"):
                                         state[
                                             "sequence_resync_after_reconnect_successes"
-                                        ] = int(
-                                            state[
-                                                "sequence_resync_after_reconnect_successes"
-                                            ]
-                                        ) + 1
+                                        ] = (
+                                            int(
+                                                state[
+                                                    "sequence_resync_after_reconnect_successes"
+                                                ]
+                                            )
+                                            + 1
+                                        )
                                     state["last_book_sequence"] = event.sequence
                                 elif event_kind == "book_snapshot":
                                     state["last_book_sequence"] = event.sequence
