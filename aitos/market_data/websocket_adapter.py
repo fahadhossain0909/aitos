@@ -80,6 +80,25 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
         reconnect_attempts = 0
         decode_samples_ms: deque[float] = deque(maxlen=512)
         parser_samples_ms: deque[float] = deque(maxlen=512)
+        stream_key = getattr(parser, "__name__", "stream")
+        telemetry = getattr(self, "_canonical_stream_recovery", None)
+        if telemetry is None:
+            telemetry = {}
+            self._canonical_stream_recovery = telemetry
+        state = telemetry.setdefault(
+            stream_key,
+            {
+                "connection_attempts": 0,
+                "reconnects": 0,
+                "recovery_count": 0,
+                "last_recovery_seconds": None,
+                "recovery_samples_seconds": [],
+                "sequence_resync_successes": 0,
+                "sequence_resync_failures": 0,
+                "sequence_resync_pending": stream_key == "_parse_book",
+                "last_disconnect_at": None,
+            },
+        )
         while True:
             heartbeat_task: asyncio.Task | None = None
             lifetime_task: asyncio.Task | None = None
@@ -93,8 +112,12 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                         }
                     },
                 )
+                state["connection_attempts"] = int(state["connection_attempts"]) + 1
                 async with self._connect(self.websocket_url) as ws:
+                    connected_at = time.monotonic()
                     await ws.send(json.dumps(subscribe_message))
+                    if stream_key == "_parse_book":
+                        state["sequence_resync_pending"] = True
                     logger.info(
                         "canonical websocket subscription sent",
                         extra={
@@ -158,15 +181,39 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                                 )
                         if parsed is None:
                             continue
-                        if isinstance(parsed, list):
-                            for event in parsed:
-                                yield event
-                        else:
-                            yield parsed
+                        events = parsed if isinstance(parsed, list) else [parsed]
+                        publishable = []
+                        for event in events:
+                            if stream_key == "_parse_book" and state.get("sequence_resync_pending"):
+                                if event.event_type.value != "book_snapshot":
+                                    state["sequence_resync_failures"] = int(state["sequence_resync_failures"]) + 1
+                                    continue
+                                state["sequence_resync_pending"] = False
+                                state["sequence_resync_successes"] = int(state["sequence_resync_successes"]) + 1
+                            publishable.append(event)
+                        if not publishable:
+                            continue
+                        pending_since = state.get("last_disconnect_monotonic")
+                        if isinstance(pending_since, (int, float)):
+                            recovery_seconds = max(0.0, time.monotonic() - pending_since)
+                            samples = state.setdefault("recovery_samples_seconds", [])
+                            samples.append(recovery_seconds)
+                            del samples[:-128]
+                            state["recovery_count"] = int(state["recovery_count"]) + 1
+                            state["last_recovery_seconds"] = round(recovery_seconds, 4)
+                            state["last_recovery_at"] = time.time()
+                            state["last_disconnect_monotonic"] = None
+                        for event in publishable:
+                            yield event
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 reconnect_attempts += 1
+                state["reconnects"] = int(state["reconnects"]) + 1
+                state["last_disconnect_monotonic"] = time.monotonic()
+                state["last_disconnect_at"] = time.time()
+                if stream_key == "_parse_book":
+                    state["sequence_resync_pending"] = True
                 logger.warning(
                     "canonical websocket disconnected; reconnecting",
                     extra={
@@ -195,6 +242,18 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                 ]
                 if tasks:
                     await asyncio.gather(*tasks, return_exceptions=True)
+
+    def forensics_snapshot(self) -> dict[str, Any]:
+        """Return bounded per-stream reconnect and sequence-resync evidence."""
+        streams = getattr(self, "_canonical_stream_recovery", {})
+        return {
+            "venue": str(getattr(getattr(self, "venue", None), "value", getattr(self, "venue", "unknown"))),
+            "market_type": str(getattr(getattr(self, "market_type", None), "value", getattr(self, "market_type", "unknown"))),
+            "streams": {
+                name: {key: (list(value) if isinstance(value, list) else value) for key, value in state.items() if key != "last_disconnect_monotonic"}
+                for name, state in streams.items()
+            },
+        }
 
     @staticmethod
     def _latency_summary(samples: deque[float]) -> dict[str, float | int | None]:
