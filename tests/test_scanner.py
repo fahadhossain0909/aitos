@@ -1097,3 +1097,74 @@ def test_scanner_marks_missing_kline_source_time():
         "kline_book_source_skew_ms": None,
         "alignment_status": "missing_kline_source_time",
     }
+
+
+
+@pytest.mark.parametrize(
+    ("structure", "flow", "bias", "event", "expected"),
+    [
+        ("bullish_bos", 6.5, None, None, TradeSide.LONG),
+        ("bullish_bos", 6.499, None, None, None),
+        ("bearish_bos", 3.5, None, None, TradeSide.SHORT),
+        ("bearish_bos", 3.501, None, None, None),
+        ("none", 6.5, "bearish", None, None),
+        ("none", 6.5, "bullish", None, TradeSide.LONG),
+        ("bullish_bos", 6.5, "bearish", "choch", TradeSide.LONG),
+        ("bearish_bos", 3.5, "bullish", "choch", TradeSide.SHORT),
+        ("bullish_bos", 6.499, "bearish", "choch", None),
+    ],
+)
+def test_direction_gate_discrete_replay_matches_golden(
+    structure, flow, bias, event, expected
+):
+    assert (
+        determine_direction(
+            structure,
+            flow,
+            structure_bias=bias,
+            structure_event=event,
+        )
+        is expected
+    )
+
+
+def test_liquidity_depth_gate_exact_threshold_and_reason_replay():
+    from aitos.intelligence.scanner import entry_liquidity_depth_rejection
+
+    below_floor = entry_liquidity_depth_rejection(
+        direction=TradeSide.LONG,
+        liquidity_quality=4.999,
+        depth_analysis={"ofi_available": False},
+        min_liquidity_quality=5.0,
+    )
+    assert below_floor is not None
+    assert below_floor[0] == "liquidity_quality_below_floor"
+
+    exact_cancel_limit = entry_liquidity_depth_rejection(
+        direction=TradeSide.LONG,
+        liquidity_quality=5.0,
+        depth_analysis={
+            "ofi_available": True,
+            "bid_inferred_cancel_pressure": 0.6,
+            "ofi_confidence": 1.0,
+            "freshness_ms": 100.0,
+        },
+        min_liquidity_quality=5.0,
+        max_directional_cancel_pressure=0.6,
+    )
+    assert exact_cancel_limit is None
+
+    above_cancel_limit = entry_liquidity_depth_rejection(
+        direction=TradeSide.LONG,
+        liquidity_quality=5.0,
+        depth_analysis={
+            "ofi_available": True,
+            "bid_inferred_cancel_pressure": 0.600001,
+            "ofi_confidence": 1.0,
+            "freshness_ms": 100.0,
+        },
+        min_liquidity_quality=5.0,
+        max_directional_cancel_pressure=0.6,
+    )
+    assert above_cancel_limit is not None
+    assert above_cancel_limit[0] == "directional_cancel_pressure_too_high"
