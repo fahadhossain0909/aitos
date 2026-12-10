@@ -627,3 +627,38 @@ async def test_live_state_handlers_check_consumer_fence_once_per_mutation(monkey
     assert len(checks) == 1
     await cache.accept_live_order_book(book)
     assert len(checks) == 2
+
+@pytest.mark.asyncio
+async def test_live_scanner_shutdown_awaits_cancelled_subscription_tasks():
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def blocked_consumer():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    task = asyncio.create_task(blocked_consumer())
+    await started.wait()
+
+    class _TaskSubscription:
+        _task = task
+
+        @staticmethod
+        def cancel():
+            task.cancel()
+
+    cache = LiveScannerCache(None, ["BTCUSDT"])
+    cache._subscriptions = [_TaskSubscription()]
+    cache._initialized = True
+
+    await cache.shutdown()
+
+    assert cancelled.is_set()
+    assert task.done()
+    assert cache._subscriptions == []
+    assert cache._initialized is False
+
