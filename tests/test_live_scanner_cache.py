@@ -594,3 +594,28 @@ async def test_live_scanner_rejects_canonical_state_mutation_after_lease_loss():
     finally:
         reset_consumer_lease(context_token)
         await lease.release()
+
+@pytest.mark.asyncio
+async def test_live_state_handlers_check_consumer_fence_once_per_mutation(monkeypatch):
+    import aitos.intelligence.live_scanner as live_scanner
+
+    checks = []
+
+    async def count_fence_checks():
+        checks.append("checked")
+
+    monkeypatch.setattr(
+        live_scanner, "assert_current_consumer_fence", count_fence_checks
+    )
+    cache = LiveScannerCache(None, ["BTCUSDT"])
+    now = datetime.now(timezone.utc)
+    trade = TradeTick("BTCUSDT", 9001, 90_000.0, 0.01, TradeSide.BUY, False, now)
+    book = OrderBookSnapshot(
+        "BTCUSDT", ((89_999.0, 1.0),), ((90_001.0, 1.0),), 9001, now
+    )
+
+    await cache.accept_live_trade(trade)
+    assert len(checks) == 1
+    await cache.accept_live_order_book(book)
+    assert len(checks) == 2
+
