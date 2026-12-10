@@ -24,6 +24,21 @@ def _logger():
     return get_logger(_LOGGER_NAME)
 
 
+def _trace_id(envelope: Any, stream: str = "") -> str | None:
+    """Build a canonical trace ID from an already-decoded exchange envelope."""
+    if not isinstance(envelope, dict):
+        return None
+    data = envelope.get("data", envelope)
+    if not isinstance(data, dict):
+        return None
+    symbol = str(
+        data.get("s") or data.get("symbol") or stream.split("@", 1)[0]
+    ).upper()
+    # AITOS TradeTick uses Binance's last raw trade ID (l), not aggregate ID a.
+    event_id = data.get("l") or data.get("t") or data.get("u") or data.get("E")
+    return f"md:{symbol}:{event_id}" if symbol and event_id is not None else None
+
+
 _STREAM_RE = re.compile(r'"stream"\s*:\s*"([^"]+)"')
 _SYMBOL_RE = re.compile(r'"(?:s|symbol)"\s*:\s*"([^"]+)"')
 _TRADE_ID_PATTERNS = (
