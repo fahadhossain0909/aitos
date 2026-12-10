@@ -56,9 +56,9 @@ class ConsumerFence:
     token: int
 
 
-_CURRENT_CONSUMER_LEASE: ContextVar[tuple[RedisConsumerLease, str, str, int] | None] = ContextVar(
-    "aitos_current_consumer_lease", default=None
-)
+_CURRENT_CONSUMER_LEASE: ContextVar[
+    tuple[RedisConsumerLease, str, str, int] | None
+] = ContextVar("aitos_current_consumer_lease", default=None)
 
 
 class RedisConsumerLease:
