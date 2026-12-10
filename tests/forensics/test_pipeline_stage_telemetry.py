@@ -86,13 +86,16 @@ def test_pipeline_stage_install_is_idempotent_and_wires_live_state():
 
     assert getattr(LiveMarketStateStore, "_e2e_on_trade_installed", False) is True
 
+
 def test_operational_entrypoints_install_pipeline_telemetry_before_runtime_start():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
     for name in ("run_paper_trading.py", "run_live_trading.py"):
         source = (root / name).read_text(encoding="utf-8")
-        install_at = source.index("from aitos.forensics.pipeline_stage_telemetry import install")
+        install_at = source.index(
+            "from aitos.forensics.pipeline_stage_telemetry import install"
+        )
         call_at = source.index("    install()", install_at)
         runtime_at = source.index("await _run_", call_at)
         assert install_at < call_at < runtime_at
