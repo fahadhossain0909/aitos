@@ -12,7 +12,7 @@ class FakeWebSocket:
         return json.dumps(
             {
                 "stream": "btcusdt@aggTrade",
-                "data": {"s": "BTCUSDT", "l": 123, "T": event_ms},
+                "data": {"s": "BTCUSDT", "E": event_ms - 1, "l": 123, "T": event_ms},
             }
         )
 
