@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import time
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -648,6 +649,7 @@ class BinanceFuturesAdapter(ExchangeAdapter):
         while True:
             ws = None
             lifetime_timeout = None
+            connected_at: float | None = None
             try:
                 started_at = _now_iso()
                 self._ws_transport.update(
@@ -674,6 +676,7 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                     },
                 )
                 async with self._ws_connector(url) as ws:
+                    connected_at = time.monotonic()
                     handshake_at = _now_iso()
                     self._ws_transport.update(
                         {
@@ -705,7 +708,6 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                             }
                         },
                     )
-                    backoff = INITIAL_BACKOFF_SECONDS
                     first_message = True
                     lifetime_timeout = asyncio.timeout(
                         BINANCE_USDM_WS_MAX_LIFETIME_SECONDS
@@ -883,6 +885,11 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                         }
                     },
                 )
+            if (
+                connected_at is not None
+                and time.monotonic() - connected_at >= RECONNECT_STABLE_SECONDS
+            ):
+                backoff = INITIAL_BACKOFF_SECONDS
             if emit_reconnect:
                 logger.warning(
                     "Binance market stream reconnecting",
