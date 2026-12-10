@@ -183,9 +183,12 @@ async def test_stale_handler_cannot_ack_after_successor_acquires_lease():
         reset_consumer_lease(old_context)
     new_context = bind_consumer_lease(second)
     try:
-        assert await ack_current_consumer_entry(
-            redis, "stream:market.trade.DOGEUSDT", "state", "1700000000000-0"
-        ) == 1
+        assert (
+            await ack_current_consumer_entry(
+                redis, "stream:market.trade.DOGEUSDT", "state", "1700000000000-0"
+            )
+            == 1
+        )
         assert redis.acks == [
             ("stream:market.trade.DOGEUSDT", "state", "1700000000000-0")
         ]
