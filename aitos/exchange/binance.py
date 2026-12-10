@@ -233,6 +233,36 @@ class BinanceFuturesAdapter(ExchangeAdapter):
             if isinstance(connections, dict)
             else {}
         )
+        snapshot["e2e_receive"] = dict(getattr(self, "_e2e_ws_stats", {}))
+        snapshot["e2e_recent"] = list(getattr(self, "_e2e_ws_recent", ()))
+        source_samples = sorted(getattr(self, "_e2e_source_age_samples_ms", ()))
+        wait_samples = sorted(getattr(self, "_e2e_receive_wait_samples_ms", ()))
+
+        def percentile(samples: list[float], fraction: float) -> float | None:
+            if not samples:
+                return None
+            index = min(
+                len(samples) - 1,
+                max(0, int(len(samples) * fraction + 0.999999) - 1),
+            )
+            return round(samples[index], 3)
+
+        snapshot["e2e_receive_percentiles"] = {
+            "source_age_ms": {
+                "count": len(source_samples),
+                "p50": percentile(source_samples, 0.50),
+                "p95": percentile(source_samples, 0.95),
+                "p99": percentile(source_samples, 0.99),
+                "max": round(source_samples[-1], 3) if source_samples else None,
+            },
+            "receive_wait_ms": {
+                "count": len(wait_samples),
+                "p50": percentile(wait_samples, 0.50),
+                "p95": percentile(wait_samples, 0.95),
+                "p99": percentile(wait_samples, 0.99),
+                "max": round(wait_samples[-1], 3) if wait_samples else None,
+            },
+        }
         return snapshot
 
     async def connect(self) -> None:

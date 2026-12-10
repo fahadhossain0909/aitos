@@ -33,3 +33,7 @@ __all__ = [
     "ReconciliationScheduler",
     "TradeLifecycle",
 ]
+
+from aitos.eventbus import install_pipeline_stage_telemetry
+
+install_pipeline_stage_telemetry()
