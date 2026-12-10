@@ -44,7 +44,7 @@ def _closed_trade(trade_id="trade-1", pnl_percent=1.25):
 
 @pytest.mark.asyncio
 async def test_a_stat_feedback_updates_calibration_from_closed_trade(
-    event_bus, tmp_path
+    feedback_event_bus, tmp_path
 ):
     engine = AStatEngine(calibration_window=16)
     loop = AStatFeedbackLoop(
@@ -71,7 +71,7 @@ async def test_a_stat_feedback_updates_calibration_from_closed_trade(
 
 @pytest.mark.asyncio
 async def test_a_stat_feedback_is_idempotent_and_restores_calibration(
-    event_bus, tmp_path
+    feedback_event_bus, tmp_path
 ):
     database = tmp_path / "a-stat-feedback.sqlite3"
     first_engine = AStatEngine(calibration_window=16)
@@ -106,12 +106,12 @@ async def test_a_stat_feedback_is_idempotent_and_restores_calibration(
 
 @pytest.mark.asyncio
 async def test_a_stat_feedback_ignores_closed_trades_without_statistical_forecast(
-    event_bus, tmp_path
+    feedback_event_bus, tmp_path
 ):
     engine = AStatEngine()
     loop = AStatFeedbackLoop(feedback_event_bus, engine, tmp_path / "a-stat-feedback.sqlite3")
     await loop.initialize({})
-    await event_bus.publish(
+    await feedback_event_bus.publish(
         Event(
             topic="trade.position_closed",
             payload={
@@ -131,14 +131,14 @@ async def test_a_stat_feedback_ignores_closed_trades_without_statistical_forecas
 
 @pytest.mark.asyncio
 async def test_a_stat_feedback_rejects_invalid_probability_without_learning(
-    event_bus, tmp_path
+    feedback_event_bus, tmp_path
 ):
     engine = AStatEngine()
     loop = AStatFeedbackLoop(feedback_event_bus, engine, tmp_path / "a-stat-feedback.sqlite3")
     await loop.initialize({})
     payload = _closed_trade("trade-invalid")
     payload["agent_consensus"]["statistical_forecast"]["predicted_up"] = 1.5
-    await event_bus.publish(
+    await feedback_event_bus.publish(
         Event(topic="trade.position_closed", payload=payload, source_module="test")
     )
     await asyncio.sleep(0.2)
