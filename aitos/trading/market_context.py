@@ -24,6 +24,7 @@ from aitos.intelligence.order_flow_engine import OrderFlowFeatures
 from aitos.logging_setup import get_logger
 
 logger = get_logger("aitos.trading.market_context")
+POSITION_CONTEXT_MAX_SOURCE_AGE_SECONDS = 5.0
 _BRIDGE_DELIVERIES = 0
 _BRIDGE_SNAPSHOT_MISMATCHES = 0
 
@@ -320,7 +321,14 @@ async def handle_position_market_event(
                 or event_source_time is None
                 or any(value is None for value in snapshot_source_times)
                 or any(
-                    value is not None and value > event_source_time
+                    value is not None
+                    and (
+                        value > event_source_time
+                        or (
+                            event_source_time - value
+                        ).total_seconds()
+                        > POSITION_CONTEXT_MAX_SOURCE_AGE_SECONDS
+                    )
                     for value in snapshot_source_times
                 )
             )
