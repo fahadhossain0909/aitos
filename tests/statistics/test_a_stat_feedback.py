@@ -53,7 +53,9 @@ async def test_a_stat_feedback_updates_calibration_from_closed_trade(
     assert engine._outcomes[-1] == (0.72, True)
     health = await loop.health_check()
     assert health.details["durable_outcomes"] == 1
+    subscription_task = loop._subscriptions[0]._task
     await loop.shutdown()
+    assert subscription_task.done()
 
 
 @pytest.mark.asyncio
@@ -71,7 +73,9 @@ async def test_a_stat_feedback_is_idempotent_and_restores_calibration(
     )
     await event_bus.publish(event)
     assert await _wait_for(lambda: first._updates_applied == 1)
+    first_subscription_task = first._subscriptions[0]._task
     await first.shutdown()
+    assert first_subscription_task.done()
 
     restored_engine = AStatEngine(calibration_window=16)
     restored = AStatFeedbackLoop(
