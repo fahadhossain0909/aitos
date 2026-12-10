@@ -42,6 +42,10 @@ _CHECK_SCRIPT = """
 if redis.call('get', KEYS[1]) == ARGV[1] then return 1 end
 return 0
 """
+_ACK_SCRIPT = """
+if redis.call('get', KEYS[1]) ~= ARGV[1] then return -1 end
+return redis.call('xack', KEYS[2], ARGV[2], ARGV[3])
+"""
 
 
 class ConsumerLeaseLost(RuntimeError):
@@ -131,6 +135,30 @@ class RedisConsumerLease:
                 f"consumer lease lost for {self.stream}/{self.group}"
             )
 
+    async def ack_if_owned(
+        self, stream_key: str, group: str, entry_id: Any, value: str
+    ) -> int:
+        """Atomically verify this lease epoch and ACK one stream entry.
+
+        The lease and stream keys must share a Redis Cluster hash slot for this
+        multi-key script. AITOS currently deploys Redis in standalone mode;
+        clustered Redis requires a coordinated stream-key migration first.
+        """
+        result = await self.redis.eval(
+            _ACK_SCRIPT,
+            2,
+            self.lease_key,
+            stream_key,
+            value,
+            group,
+            entry_id,
+        )
+        if int(result) < 0:
+            raise ConsumerLeaseLost(
+                f"consumer lease lost before ACK for {stream_key}/{group}"
+            )
+        return int(result)
+
     async def assert_owned(self) -> None:
         if self.token is None:
             raise ConsumerLeaseLost("consumer lease is not held")
@@ -189,6 +217,17 @@ async def assert_current_consumer_fence() -> None:
     if bound is not None:
         lease, _stream, value, _token = bound
         await lease.assert_value_owned(value)
+
+async def ack_current_consumer_entry(
+    redis: Any, stream_key: str, group: str, entry_id: Any
+) -> int:
+    """ACK under the exact lease epoch bound to the current handler task."""
+    bound = _CURRENT_CONSUMER_LEASE.get()
+    if bound is None:
+        return int(await redis.xack(stream_key, group, entry_id))
+    lease, _stream, value, _token = bound
+    return await lease.ack_if_owned(stream_key, group, entry_id, value)
+
 
 
 class RedisConsumerLeaseManager:
