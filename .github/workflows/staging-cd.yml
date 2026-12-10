@@ -473,6 +473,10 @@ jobs:
           if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/soak.txt" aitos-staging-audit/soak.txt; then
             printf 'Selected staging validation did not produce a report.\n' > aitos-staging-audit/soak.txt
           fi
+          if ! scp -r -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/cpu-profile" aitos-staging-audit/; then
+            mkdir -p aitos-staging-audit/cpu-profile
+            printf 'Required CPU profile artifacts were not retrieved.\n' > aitos-staging-audit/cpu-profile/RETRIEVAL_FAILED.txt
+          fi
           if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/startup-diagnostics.txt" aitos-staging-audit/startup-diagnostics.txt; then
             printf 'Startup diagnostics unavailable.\n' > aitos-staging-audit/startup-diagnostics.txt
           fi

@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from paper_runtime_acceptance import (  # noqa: E402
     _cpu_profile_summary,
+    _scanner_worker_cpu_profile_summary,
     _stack_summary,
     evaluate,
 )
@@ -289,6 +290,29 @@ def test_acceptance_requires_stall_stack_when_event_loop_lag_is_high(monkeypatch
     assert any("no faulthandler stall-stack samples" in item for item in blockers)
 
 
+
+def test_scanner_worker_cpu_profile_summary_merges_process_samples(tmp_path):
+    def profiled_worker_work():
+        return sum(range(10_000))
+
+    for sequence in (1, 2):
+        profiler = cProfile.Profile()
+        profiler.runcall(profiled_worker_work)
+        profiler.dump_stats(
+            str(tmp_path / f"scanner-worker-1234-{sequence:03d}.pstats")
+        )
+
+    report = _scanner_worker_cpu_profile_summary(tmp_path, limit=5)
+
+    assert report["sample_count"] == 2
+    assert report["worker_process_count"] == 1
+    assert any(
+        item["function"] == "profiled_worker_work"
+        for item in report["top_functions"]
+    )
+
+
+
 def test_stack_summary_extracts_current_event_loop_frames(tmp_path):
     runtime_log = tmp_path / "paper-runtime.log"
     runtime_log.write_text(
@@ -331,6 +355,6 @@ def test_cpu_profile_summary_reports_function_level_cpu_cost(tmp_path):
     assert report["total_calls"] > 0
     assert report["primitive_calls"] > 0
     assert report["total_cpu_seconds"] >= 0
-    assert report["scope"].startswith("profiled Python thread")
+    assert report["scope"].startswith("main runtime thread")
     assert report["top_functions"]
     assert any(item["function"] == "profiled_work" for item in report["top_functions"])

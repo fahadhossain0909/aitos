@@ -15,6 +15,7 @@ from aitos.intelligence.scanner_cpu import (
     compute_scanner_market_features,
     get_scanner_cpu_executor,
     run_scanner_cpu,
+    shutdown_scanner_cpu_executor,
 )
 from aitos.models.market import Kline, TradeSide, TradeTick
 
@@ -369,6 +370,31 @@ async def test_cpu_slot_is_released_when_executor_setup_fails(monkeypatch):
         await scanner_cpu.run_scanner_cpu(_busy_cpu_kernel, 0.01)
 
     assert slot._value == available_before
+
+
+
+@pytest.mark.asyncio
+async def test_spawned_worker_writes_bounded_function_level_cpu_profile(
+    tmp_path, monkeypatch
+):
+    import asyncio
+    import pstats
+
+    import aitos.intelligence.scanner_cpu as scanner_cpu
+
+    await asyncio.to_thread(shutdown_scanner_cpu_executor)
+    monkeypatch.setenv("AITOS_SCANNER_CPU_PROFILE_DIR", str(tmp_path))
+    monkeypatch.setenv("AITOS_SCANNER_CPU_PROFILE_LIMIT", "1")
+    try:
+        await run_scanner_cpu(_busy_cpu_kernel, 0.02)
+    finally:
+        await asyncio.to_thread(scanner_cpu.shutdown_scanner_cpu_executor)
+
+    profiles = list(tmp_path.glob("scanner-worker-*.pstats"))
+    assert len(profiles) == 1
+    stats = pstats.Stats(str(profiles[0]))
+    assert any(function == "_busy_cpu_kernel" for _, _, function in stats.stats)
+
 
 
 def test_scanner_cpu_worker_budget_honors_staging_environment_override(monkeypatch):

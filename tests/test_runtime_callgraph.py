@@ -60,6 +60,37 @@ def test_run_profiled_writes_cpu_and_runtime_call_edge_artifacts(tmp_path):
     assert report["unique_edge_count"] > 0
 
 
+
+def test_run_profiled_writes_bounded_cpu_profile_window_and_keeps_callgraph(
+    tmp_path, monkeypatch
+):
+    cpu_profile = tmp_path / "windowed-runtime.prof"
+    callgraph = tmp_path / "windowed-runtime-callgraph.json"
+    monkeypatch.setenv("AITOS_CPU_PROFILE_DELAY_SECONDS", "0.01")
+    monkeypatch.setenv("AITOS_CPU_PROFILE_WINDOW_SECONDS", "0.03")
+
+    async def invoke():
+        async def leaf():
+            await asyncio.sleep(0.001)
+
+        for _ in range(20):
+            await leaf()
+
+    run_profiled(
+        invoke(),
+        cpu_profile_path=cpu_profile,
+        callgraph_path=callgraph,
+    )
+
+    assert cpu_profile.is_file()
+    assert pstats.Stats(str(cpu_profile)).total_calls > 0
+    metadata = json.loads(Path(f"{cpu_profile}.json").read_text(encoding="utf-8"))
+    assert metadata["profile_duration_seconds"] > 0
+    report = json.loads(callgraph.read_text(encoding="utf-8"))
+    assert any(edge["callee"].endswith("leaf") for edge in report["edges"])
+
+
+
 def test_runtime_callgraph_records_async_task_and_thread_identity(tmp_path):
     output = tmp_path / "async-runtime-callgraph.json"
 
