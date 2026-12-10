@@ -75,6 +75,7 @@ def test_trade_stream_connection_bound_for_large_universe():
         for shard in shards
     )
 
+
 @pytest.mark.asyncio
 async def test_binance_short_lived_handshakes_keep_exponential_backoff(monkeypatch):
     import json
@@ -102,9 +103,7 @@ async def test_binance_short_lived_handshakes_keep_exponential_backoff(monkeypat
             return None
 
     contexts = [_Context(_Socket(i)) for i in (1, 2, 3)]
-    adapter = BinanceFuturesAdapter(
-        ws_connector=lambda _url: contexts.pop(0)
-    )
+    adapter = BinanceFuturesAdapter(ws_connector=lambda _url: contexts.pop(0))
     delays = []
 
     async def record_sleep(delay):
@@ -125,4 +124,3 @@ async def test_binance_short_lived_handshakes_keep_exponential_backoff(monkeypat
 
     assert [item[0]["a"] for item in (first, second, third)] == [1, 2, 3]
     assert delays == [1.0, 2.0]
-
