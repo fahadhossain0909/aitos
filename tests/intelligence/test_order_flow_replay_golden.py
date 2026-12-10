@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,21 @@ def _captured_trades():
         events, key=lambda event: (event["timestamp"], event["trade_id"])
     )
     return capture, [TradeTick.from_dict(event) for event in events]
+
+
+
+def _unique_repeated_trades(trades, count):
+    """Repeat fixture values as distinct, ordered exchange trade events."""
+    first_timestamp = trades[0].timestamp
+    first_trade_id = max(trade.trade_id for trade in trades) + 1
+    return [
+        replace(
+            trades[index % len(trades)],
+            trade_id=first_trade_id + index,
+            timestamp=first_timestamp + timedelta(microseconds=index),
+        )
+        for index in range(count)
+    ]
 
 
 def _assert_golden(features, golden):
@@ -187,7 +203,7 @@ def test_trade_correction_rebuilds_all_rolling_aggregates():
 
 def test_periodic_reconciliation_repairs_rolling_numeric_drift():
     _capture, trades = _captured_trades()
-    repeated = [trades[index % len(trades)] for index in range(2050)]
+    repeated = _unique_repeated_trades(trades, 2050)
     engine = OrderFlowEngine(max_trades=100)
     engine.ingest_many(repeated)
     engine._cvd += 123.0
@@ -212,7 +228,7 @@ def test_periodic_reconciliation_repairs_rolling_numeric_drift():
 
 def test_rolling_window_automatically_reconciles_after_bounded_update_count():
     _capture, trades = _captured_trades()
-    repeated = (trades * 50)[:2050]
+    repeated = _unique_repeated_trades(trades, 2050)
     engine = OrderFlowEngine(max_trades=100)
 
     features = engine.ingest_many(repeated)
