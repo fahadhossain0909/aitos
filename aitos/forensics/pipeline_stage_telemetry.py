@@ -31,9 +31,7 @@ def _trace_id(envelope: Any, stream: str = "") -> str | None:
     data = envelope.get("data", envelope)
     if not isinstance(data, dict):
         return None
-    symbol = str(
-        data.get("s") or data.get("symbol") or stream.split("@", 1)[0]
-    ).upper()
+    symbol = str(data.get("s") or data.get("symbol") or stream.split("@", 1)[0]).upper()
     # AITOS TradeTick uses Binance's last raw trade ID (l), not aggregate ID a.
     event_id = data.get("l") or data.get("t") or data.get("u") or data.get("E")
     return f"md:{symbol}:{event_id}" if symbol and event_id is not None else None
