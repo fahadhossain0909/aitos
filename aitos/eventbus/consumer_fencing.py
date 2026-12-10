@@ -218,6 +218,7 @@ async def assert_current_consumer_fence() -> None:
         lease, _stream, value, _token = bound
         await lease.assert_value_owned(value)
 
+
 async def ack_current_consumer_entry(
     redis: Any, stream_key: str, group: str, entry_id: Any
 ) -> int:
