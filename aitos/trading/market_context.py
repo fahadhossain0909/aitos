@@ -324,9 +324,7 @@ async def handle_position_market_event(
                     value is not None
                     and (
                         value > event_source_time
-                        or (
-                            event_source_time - value
-                        ).total_seconds()
+                        or (event_source_time - value).total_seconds()
                         > POSITION_CONTEXT_MAX_SOURCE_AGE_SECONDS
                     )
                     for value in snapshot_source_times
