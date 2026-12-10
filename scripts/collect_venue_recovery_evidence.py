@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -137,6 +138,39 @@ def _fetch_health(url: str, timeout: float) -> dict[str, Any]:
     return payload
 
 
+
+def _recovery_latency_blockers(
+    venue: str, label: str, metrics: dict[str, Any]
+) -> list[str]:
+    count = int(metrics.get("count", 0))
+    if count <= 0:
+        return []
+    if "p50_ms" in metrics:
+        keys = ("p50_ms", "p95_ms", "p99_ms", "max_ms")
+    else:
+        keys = ("p50_seconds", "p95_seconds", "p99_seconds", "max_seconds")
+    values = []
+    for key in keys:
+        value = metrics.get(key)
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return [
+                f"{venue}: {label} recovery latency is missing {key} "
+                f"for {count} samples"
+            ]
+        if not math.isfinite(numeric) or numeric < 0:
+            return [
+                f"{venue}: {label} recovery latency has invalid {key}={value!r}"
+            ]
+        values.append(numeric)
+    if values != sorted(values):
+        return [
+            f"{venue}: {label} recovery latency percentiles are not monotonic"
+        ]
+    return []
+
+
 def collect(
     targets: dict[str, str],
     *,
@@ -210,6 +244,18 @@ def collect(
                 f"{venue}: observed {max_resyncs} post-reconnect snapshot resyncs; "
                 f"requires {minimum_resyncs}"
             )
+        latency_by_stream = latest.get(
+            "recovery_latency_by_stream",
+            latest.get("recovery_latency_by_symbol", {}),
+        )
+        if isinstance(latency_by_stream, dict):
+            for stream_name, latency in latency_by_stream.items():
+                if isinstance(latency, dict):
+                    blockers.extend(
+                        _recovery_latency_blockers(
+                            venue, str(stream_name), latency
+                        )
+                    )
         if errors[venue]:
             blockers.append(f"{venue}: {len(errors[venue])} health polling errors")
 

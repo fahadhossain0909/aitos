@@ -67,6 +67,7 @@ class ManagedStreamSet:
         self._queue_wait_percentiles: dict[str, float | None] = {
             "queue_wait_p50_ms": None,
             "queue_wait_p95_ms": None,
+            "queue_wait_p99_ms": None,
         }
         self._publish_queue_stats()
         self._task = asyncio.create_task(
@@ -107,6 +108,7 @@ class ManagedStreamSet:
         stats["queue_wait_max_ms"] = round(
             float(stats.get("queue_wait_max_ms", 0.0)), 3
         )
+        stats["queue_wait_sample_count"] = len(self._queue_wait_samples_ms)
         if count and (
             self._queue_wait_percentiles_updated_at == 0
             or count - self._queue_wait_percentiles_updated_at >= 64
@@ -120,6 +122,10 @@ class ManagedStreamSet:
                     ),
                     "queue_wait_p95_ms": round(
                         ordered_waits[int((len(ordered_waits) - 1) * 0.95 + 0.5)],
+                        3,
+                    ),
+                    "queue_wait_p99_ms": round(
+                        ordered_waits[int((len(ordered_waits) - 1) * 0.99 + 0.5)],
                         3,
                     ),
                 }
@@ -401,6 +407,7 @@ class ManagedOrderBookStream:
                 "count": len(ordered),
                 "p50_ms": percentile(0.50),
                 "p95_ms": percentile(0.95),
+                "p99_ms": percentile(0.99),
                 "max_ms": round(ordered[-1], 3),
             },
         }
@@ -425,6 +432,7 @@ class ManagedOrderBookStream:
                         "count": 0,
                         "p50_ms": None,
                         "p95_ms": None,
+                        "p99_ms": None,
                         "max_ms": None,
                     },
                     "pending": True,

@@ -329,6 +329,7 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                 "count": len(values),
                 "p50_seconds": percentile(0.50),
                 "p95_seconds": percentile(0.95),
+                "p99_seconds": percentile(0.99),
                 "max_seconds": round(values[-1], 4) if values else None,
             }
             snapshots[name] = snapshot
@@ -353,12 +354,13 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
     @staticmethod
     def _latency_summary(samples: deque[float]) -> dict[str, float | int | None]:
         if not samples:
-            return {"count": 0, "p50_ms": None, "p95_ms": None, "max_ms": None}
+            return {"count": 0, "p50_ms": None, "p95_ms": None, "p99_ms": None, "max_ms": None}
         ordered = sorted(samples)
         return {
             "count": len(ordered),
             "p50_ms": round(ordered[int((len(ordered) - 1) * 0.50)], 3),
             "p95_ms": round(ordered[int((len(ordered) - 1) * 0.95)], 3),
+            "p99_ms": round(ordered[int((len(ordered) - 1) * 0.99)], 3),
             "max_ms": round(ordered[-1], 3),
         }
 

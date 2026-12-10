@@ -96,6 +96,8 @@ async def test_book_stream_waits_for_snapshot_after_initial_connect_and_reconnec
     assert evidence["recovery_latency"]["count"] == 1
     assert evidence["recovery_latency"]["p50_seconds"] >= 0
     assert evidence["recovery_latency"]["p95_seconds"] >= 0
+    assert evidence["recovery_latency"]["p99_seconds"] >= 0
+    assert evidence["recovery_latency"]["max_seconds"] >= 0
 
 
 @pytest.mark.asyncio

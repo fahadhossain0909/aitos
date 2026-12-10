@@ -49,6 +49,8 @@ async def test_managed_queue_reports_overflow_and_every_discard(monkeypatch):
     assert stats["queue_wait_max_ms"] >= 0
     assert stats["queue_wait_p50_ms"] >= 0
     assert stats["queue_wait_p95_ms"] >= 0
+    assert stats["queue_wait_p99_ms"] >= 0
+    assert stats["queue_wait_sample_count"] == 1
     await stream._queue.join()
 
     await stream.aclose()
@@ -117,6 +119,8 @@ async def test_managed_orderbook_reports_reconnect_recovery_and_sequence_gap_met
     assert recovery["recovery_latency"]["count"] == 1
     assert recovery["recovery_latency"]["p50_ms"] >= 10
     assert recovery["recovery_latency"]["p95_ms"] >= 10
+    assert recovery["recovery_latency"]["p99_ms"] >= 10
+    assert recovery["recovery_latency"]["max_ms"] >= 10
     assert recovery["pending"] is False
     assert snapshot["books"] == {}
     await stream.aclose()

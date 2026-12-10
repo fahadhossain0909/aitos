@@ -31,6 +31,7 @@ def test_bybit_and_okx_recovery_collector_requires_post_reconnect_snapshot():
                                     "count": 2,
                                     "p50_seconds": 0.4,
                                     "p95_seconds": 0.8,
+                                    "p99_seconds": 0.85,
                                     "max_seconds": 0.9,
                                 },
                             },
@@ -44,6 +45,7 @@ def test_bybit_and_okx_recovery_collector_requires_post_reconnect_snapshot():
                                     "count": 1,
                                     "p50_seconds": 0.5,
                                     "p95_seconds": 0.5,
+                                    "p99_seconds": 0.5,
                                     "max_seconds": 0.5,
                                 },
                             },
@@ -73,6 +75,7 @@ def test_binance_recovery_collector_uses_per_symbol_recovery_and_book_evidence()
                                 "count": 2,
                                 "p50_ms": 120.0,
                                 "p95_ms": 180.0,
+                                "p99_ms": 185.0,
                                 "max_ms": 190.0,
                             },
                         }
@@ -94,6 +97,26 @@ def test_binance_recovery_collector_uses_per_symbol_recovery_and_book_evidence()
     assert metrics["sequence_resync_after_reconnect_successes"] == 2
     assert metrics["sequence_resync_failures"] == 1
     assert metrics["sequence_gap_count"] == 1
+
+
+
+def test_recovery_collector_blocks_missing_p99_for_observed_samples():
+    from scripts.collect_venue_recovery_evidence import _recovery_latency_blockers
+
+    blockers = _recovery_latency_blockers(
+        "bybit",
+        "_parse_book",
+        {
+            "count": 4,
+            "p50_seconds": 0.1,
+            "p95_seconds": 0.2,
+            "max_seconds": 0.3,
+        },
+    )
+
+    assert len(blockers) == 1
+    assert "p99_seconds" in blockers[0]
+
 
 
 def test_collector_blocks_missing_recovery_and_resync_evidence(monkeypatch):
