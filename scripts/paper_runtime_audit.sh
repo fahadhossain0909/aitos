@@ -338,6 +338,7 @@ WORKER_CPU_PROFILE_DIR="$CPU_PROFILE_ROOT/scanner-workers"
 mkdir -p "$WORKER_CPU_PROFILE_DIR"
 if docker cp aitos-paper:/tmp/aitos-cpu-profile.pstats "$MAIN_CPU_PROFILE" >/dev/null 2>&1; then
   echo "Main runtime CPU profile copied: $MAIN_CPU_PROFILE"
+  docker cp aitos-paper:/tmp/aitos-cpu-profile.pstats.json "$MAIN_CPU_PROFILE.json" >/dev/null 2>&1 || true
 else
   echo "BLOCKER: main runtime CPU profile was not produced by the paper container."
 fi
