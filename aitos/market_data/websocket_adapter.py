@@ -19,6 +19,7 @@ from .adapter import CanonicalMarketDataAdapter
 from .contracts import MarketEvent
 
 logger = get_logger("aitos.market_data.websocket")
+RECONNECT_STABLE_SECONDS = 30.0
 Connect = Callable[[str], Awaitable[Any]]
 ParserResult = MarketEvent | list[MarketEvent] | None
 
@@ -109,6 +110,7 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
         while True:
             heartbeat_task: asyncio.Task | None = None
             lifetime_task: asyncio.Task | None = None
+            connected_at: float | None = None
             try:
                 logger.info(
                     "opening canonical websocket",
@@ -121,6 +123,7 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                 )
                 state["connection_attempts"] = int(state["connection_attempts"]) + 1
                 async with self._connect(self.websocket_url) as ws:
+                    connected_at = time.monotonic()
                     await ws.send(json.dumps(subscribe_message))
                     if stream_key == "_parse_book":
                         state["sequence_resync_pending"] = True
@@ -141,7 +144,6 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                         heartbeat_task = asyncio.create_task(self._heartbeat(ws))
                     if self.max_connection_lifetime_seconds is not None:
                         lifetime_task = asyncio.create_task(self._lifetime_guard(ws))
-                    backoff = 1.0
                     async for raw in ws:
                         # OKX uses text control frames such as "pong". They
                         # are transport/control messages, not market events.
@@ -263,6 +265,10 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                         for event in publishable:
                             state["ever_received_event"] = True
                             yield event
+                    # A clean WebSocket close ends async iteration without an
+                    # exception. Treat it as a disconnect so reconnects cannot
+                    # spin in a tight loop without backoff.
+                    raise ConnectionError("canonical websocket stream closed")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -277,6 +283,11 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                     )
                 if stream_key == "_parse_book":
                     state["sequence_resync_pending"] = True
+                if (
+                    connected_at is not None
+                    and time.monotonic() - connected_at >= RECONNECT_STABLE_SECONDS
+                ):
+                    backoff = 1.0
                 logger.warning(
                     "canonical websocket disconnected; reconnecting",
                     extra={
