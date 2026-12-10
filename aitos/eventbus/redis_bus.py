@@ -1045,9 +1045,7 @@ class EventBus(AITOSModule):
                 ack_current_consumer_entry,
             )
 
-            await ack_current_consumer_entry(
-                self._redis, stream_key, group, entry_id
-            )
+            await ack_current_consumer_entry(self._redis, stream_key, group, entry_id)
         except BaseException:
             self._consumer_ack_samples_ms.append(
                 (time.perf_counter() - ack_started) * 1000.0
