@@ -74,3 +74,55 @@ def test_trade_stream_connection_bound_for_large_universe():
         len(shard) <= binance_module.BINANCE_MAX_STREAMS_PER_CONNECTION
         for shard in shards
     )
+
+@pytest.mark.asyncio
+async def test_binance_short_lived_handshakes_keep_exponential_backoff(monkeypatch):
+    import json
+
+    import aitos.exchange.binance as binance_module
+
+    class _Socket:
+        def __init__(self, trade_id):
+            self.trade_id = trade_id
+
+        async def recv(self):
+            if self.trade_id is None:
+                raise RuntimeError("injected short-lived disconnect")
+            trade_id, self.trade_id = self.trade_id, None
+            return json.dumps(_agg_payload("BTCUSDT", trade_id))
+
+    class _Context:
+        def __init__(self, socket):
+            self.socket = socket
+
+        async def __aenter__(self):
+            return self.socket
+
+        async def __aexit__(self, *_args):
+            return None
+
+    contexts = [_Context(_Socket(i)) for i in (1, 2, 3)]
+    adapter = BinanceFuturesAdapter(
+        ws_connector=lambda _url: contexts.pop(0)
+    )
+    delays = []
+
+    async def record_sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(binance_module.asyncio, "sleep", record_sleep)
+    monkeypatch.setattr(binance_module.time, "monotonic", lambda: 100.0)
+    stream = adapter._connect_raw(
+        "wss://example.invalid/stream",
+        "btcusdt@aggTrade",
+        emit_reconnect=False,
+    )
+
+    first = await anext(stream)
+    second = await anext(stream)
+    third = await anext(stream)
+    await stream.aclose()
+
+    assert [item[0]["a"] for item in (first, second, third)] == [1, 2, 3]
+    assert delays == [1.0, 2.0]
+
