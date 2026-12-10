@@ -29,7 +29,6 @@ def _captured_trades():
     return capture, [TradeTick.from_dict(event) for event in events]
 
 
-
 def _unique_repeated_trades(trades, count):
     """Repeat fixture values as distinct, ordered exchange trade events."""
     first_timestamp = trades[0].timestamp
