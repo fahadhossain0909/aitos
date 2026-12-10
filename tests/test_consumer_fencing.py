@@ -154,4 +154,3 @@ async def test_old_handler_context_cannot_inherit_reacquired_lease_epoch():
     finally:
         reset_consumer_lease(context_token)
         await lease.release()
-
