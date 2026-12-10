@@ -177,7 +177,9 @@ class _WSReceiveProxy:
             "stream": stream,
             "exchange_event_ms": event_number,
             "received_at_ms": round(received_at_ms, 3),
-            "source_age_ms": round(source_age_ms, 3) if source_age_ms is not None else None,
+            "source_age_ms": (
+                round(source_age_ms, 3) if source_age_ms is not None else None
+            ),
             "receive_wait_ms": round(wait_ms, 3),
             "bytes": size,
         }
@@ -202,7 +204,6 @@ class _WSReceiveProxy:
         started = time.perf_counter()
         message = await self._websocket.__anext__()
         return self._record_message(message, started)
-
 
 
 class _WSContextProxy:
@@ -244,9 +245,7 @@ def _install_binance() -> None:
 
         @wraps(connector)
         def observed_connector(*connector_args: Any, **connector_kwargs: Any):
-            return _WSContextProxy(
-                connector(*connector_args, **connector_kwargs), self
-            )
+            return _WSContextProxy(connector(*connector_args, **connector_kwargs), self)
 
         self._ws_connector = observed_connector
         self._pipeline_stage_ws_connector_wrapped = True

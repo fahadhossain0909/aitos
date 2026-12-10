@@ -40,7 +40,6 @@ async def test_websocket_receive_proxy_instruments_recv_method():
     assert adapter._e2e_ws_recent[-1]["trace_id"] == "md:BTCUSDT:123"
 
 
-
 def test_install_wraps_binance_adapter_connector():
     from aitos.exchange.binance import BinanceFuturesAdapter
 
@@ -55,7 +54,10 @@ def test_install_wraps_binance_adapter_connector():
     adapter = BinanceFuturesAdapter(ws_connector=lambda url: FakeContext())
 
     assert adapter._pipeline_stage_ws_connector_wrapped is True
-    assert adapter._ws_connector("wss://example.invalid") .__class__.__name__ == "_WSContextProxy"
+    assert (
+        adapter._ws_connector("wss://example.invalid").__class__.__name__
+        == "_WSContextProxy"
+    )
 
 
 def test_binance_transport_snapshot_exposes_receive_percentiles():
@@ -75,7 +77,6 @@ def test_binance_transport_snapshot_exposes_receive_percentiles():
     assert snapshot["e2e_recent"][0]["trace_id"] == "md:BTCUSDT:1"
     assert snapshot["e2e_receive_percentiles"]["source_age_ms"]["p99"] == 40.0
     assert snapshot["e2e_receive_percentiles"]["receive_wait_ms"]["max"] == 4.0
-
 
 
 def test_pipeline_stage_install_is_idempotent_and_wires_live_state():

@@ -361,7 +361,6 @@ def _latency_distribution_complete(stats: Any) -> bool:
     return values == sorted(values)
 
 
-
 def _check_ws_receive_telemetry(
     ingestion: dict[str, Any], blockers: list[str], notes: list[str]
 ) -> None:
@@ -1071,12 +1070,18 @@ def main() -> int:
             print("CPU PROFILE: " + json.dumps(profile, sort_keys=True))
             if args.require_cpu_profile:
                 if profile["total_calls"] <= 0 or profile["total_cpu_seconds"] <= 0:
-                    blockers.append("main runtime CPU profile contains no measured CPU work")
+                    blockers.append(
+                        "main runtime CPU profile contains no measured CPU work"
+                    )
                 metadata = profile.get("window_metadata")
                 if not isinstance(metadata, dict):
-                    blockers.append("main runtime CPU profile is missing bounded-window metadata")
+                    blockers.append(
+                        "main runtime CPU profile is missing bounded-window metadata"
+                    )
                 elif float(metadata.get("profile_duration_seconds", 0)) < 5:
-                    blockers.append("main runtime CPU profile window captured fewer than 5 seconds")
+                    blockers.append(
+                        "main runtime CPU profile window captured fewer than 5 seconds"
+                    )
     if args.runtime_callgraph is None:
         if args.require_runtime_callgraph:
             blockers.append("runtime callgraph is required but was not supplied")
@@ -1091,9 +1096,13 @@ def main() -> int:
                 if runtime_graph["unique_edge_count"] <= 0:
                     blockers.append("runtime callgraph contains no dynamic call edges")
                 if runtime_graph["capture_duration_seconds"] <= 0:
-                    blockers.append("runtime callgraph has no measured capture duration")
+                    blockers.append(
+                        "runtime callgraph has no measured capture duration"
+                    )
                 if not runtime_graph["snapshot"]:
-                    blockers.append("runtime callgraph was not flushed during the running process")
+                    blockers.append(
+                        "runtime callgraph was not flushed during the running process"
+                    )
     if args.scanner_worker_profile_dir is None:
         if args.require_scanner_worker_profile:
             blockers.append("scanner worker CPU profile directory is required")

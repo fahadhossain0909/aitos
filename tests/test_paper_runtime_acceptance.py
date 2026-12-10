@@ -260,7 +260,10 @@ def test_acceptance_requires_exchange_websocket_receive_percentiles():
         require_ws_receive_telemetry=True,
     )
 
-    assert any("missing Binance websocket receive-stage telemetry" in item for item in blockers)
+    assert any(
+        "missing Binance websocket receive-stage telemetry" in item
+        for item in blockers
+    )
 
 
 
