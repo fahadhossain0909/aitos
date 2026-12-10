@@ -618,4 +618,3 @@ async def test_live_state_handlers_check_consumer_fence_once_per_mutation(monkey
     assert len(checks) == 1
     await cache.accept_live_order_book(book)
     assert len(checks) == 2
-
