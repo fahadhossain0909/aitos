@@ -8,7 +8,6 @@ processing, and Redis backpressure.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import time
 from collections import defaultdict, deque
@@ -224,16 +223,6 @@ class _WSContextProxy:
         return await self._context.__aexit__(exc_type, exc, tb)
 
 
-def _install_pipeline() -> None:
-    global _INSTALLED
-    if _INSTALLED:
-        return
-    _INSTALLED = True
-    _install_binance()
-    _install_eventbus()
-    _install_live_state()
-
-
 def _install_binance() -> None:
     """Wrap the adapter's actual recv() path, not only async iteration."""
     from aitos.exchange.binance import BinanceFuturesAdapter
@@ -330,31 +319,3 @@ def _install_live_state_real() -> None:
 
     cls.on_trade = on_trade
 
-
-async def _watchdog(eventbus: Any) -> None:
-    """Record scheduler stalls; a large value means application code did not yield."""
-    loop = asyncio.get_running_loop()
-    interval = 1.0
-    while True:
-        expected = loop.time() + interval
-        await asyncio.sleep(interval)
-        lag = max(0.0, (loop.time() - expected) * 1000)
-        eventbus._e2e_loop_samples = getattr(eventbus, "_e2e_loop_samples", 0) + 1
-        eventbus._e2e_loop_lag_ms = lag
-        eventbus._e2e_loop_lag_max_ms = max(
-            getattr(eventbus, "_e2e_loop_lag_max_ms", 0.0), lag
-        )
-        if lag >= 100:
-            _logger().warning(
-                "event-loop scheduling lag",
-                extra={
-                    "aitos_extra": {
-                        "stage": "event_loop",
-                        "lag_ms": round(lag, 3),
-                        "cgroup_cpu": _cgroup_stats(),
-                    }
-                },
-            )
-
-
-__all__ = ["install"]
