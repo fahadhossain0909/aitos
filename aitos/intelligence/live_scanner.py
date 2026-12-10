@@ -549,6 +549,7 @@ class LiveScannerCache:
         if state.trades and trade.trade_id <= state.trades[-1].trade_id:
             state.duplicate_trade_rejections += 1
             return
+        await assert_current_consumer_fence()
         state.trades.append(trade)
         state.order_flow.ingest(trade)
         state.trade_depth_matcher.add_trade(trade)
@@ -658,6 +659,7 @@ class LiveScannerCache:
                 != state.order_book.last_update_id
             )
         )
+        await assert_current_consumer_fence()
         if depth_sequence_gap:
             state.depth_event_history.clear()
             state.trade_depth_matcher.reset()
