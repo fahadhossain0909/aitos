@@ -15,8 +15,8 @@ from aitos.intelligence.scanner_cpu import (
     compute_scanner_market_features,
     get_scanner_cpu_executor,
     run_scanner_cpu,
-    warm_scanner_cpu_executor,
     shutdown_scanner_cpu_executor,
+    warm_scanner_cpu_executor,
 )
 from aitos.models.market import Kline, TradeSide, TradeTick
 
