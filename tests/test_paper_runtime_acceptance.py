@@ -9,8 +9,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from paper_runtime_acceptance import (  # noqa: E402
     _cpu_profile_summary,
-    _scanner_worker_cpu_profile_summary,
     _runtime_callgraph_summary,
+    _scanner_worker_cpu_profile_summary,
     _stack_summary,
     evaluate,
 )
