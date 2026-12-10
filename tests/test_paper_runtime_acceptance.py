@@ -231,6 +231,21 @@ def test_acceptance_blocks_missing_p99_in_latency_distribution():
 
 
 
+
+def test_acceptance_requires_synchronized_host_clock_for_exchange_age():
+    blockers, _ = evaluate(
+        _healthy_payload(),
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        require_ntp_sync=True,
+        ntp_synchronized="no",
+    )
+
+    assert any("host NTP synchronization is not confirmed" in item for item in blockers)
+
+
+
 def test_acceptance_requires_exchange_websocket_receive_percentiles():
     health = _healthy_payload()
     del health["modules"][0]["details"]["canonical_market_data"]["transport"][

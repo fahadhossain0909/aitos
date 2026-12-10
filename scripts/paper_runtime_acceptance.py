@@ -449,9 +449,18 @@ def evaluate(
     stack_summary: dict[str, Any] | None = None,
     require_clickhouse_server_latency: bool = False,
     require_ws_receive_telemetry: bool = False,
+    require_ntp_sync: bool = False,
+    ntp_synchronized: str = "unknown",
 ) -> tuple[list[str], list[str]]:
     blockers: list[str] = []
     notes: list[str] = []
+    ntp_state = str(ntp_synchronized).strip().lower()
+    if require_ntp_sync and ntp_state not in {"yes", "true", "1"}:
+        blockers.append(
+            f"host NTP synchronization is not confirmed (NTPSynchronized={ntp_state})"
+        )
+    elif ntp_state in {"yes", "true", "1"}:
+        notes.append("host_ntp_synchronized=yes")
     if health.get("status") != "healthy":
         blockers.append(
             f"health endpoint reports {health.get('status', 'missing')!r}; "
@@ -1019,6 +1028,8 @@ def main() -> int:
     parser.add_argument("--require-scanner-worker-profile", action="store_true")
     parser.add_argument("--require-clickhouse-server-latency", action="store_true")
     parser.add_argument("--require-ws-receive-telemetry", action="store_true")
+    parser.add_argument("--ntp-synchronized", default="unknown")
+    parser.add_argument("--require-ntp-sync", action="store_true")
     parser.add_argument("--runtime-callgraph", type=Path)
     parser.add_argument("--require-runtime-callgraph", action="store_true")
     args = parser.parse_args()
@@ -1042,6 +1053,8 @@ def main() -> int:
         stack_summary=_stack_summary(args.runtime_log),
         require_clickhouse_server_latency=args.require_clickhouse_server_latency,
         require_ws_receive_telemetry=args.require_ws_receive_telemetry,
+        require_ntp_sync=args.require_ntp_sync,
+        ntp_synchronized=args.ntp_synchronized,
     )
     if redis_error:
         blockers.append(f"Redis consumer-group telemetry unavailable: {redis_error}")

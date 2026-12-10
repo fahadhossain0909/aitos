@@ -37,6 +37,8 @@ def test_staging_runtime_audit_requires_main_and_worker_cpu_profiles():
     assert "--require-scanner-worker-profile" in audit
     assert "--require-clickhouse-server-latency" in audit
     assert "--require-ws-receive-telemetry" in audit
+    assert "timedatectl show -p NTPSynchronized" in audit
+    assert "--require-ntp-sync" in audit
     assert "scp -r" in workflow
     assert "aitos-staging-audit/cpu-profile" in workflow
 
