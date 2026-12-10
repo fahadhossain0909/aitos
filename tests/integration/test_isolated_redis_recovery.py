@@ -646,7 +646,9 @@ async def test_separate_os_processes_preserve_eventbus_stateful_group_order(
         assert first.exitcode == 0
         assert second.exitcode == 0
         order = await isolated_redis.client.lrange(order_key, 0, -1)
-        order = [value.decode() if isinstance(value, bytes) else value for value in order]
+        order = [
+            value.decode() if isinstance(value, bytes) else value for value in order
+        ]
         assert order == ["first", "second"]
     finally:
         release_first.set()
