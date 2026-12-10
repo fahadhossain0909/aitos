@@ -300,6 +300,47 @@ def _check_latency(
 
 
 
+
+def _record_latency_distribution(
+    blockers: list[str],
+    notes: list[str],
+    label: str,
+    stats: Any,
+    *,
+    millisecond_suffix: bool,
+) -> None:
+    if not isinstance(stats, dict):
+        blockers.append(f"missing {label} p50/p95/p99/max latency distribution")
+        return
+    try:
+        sample_count = int(stats.get("count", stats.get("sample_count", 0)) or 0)
+    except (TypeError, ValueError):
+        sample_count = 0
+    if sample_count <= 0:
+        blockers.append(f"{label} latency distribution has no samples")
+        return
+    suffix = "_ms" if millisecond_suffix else ""
+    keys = tuple(f"{name}{suffix}" for name in ("p50", "p95", "p99", "max"))
+    values = []
+    for key in keys:
+        value = stats.get(key)
+        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            blockers.append(f"{label} latency distribution is missing {key}")
+            return
+        if float(value) < 0:
+            blockers.append(f"{label} latency distribution has negative {key}")
+            return
+        values.append(float(value))
+    if values != sorted(values):
+        blockers.append(f"{label} p50/p95/p99/max latency values are not monotonic")
+        return
+    notes.append(
+        f"{label}_distribution p50={values[0]:.3f} p95={values[1]:.3f} "
+        f"p99={values[2]:.3f} max={values[3]:.3f} samples={sample_count}"
+    )
+
+
+
 def _latency_distribution_complete(stats: Any) -> bool:
     if not isinstance(stats, dict):
         return False
@@ -680,6 +721,9 @@ def evaluate(
     contention_loop = (
         contention.get("event_loop", {}) if isinstance(contention, dict) else {}
     )
+    _record_latency_distribution(
+        blockers, notes, "event-loop", contention_loop, millisecond_suffix=True
+    )
     _check_latency(blockers, notes, "event-loop", contention_loop, max_event_loop_p95)
     _check_latency(
         blockers,
@@ -693,6 +737,20 @@ def evaluate(
     publisher = event_bus.get("publisher", {})
     if not isinstance(publisher, dict):
         publisher = {}
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "Redis publisher",
+        publisher.get("total_latency"),
+        millisecond_suffix=False,
+    )
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "Redis execute",
+        publisher.get("redis_execute_latency"),
+        millisecond_suffix=False,
+    )
     _check_latency(
         blockers,
         notes,
@@ -713,6 +771,27 @@ def evaluate(
     consumer = event_bus.get("consumer", {})
     if not isinstance(consumer, dict):
         consumer = {}
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "EventBus consumer read",
+        consumer.get("read_latency"),
+        millisecond_suffix=False,
+    )
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "EventBus handler",
+        consumer.get("handler_latency"),
+        millisecond_suffix=False,
+    )
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "EventBus durable ACK",
+        consumer.get("ack_latency"),
+        millisecond_suffix=False,
+    )
     _check_latency(
         blockers,
         notes,
@@ -759,6 +838,20 @@ def evaluate(
     persistence = ingestion.get("canonical_persistence", {})
     if not isinstance(persistence, dict):
         persistence = {}
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "canonical persistence queue",
+        persistence.get("queue_wait"),
+        millisecond_suffix=True,
+    )
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "canonical persistence batch",
+        persistence.get("batch_write"),
+        millisecond_suffix=True,
+    )
     _check_latency(
         blockers,
         notes,
@@ -776,6 +869,25 @@ def evaluate(
     table_latency = persistence.get("table_write_latency", {})
     if not isinstance(table_latency, dict):
         table_latency = {}
+    for table_name, table_stats in table_latency.items():
+        _record_latency_distribution(
+            blockers,
+            notes,
+            f"persistence {table_name}",
+            table_stats,
+            millisecond_suffix=True,
+        )
+    repository_insert_latency = persistence.get("repository_insert_round_trip", {})
+    if isinstance(repository_insert_latency, dict):
+        for table_name, table_stats in repository_insert_latency.items():
+            if isinstance(table_stats, dict) and int(table_stats.get("count", 0) or 0) > 0:
+                _record_latency_distribution(
+                    blockers,
+                    notes,
+                    f"repository insert {table_name}",
+                    table_stats,
+                    millisecond_suffix=True,
+                )
     _check_latency(
         blockers,
         notes,
@@ -804,6 +916,14 @@ def evaluate(
     analytics_tables = analytics_persistence.get("table_write_latency", {})
     if not isinstance(analytics_tables, dict):
         analytics_tables = {}
+    for table_name, table_stats in analytics_tables.items():
+        _record_latency_distribution(
+            blockers,
+            notes,
+            f"analytics {table_name}",
+            table_stats,
+            millisecond_suffix=True,
+        )
     _check_latency(
         blockers,
         notes,
@@ -826,12 +946,17 @@ def evaluate(
         ("market.book.snapshot", max_book_handler_p95, "book-handler"),
         ("market.trade", max_trade_handler_p95, "trade-handler"),
     ):
-        p95 = _percentile(by_topic[topic], 0.95)
-        if p95 is None:
-            blockers.append(f"missing recent {label} latency samples")
+        values = by_topic[topic]
+        p50 = _percentile(values, 0.50)
+        p95 = _percentile(values, 0.95)
+        p99 = _percentile(values, 0.99)
+        if p50 is None or p95 is None or p99 is None:
+            blockers.append(f"missing recent {label} p50/p95/p99/max latency samples")
         else:
+            maximum = max(values)
             notes.append(
-                f"{label}_recent_p95_ms={p95:.1f} " f"samples={len(by_topic[topic])}"
+                f"{label}_recent p50={p50:.1f}ms p95={p95:.1f}ms "
+                f"p99={p99:.1f}ms max={maximum:.1f}ms samples={len(values)}"
             )
             if p95 > threshold:
                 blockers.append(f"{label} p95 {p95:.1f}ms exceeds {threshold:.1f}ms")
