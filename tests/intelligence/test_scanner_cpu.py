@@ -372,7 +372,6 @@ async def test_cpu_slot_is_released_when_executor_setup_fails(monkeypatch):
     assert slot._value == available_before
 
 
-
 @pytest.mark.asyncio
 async def test_spawned_worker_writes_bounded_function_level_cpu_profile(
     tmp_path, monkeypatch
@@ -394,7 +393,6 @@ async def test_spawned_worker_writes_bounded_function_level_cpu_profile(
     assert len(profiles) == 1
     stats = pstats.Stats(str(profiles[0]))
     assert any(function == "_busy_cpu_kernel" for _, _, function in stats.stats)
-
 
 
 def test_scanner_cpu_worker_budget_honors_staging_environment_override(monkeypatch):

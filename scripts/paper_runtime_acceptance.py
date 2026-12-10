@@ -156,9 +156,7 @@ def _scanner_worker_cpu_profile_summary(
     for path in paths[1:]:
         stats.add(str(path))
     worker_pids = {
-        path.name.split("-")[2]
-        for path in paths
-        if len(path.name.split("-")) >= 4
+        path.name.split("-")[2] for path in paths if len(path.name.split("-")) >= 4
     }
     report = _profile_stats_summary(
         stats,

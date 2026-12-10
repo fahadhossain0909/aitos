@@ -14,14 +14,9 @@ def test_staging_deployment_reserves_cpu_headroom_for_scanner_runtime():
     assert "AITOS_SCANNER_CPU_WORKERS=1" in script
 
 
-
 def test_staging_runtime_audit_requires_main_and_worker_cpu_profiles():
-    deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(
-        encoding="utf-8"
-    )
-    audit = (ROOT / "scripts" / "paper_runtime_audit.sh").read_text(
-        encoding="utf-8"
-    )
+    deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
+    audit = (ROOT / "scripts" / "paper_runtime_audit.sh").read_text(encoding="utf-8")
     workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
         encoding="utf-8"
     )
@@ -35,7 +30,6 @@ def test_staging_runtime_audit_requires_main_and_worker_cpu_profiles():
     assert "--require-scanner-worker-profile" in audit
     assert "scp -r" in workflow
     assert "aitos-staging-audit/cpu-profile" in workflow
-
 
 
 def test_staging_rollback_preflight_requires_immutable_image_and_explicit_degraded_override():

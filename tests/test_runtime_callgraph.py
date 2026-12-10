@@ -60,7 +60,6 @@ def test_run_profiled_writes_cpu_and_runtime_call_edge_artifacts(tmp_path):
     assert report["unique_edge_count"] > 0
 
 
-
 def test_run_profiled_writes_bounded_cpu_profile_window_and_keeps_callgraph(
     tmp_path, monkeypatch
 ):
@@ -88,7 +87,6 @@ def test_run_profiled_writes_bounded_cpu_profile_window_and_keeps_callgraph(
     assert metadata["profile_duration_seconds"] > 0
     report = json.loads(callgraph.read_text(encoding="utf-8"))
     assert any(edge["callee"].endswith("leaf") for edge in report["edges"])
-
 
 
 def test_runtime_callgraph_records_async_task_and_thread_identity(tmp_path):

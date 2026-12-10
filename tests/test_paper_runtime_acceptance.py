@@ -290,7 +290,6 @@ def test_acceptance_requires_stall_stack_when_event_loop_lag_is_high(monkeypatch
     assert any("no faulthandler stall-stack samples" in item for item in blockers)
 
 
-
 def test_scanner_worker_cpu_profile_summary_merges_process_samples(tmp_path):
     def profiled_worker_work():
         return sum(range(10_000))
@@ -306,10 +305,7 @@ def test_scanner_worker_cpu_profile_summary_merges_process_samples(tmp_path):
 
     assert report["sample_count"] == 2
     assert report["worker_process_count"] == 1
-    assert any(
-        item["function"] == "profiled_worker_work"
-        for item in report["top_functions"]
-    )
+    assert any(item["function"] == "profiled_worker_work" for item in report["top_functions"])
 
 
 
