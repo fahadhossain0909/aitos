@@ -317,4 +317,3 @@ def _install_live_state_real() -> None:
         return result
 
     cls.on_trade = on_trade
-
