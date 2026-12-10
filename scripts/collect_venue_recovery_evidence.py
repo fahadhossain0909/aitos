@@ -138,7 +138,6 @@ def _fetch_health(url: str, timeout: float) -> dict[str, Any]:
     return payload
 
 
-
 def _recovery_latency_blockers(
     venue: str, label: str, metrics: dict[str, Any]
 ) -> list[str]:
@@ -160,14 +159,10 @@ def _recovery_latency_blockers(
                 f"for {count} samples"
             ]
         if not math.isfinite(numeric) or numeric < 0:
-            return [
-                f"{venue}: {label} recovery latency has invalid {key}={value!r}"
-            ]
+            return [f"{venue}: {label} recovery latency has invalid {key}={value!r}"]
         values.append(numeric)
     if values != sorted(values):
-        return [
-            f"{venue}: {label} recovery latency percentiles are not monotonic"
-        ]
+        return [f"{venue}: {label} recovery latency percentiles are not monotonic"]
     return []
 
 
@@ -252,9 +247,7 @@ def collect(
             for stream_name, latency in latency_by_stream.items():
                 if isinstance(latency, dict):
                     blockers.extend(
-                        _recovery_latency_blockers(
-                            venue, str(stream_name), latency
-                        )
+                        _recovery_latency_blockers(venue, str(stream_name), latency)
                     )
         if errors[venue]:
             blockers.append(f"{venue}: {len(errors[venue])} health polling errors")

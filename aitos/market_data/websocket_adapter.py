@@ -355,7 +355,13 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
     @staticmethod
     def _latency_summary(samples: deque[float]) -> dict[str, float | int | None]:
         if not samples:
-            return {"count": 0, "p50_ms": None, "p95_ms": None, "p99_ms": None, "max_ms": None}
+            return {
+                "count": 0,
+                "p50_ms": None,
+                "p95_ms": None,
+                "p99_ms": None,
+                "max_ms": None,
+            }
         ordered = sorted(samples)
         return {
             "count": len(ordered),

@@ -99,7 +99,6 @@ def test_binance_recovery_collector_uses_per_symbol_recovery_and_book_evidence()
     assert metrics["sequence_gap_count"] == 1
 
 
-
 def test_recovery_collector_blocks_missing_p99_for_observed_samples():
     from scripts.collect_venue_recovery_evidence import _recovery_latency_blockers
 
@@ -116,7 +115,6 @@ def test_recovery_collector_blocks_missing_p99_for_observed_samples():
 
     assert len(blockers) == 1
     assert "p99_seconds" in blockers[0]
-
 
 
 def test_collector_blocks_missing_recovery_and_resync_evidence(monkeypatch):
