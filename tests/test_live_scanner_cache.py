@@ -595,6 +595,7 @@ async def test_live_scanner_rejects_canonical_state_mutation_after_lease_loss():
         reset_consumer_lease(context_token)
         await lease.release()
 
+
 @pytest.mark.asyncio
 async def test_live_state_handlers_check_consumer_fence_once_per_mutation(monkeypatch):
     import aitos.intelligence.live_scanner as live_scanner
