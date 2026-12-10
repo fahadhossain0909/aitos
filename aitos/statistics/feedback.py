@@ -235,18 +235,25 @@ class AStatFeedbackLoop(AITOSModule):
 
     async def shutdown(self, grace_period_seconds: float = 30.0) -> None:
         subscriptions, self._subscriptions = self._subscriptions, []
-        tasks = []
+        unsubscribe = getattr(self._event_bus, "unsubscribe", None)
         for subscription in subscriptions:
+            if callable(unsubscribe):
+                await unsubscribe(
+                    subscription,
+                    grace_period_seconds=min(max(0.0, grace_period_seconds), 2.0),
+                )
+                continue
             subscription.cancel()
-            # Cancellation is cooperative: a Redis consumer may still be
-            # unwinding its current handler/ACK. Await the concrete task when
-            # the transport exposes it so shutdown cannot leave a consumer
-            # running into the next module/test lifecycle.
             task = getattr(subscription, "_task", None)
             if isinstance(task, asyncio.Task):
-                tasks.append(task)
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+                _, pending = await asyncio.wait(
+                    {task}, timeout=min(max(0.0, grace_period_seconds), 2.0)
+                )
+                if pending:
+                    raise RuntimeError(
+                        "event-bus subscription did not stop during feedback shutdown"
+                    )
+                await asyncio.gather(task, return_exceptions=True)
         self._initialized = False
 
     async def emit_events(self) -> AsyncIterator[Event]:
