@@ -210,9 +210,7 @@ async def test_clean_websocket_close_uses_reconnect_backoff(monkeypatch):
             _CleanCloseWebSocket([{"type": "snapshot", "sequence": 13}]),
         ]
     )
-    stream = adapter._stream(
-        ["BTCUSDT"], {"op": "subscribe"}, adapter._parse_book
-    )
+    stream = adapter._stream(["BTCUSDT"], {"op": "subscribe"}, adapter._parse_book)
 
     first = await anext(stream)
     second = await anext(stream)
