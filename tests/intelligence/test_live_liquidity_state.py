@@ -1,6 +1,9 @@
 """Tests for bounded structural liquidity snapshots in live state."""
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from aitos.intelligence.liquidity_intelligence import (
     LiquidityLevel,
@@ -117,4 +120,7 @@ def test_live_state_explicit_trade_correction_rebuilds_flow_snapshot():
     assert state.order_flow is not None
     assert state.order_flow.sell_volume == 3.0
     assert state.order_flow.buy_volume == 0.0
-    assert store.replace_trade("BTCUSDT", 999, corrected) is False
+    missing = replace(corrected, trade_id=999)
+    assert store.replace_trade("BTCUSDT", 999, missing) is False
+    with pytest.raises(ValueError, match="replacement trade_id"):
+        store.replace_trade("BTCUSDT", 200, missing)
