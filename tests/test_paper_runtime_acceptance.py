@@ -36,12 +36,42 @@ def _healthy_payload():
                         },
                     },
                     "canonical_persistence": {
-                        "queue_wait": {"count": 1, "p50_ms": 10, "p95_ms": 20, "p99_ms": 30, "max_ms": 40},
-                        "batch_write": {"count": 1, "p50_ms": 50, "p95_ms": 100, "p99_ms": 150, "max_ms": 200},
+                        "queue_wait": {
+                            "count": 1,
+                            "p50_ms": 10,
+                            "p95_ms": 20,
+                            "p99_ms": 30,
+                            "max_ms": 40,
+                        },
+                        "batch_write": {
+                            "count": 1,
+                            "p50_ms": 50,
+                            "p95_ms": 100,
+                            "p99_ms": 150,
+                            "max_ms": 200,
+                        },
                         "table_write_latency": {
-                            "market_event_versions": {"count": 1, "p50_ms": 10, "p95_ms": 20, "p99_ms": 30, "max_ms": 40},
-                            "trade_ticks": {"count": 1, "p50_ms": 10, "p95_ms": 20, "p99_ms": 30, "max_ms": 40},
-                            "order_book_snapshots": {"count": 1, "p50_ms": 10, "p95_ms": 20, "p99_ms": 30, "max_ms": 40},
+                            "market_event_versions": {
+                                "count": 1,
+                                "p50_ms": 10,
+                                "p95_ms": 20,
+                                "p99_ms": 30,
+                                "max_ms": 40,
+                            },
+                            "trade_ticks": {
+                                "count": 1,
+                                "p50_ms": 10,
+                                "p95_ms": 20,
+                                "p99_ms": 30,
+                                "max_ms": 40,
+                            },
+                            "order_book_snapshots": {
+                                "count": 1,
+                                "p50_ms": 10,
+                                "p95_ms": 20,
+                                "p99_ms": 30,
+                                "max_ms": 40,
+                            },
                         },
                     },
                 },
@@ -49,7 +79,15 @@ def _healthy_payload():
             {
                 "module_id": "market-os-persistence",
                 "details": {
-                    "table_write_latency": {"live_analytics_events": {"count": 1, "p50_ms": 10, "p95_ms": 20, "p99_ms": 30, "max_ms": 40}}
+                    "table_write_latency": {
+                        "live_analytics_events": {
+                            "count": 1,
+                            "p50_ms": 10,
+                            "p95_ms": 20,
+                            "p99_ms": 30,
+                            "max_ms": 40,
+                        }
+                    }
                 },
             },
             {
@@ -58,16 +96,54 @@ def _healthy_payload():
                     "consumed_events": 1000,
                     "acked_events": 1000,
                     "consumer": {
-                        "read_latency": {"count": 1, "p50": 5, "p95": 10, "p99": 15, "max": 20},
-                        "handler_latency": {"count": 1, "p50": 10, "p95": 20, "p99": 30, "max": 40},
-                        "ack_latency": {"count": 1, "p50": 5, "p95": 10, "p99": 15, "max": 20},
+                        "read_latency": {
+                            "count": 1,
+                            "p50": 5,
+                            "p95": 10,
+                            "p99": 15,
+                            "max": 20,
+                        },
+                        "handler_latency": {
+                            "count": 1,
+                            "p50": 10,
+                            "p95": 20,
+                            "p99": 30,
+                            "max": 40,
+                        },
+                        "ack_latency": {
+                            "count": 1,
+                            "p50": 5,
+                            "p95": 10,
+                            "p99": 15,
+                            "max": 20,
+                        },
                         "batch_size": {"p95": 10},
                     },
                     "publisher": {
-                        "total_latency": {"count": 1, "p50": 10, "p95": 20, "p99": 30, "max": 40},
-                        "redis_execute_latency": {"count": 1, "p50": 10, "p95": 20, "p99": 30, "max": 40},
+                        "total_latency": {
+                            "count": 1,
+                            "p50": 10,
+                            "p95": 20,
+                            "p99": 30,
+                            "max": 40,
+                        },
+                        "redis_execute_latency": {
+                            "count": 1,
+                            "p50": 10,
+                            "p95": 20,
+                            "p99": 30,
+                            "max": 40,
+                        },
                     },
-                    "runtime_contention": {"event_loop": {"count": 1, "p50_ms": 10, "p95_ms": 20, "p99_ms": 50, "max_ms": 60}},
+                    "runtime_contention": {
+                        "event_loop": {
+                            "count": 1,
+                            "p50_ms": 10,
+                            "p95_ms": 20,
+                            "p99_ms": 50,
+                            "max_ms": 60,
+                        }
+                    },
                     "market_data_e2e": {
                         "event_loop": {"max_lag_ms": 50},
                         "recent_traces": [
@@ -131,7 +207,10 @@ def test_acceptance_blocks_missing_p99_in_latency_distribution():
         _redis_groups(),
     )
 
-    assert any("canonical persistence queue latency distribution is missing p99_ms" in item for item in blockers)
+    assert any(
+        "canonical persistence queue latency distribution is missing p99_ms" in item
+        for item in blockers
+    )
 
 
 
@@ -182,7 +261,9 @@ def test_acceptance_requires_query_id_async_insert_and_flush_latency_distributio
     )
 
     assert blockers == []
-    assert any("ClickHouse server query/async-insert/flush latency" in item for item in notes)
+    assert any(
+        "ClickHouse server query/async-insert/flush latency" in item for item in notes
+    )
 
 
 
@@ -375,7 +456,9 @@ def test_scanner_worker_cpu_profile_summary_merges_process_samples(tmp_path):
 
     assert report["sample_count"] == 2
     assert report["worker_process_count"] == 1
-    assert any(item["function"] == "profiled_worker_work" for item in report["top_functions"])
+    assert any(
+        item["function"] == "profiled_worker_work" for item in report["top_functions"]
+    )
 
 
 
@@ -391,7 +474,11 @@ def test_runtime_callgraph_summary_reports_dynamic_edges_and_capture_window(tmp_
                 "capture_duration_seconds": 30.0,
                 "dropped_edge_count": 0,
                 "edges": [
-                    {"caller": "scanner.scan", "callee": "features.compute", "calls": 8},
+                    {
+                        "caller": "scanner.scan",
+                        "callee": "features.compute",
+                        "calls": 8,
+                    },
                     {"caller": "features.compute", "callee": "amt.analyze", "calls": 4},
                 ],
             }
@@ -406,7 +493,6 @@ def test_runtime_callgraph_summary_reports_dynamic_edges_and_capture_window(tmp_
     assert report["call_count"] == 12
     assert report["capture_duration_seconds"] == 30.0
     assert report["top_edges"][0]["calls"] == 8
-
 
 
 def test_stack_summary_extracts_current_event_loop_frames(tmp_path):

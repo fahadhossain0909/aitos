@@ -254,8 +254,7 @@ class RuntimeCallGraph:
         capture_duration = (
             max(
                 0.0,
-                (self._capture_finished or time.perf_counter())
-                - self._capture_started,
+                (self._capture_finished or time.perf_counter()) - self._capture_started,
             )
             if self._capture_started is not None
             else 0.0

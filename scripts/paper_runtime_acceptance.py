@@ -171,7 +171,6 @@ def _scanner_worker_cpu_profile_summary(
     return report
 
 
-
 def _runtime_callgraph_summary(path: Path) -> dict[str, Any]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     edges = payload.get("edges")
@@ -341,7 +340,6 @@ def _record_latency_distribution(
     )
 
 
-
 def _latency_distribution_complete(stats: Any) -> bool:
     if not isinstance(stats, dict):
         return False
@@ -380,7 +378,9 @@ def _check_clickhouse_server_latency(
         flush_rows = evidence.get("flush_query_rows")
         if not isinstance(async_rows, list) or not async_rows:
             continue
-        if not any(row.get("flush_query_id") for row in async_rows if isinstance(row, dict)):
+        if not any(
+            row.get("flush_query_id") for row in async_rows if isinstance(row, dict)
+        ):
             continue
         if not isinstance(flush_rows, list) or not flush_rows:
             continue
@@ -881,7 +881,10 @@ def evaluate(
     repository_insert_latency = persistence.get("repository_insert_round_trip", {})
     if isinstance(repository_insert_latency, dict):
         for table_name, table_stats in repository_insert_latency.items():
-            if isinstance(table_stats, dict) and int(table_stats.get("count", 0) or 0) > 0:
+            if (
+                isinstance(table_stats, dict)
+                and int(table_stats.get("count", 0) or 0) > 0
+            ):
                 _record_latency_distribution(
                     blockers,
                     notes,

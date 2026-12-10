@@ -72,7 +72,6 @@ def trade_event(trade_id=7, symbol="BTCUSDT"):
     )
 
 
-
 @pytest.mark.asyncio
 async def test_server_latency_diagnostics_refresh_is_opt_in_and_throttled(
     monkeypatch,
@@ -101,7 +100,6 @@ async def test_server_latency_diagnostics_refresh_is_opt_in_and_throttled(
         "trade_ticks": {"status": "correlated"}
     }
     assert sink.snapshot()["server_latency_diagnostics_enabled"] is True
-
 
 
 @pytest.mark.asyncio

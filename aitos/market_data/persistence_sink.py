@@ -136,9 +136,7 @@ class CanonicalMarketDataPersistenceSink:
     async def shutdown(self) -> None:
         if self._server_latency_task is not None:
             self._server_latency_task.cancel()
-            await asyncio.gather(
-                self._server_latency_task, return_exceptions=True
-            )
+            await asyncio.gather(self._server_latency_task, return_exceptions=True)
             self._server_latency_task = None
         for subscription in self._subscriptions:
             subscription.cancel()

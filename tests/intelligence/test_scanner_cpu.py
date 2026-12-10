@@ -396,7 +396,6 @@ async def test_spawned_worker_writes_bounded_function_level_cpu_profile(
     assert any(function == "_busy_cpu_kernel" for _, _, function in stats.stats)
 
 
-
 @pytest.mark.asyncio
 async def test_warm_scanner_cpu_executor_starts_spawned_workers():
     import asyncio
@@ -408,7 +407,6 @@ async def test_warm_scanner_cpu_executor_starts_spawned_workers():
         assert all(isinstance(pid, int) and pid > 0 for pid in worker_pids)
     finally:
         await asyncio.to_thread(shutdown_scanner_cpu_executor)
-
 
 
 def test_scanner_cpu_worker_budget_honors_staging_environment_override(monkeypatch):
