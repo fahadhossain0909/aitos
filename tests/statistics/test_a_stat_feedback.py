@@ -48,7 +48,10 @@ async def test_a_stat_feedback_updates_calibration_from_closed_trade(
 ):
     engine = AStatEngine(calibration_window=16)
     loop = AStatFeedbackLoop(
-        feedback_event_bus, engine, tmp_path / "a-stat-feedback.sqlite3", calibration_window=16
+        feedback_event_bus,
+        engine,
+        tmp_path / "a-stat-feedback.sqlite3",
+        calibration_window=16,
     )
     await loop.initialize({})
     await feedback_event_bus.publish(
@@ -75,7 +78,9 @@ async def test_a_stat_feedback_is_idempotent_and_restores_calibration(
 ):
     database = tmp_path / "a-stat-feedback.sqlite3"
     first_engine = AStatEngine(calibration_window=16)
-    first = AStatFeedbackLoop(feedback_event_bus, first_engine, database, calibration_window=16)
+    first = AStatFeedbackLoop(
+        feedback_event_bus, first_engine, database, calibration_window=16
+    )
     await first.initialize({})
     event = Event(
         topic="trade.position_closed",
@@ -87,7 +92,7 @@ async def test_a_stat_feedback_is_idempotent_and_restores_calibration(
     first_subscription_task = first._subscriptions[0]._task
     await first.shutdown()
     assert first_subscription_task.done()
-    
+
     restored_engine = AStatEngine(calibration_window=16)
     restored = AStatFeedbackLoop(
         feedback_event_bus, restored_engine, database, calibration_window=16
@@ -109,7 +114,9 @@ async def test_a_stat_feedback_ignores_closed_trades_without_statistical_forecas
     feedback_event_bus, tmp_path
 ):
     engine = AStatEngine()
-    loop = AStatFeedbackLoop(feedback_event_bus, engine, tmp_path / "a-stat-feedback.sqlite3")
+    loop = AStatFeedbackLoop(
+        feedback_event_bus, engine, tmp_path / "a-stat-feedback.sqlite3"
+    )
     await loop.initialize({})
     await feedback_event_bus.publish(
         Event(
