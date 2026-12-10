@@ -6,9 +6,9 @@ import asyncio
 import json
 import time
 from collections import deque
-from math import ceil
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timezone
+from math import ceil
 from typing import Any
 
 import websockets
