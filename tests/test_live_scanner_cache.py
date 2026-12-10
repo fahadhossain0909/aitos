@@ -591,6 +591,14 @@ async def test_live_scanner_rejects_canonical_state_mutation_after_lease_loss():
         assert state is not None
         assert list(state.trades) == []
         assert state.version == 0
+
+        book = OrderBookSnapshot(
+            "BTCUSDT", ((99.0, 5.0),), ((101.0, 4.0),), 7, timestamp
+        )
+        with pytest.raises(ConsumerLeaseLost):
+            await cache._on_book_event(book_event(book))
+        assert state.order_book is None
+        assert state.version == 0
     finally:
         reset_consumer_lease(context_token)
         await lease.release()
