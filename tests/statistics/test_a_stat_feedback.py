@@ -56,6 +56,7 @@ async def test_a_stat_feedback_updates_calibration_from_closed_trade(
     subscription_task = loop._subscriptions[0]._task
     await loop.shutdown()
     assert subscription_task.done()
+    assert not event_bus._subscriptions
 
 
 @pytest.mark.asyncio
@@ -76,6 +77,7 @@ async def test_a_stat_feedback_is_idempotent_and_restores_calibration(
     first_subscription_task = first._subscriptions[0]._task
     await first.shutdown()
     assert first_subscription_task.done()
+    assert not event_bus._subscriptions
 
     restored_engine = AStatEngine(calibration_window=16)
     restored = AStatFeedbackLoop(
