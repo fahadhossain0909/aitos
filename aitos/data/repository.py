@@ -838,7 +838,7 @@ class MarketDataRepository(AITOSModule):
                     return None
                 index = min(
                     len(ordered) - 1,
-                    int((len(ordered) - 1) * fraction + 0.5),
+                    max(0, math.ceil(len(ordered) * fraction) - 1),
                 )
                 return round(ordered[index], 3)
 
@@ -853,6 +853,7 @@ class MarketDataRepository(AITOSModule):
                 "count": len(ordered),
                 "p50_ms": percentile(0.50),
                 "p95_ms": percentile(0.95),
+                "p99_ms": percentile(0.99),
                 "max_ms": round(ordered[-1], 3) if ordered else None,
                 "last_correlation_id": (
                     correlation_ids[-1] if correlation_ids else None
@@ -935,10 +936,60 @@ class MarketDataRepository(AITOSModule):
                         parameters={"flush_ids": flush_ids},
                     )
                     flush_rows = list(flush_result.result_rows or [])
+                source_query_rows = [
+                    {
+                        "query_id": str(row[0]),
+                        "query_duration_ms": float(row[1] or 0.0),
+                        "written_rows": int(row[2] or 0),
+                        "exception_code": int(row[3] or 0),
+                    }
+                    for row in source_rows
+                ]
+                flush_query_rows = [
+                    {
+                        "query_id": str(row[0]),
+                        "query_duration_ms": float(row[1] or 0.0),
+                        "exception_code": int(row[2] or 0),
+                    }
+                    for row in flush_rows
+                ]
+
+                def latency_summary(values: list[float]) -> dict[str, Any]:
+                    ordered = sorted(float(value) for value in values)
+                    if not ordered:
+                        return {
+                            "count": 0,
+                            "p50_ms": None,
+                            "p95_ms": None,
+                            "p99_ms": None,
+                            "max_ms": None,
+                        }
+
+                    def percentile(fraction: float) -> float:
+                        index = min(
+                            len(ordered) - 1,
+                            max(0, math.ceil(len(ordered) * fraction) - 1),
+                        )
+                        return round(ordered[index], 3)
+
+                    return {
+                        "count": len(ordered),
+                        "p50_ms": percentile(0.50),
+                        "p95_ms": percentile(0.95),
+                        "p99_ms": percentile(0.99),
+                        "max_ms": round(ordered[-1], 3),
+                    }
+
                 result[table] = {
                     "status": "correlated" if source_rows or async_rows else "no_server_log_rows",
                     "client_query_ids": query_ids,
-                    "source_query_rows": [
+                    "source_query_latency": latency_summary(
+                        [row["query_duration_ms"] for row in source_query_rows]
+                    ),
+                    "flush_query_latency": latency_summary(
+                        [row["query_duration_ms"] for row in flush_query_rows]
+                    ),
+                    "source_query_rows": source_query_rows,
                         {
                             "query_id": str(row[0]),
                             "query_duration_ms": float(row[1] or 0.0),
@@ -957,14 +1008,7 @@ class MarketDataRepository(AITOSModule):
                         }
                         for row in async_rows
                     ],
-                    "flush_query_rows": [
-                        {
-                            "query_id": str(row[0]),
-                            "query_duration_ms": float(row[1] or 0.0),
-                            "exception_code": int(row[2] or 0),
-                        }
-                        for row in flush_rows
-                    ],
+                    "flush_query_rows": flush_query_rows,
                 }
             except Exception as exc:  # noqa: BLE001
                 result[table] = {

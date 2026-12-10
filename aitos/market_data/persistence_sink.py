@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections import defaultdict, deque
 from dataclasses import replace
@@ -97,6 +98,9 @@ class CanonicalMarketDataPersistenceSink:
         self._batches = 0
         self._versioned_events = 0
         self._initialized = False
+        self._server_latency_snapshot: dict[str, Any] = {}
+        self._server_latency_snapshot_at = 0.0
+        self._server_latency_task: asyncio.Task | None = None
 
     async def initialize(self) -> None:
         if self._initialized or self._repository is None:
@@ -122,9 +126,20 @@ class CanonicalMarketDataPersistenceSink:
             asyncio.create_task(self._worker(i), name=f"market-data-persistence-{i}")
             for i in range(self._workers_count)
         ]
+        if self._server_latency_diagnostics_enabled():
+            self._server_latency_task = asyncio.create_task(
+                self._server_latency_diagnostics_loop(),
+                name="clickhouse-server-latency-diagnostics",
+            )
         self._initialized = True
 
     async def shutdown(self) -> None:
+        if self._server_latency_task is not None:
+            self._server_latency_task.cancel()
+            await asyncio.gather(
+                self._server_latency_task, return_exceptions=True
+            )
+            self._server_latency_task = None
         for subscription in self._subscriptions:
             subscription.cancel()
         if self._subscriptions:
@@ -542,6 +557,67 @@ class CanonicalMarketDataPersistenceSink:
             "max_ms": round(ordered[-1], 3),
         }
 
+    def _server_latency_diagnostics_enabled(self) -> bool:
+        return os.getenv(
+            "AITOS_CLICKHOUSE_SERVER_LATENCY_DIAGNOSTICS", ""
+        ).strip().lower() in {"1", "true", "yes", "on"}
+
+    @staticmethod
+    def _positive_env_float(name: str, default: float) -> float:
+        try:
+            value = float(os.getenv(name, str(default)))
+        except ValueError:
+            return default
+        return value if value > 0 and value < float("inf") else default
+
+    async def _server_latency_diagnostics_loop(self) -> None:
+        initial_delay = self._positive_env_float(
+            "AITOS_CLICKHOUSE_SERVER_LATENCY_DIAGNOSTICS_INITIAL_DELAY_SECONDS", 5.0
+        )
+        interval = self._positive_env_float(
+            "AITOS_CLICKHOUSE_SERVER_LATENCY_DIAGNOSTICS_INTERVAL_SECONDS", 60.0
+        )
+        await asyncio.sleep(initial_delay)
+        while True:
+            await self.refresh_server_latency_snapshot(force=True)
+            await asyncio.sleep(interval)
+
+    async def refresh_server_latency_snapshot(self, *, force: bool = False) -> None:
+        """Refresh ClickHouse query-log joins periodically, never in the write path."""
+        if (
+            not self._server_latency_diagnostics_enabled()
+            or self._repository is None
+            or not callable(
+                getattr(self._repository, "insert_server_latency_snapshot", None)
+            )
+        ):
+            return
+        interval = self._positive_env_float(
+            "AITOS_CLICKHOUSE_SERVER_LATENCY_DIAGNOSTICS_INTERVAL_SECONDS", 60.0
+        )
+        now = time.monotonic()
+        if not force and now - self._server_latency_snapshot_at < interval:
+            return
+        timeout = self._positive_env_float(
+            "AITOS_CLICKHOUSE_SERVER_LATENCY_DIAGNOSTICS_TIMEOUT_SECONDS", 5.0
+        )
+        try:
+            snapshot = await asyncio.wait_for(
+                self._repository.insert_server_latency_snapshot(), timeout=timeout
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._server_latency_snapshot = {
+                "_diagnostics": {
+                    "status": "unavailable",
+                    "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+                }
+            }
+        else:
+            self._server_latency_snapshot = snapshot
+        self._server_latency_snapshot_at = time.monotonic()
+
     def snapshot(self) -> dict[str, object]:
         return {
             "initialized": self._initialized,
@@ -575,6 +651,15 @@ class CanonicalMarketDataPersistenceSink:
                 if callable(getattr(self._repository, "insert_latency_snapshot", None))
                 else {}
             ),
+            "server_latency_diagnostics_enabled": (
+                self._server_latency_diagnostics_enabled()
+            ),
+            "server_latency_snapshot_age_seconds": (
+                round(time.monotonic() - self._server_latency_snapshot_at, 3)
+                if self._server_latency_snapshot_at
+                else None
+            ),
+            "server_latency_snapshot": self._server_latency_snapshot,
             "processed": self._processed,
             "errors": self._errors,
             "rejected": self._rejected,

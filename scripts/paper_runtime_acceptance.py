@@ -276,6 +276,66 @@ def _check_latency(
         )
 
 
+
+def _latency_distribution_complete(stats: Any) -> bool:
+    if not isinstance(stats, dict) or int(stats.get("count", 0) or 0) <= 0:
+        return False
+    keys = ("p50_ms", "p95_ms", "p99_ms", "max_ms")
+    values = []
+    for key in keys:
+        value = stats.get(key)
+        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            return False
+        if float(value) < 0:
+            return False
+        values.append(float(value))
+    return values == sorted(values)
+
+
+def _check_clickhouse_server_latency(
+    persistence: dict[str, Any], blockers: list[str], notes: list[str]
+) -> None:
+    snapshot = persistence.get("server_latency_snapshot")
+    if not isinstance(snapshot, dict) or not snapshot:
+        blockers.append(
+            "missing ClickHouse server-side query_log/asynchronous_insert_log evidence"
+        )
+        return
+    correlated = []
+    for table, evidence in snapshot.items():
+        if not isinstance(evidence, dict) or evidence.get("status") != "correlated":
+            continue
+        async_rows = evidence.get("async_insert_rows")
+        flush_rows = evidence.get("flush_query_rows")
+        if not isinstance(async_rows, list) or not async_rows:
+            continue
+        if not isinstance(flush_rows, list) or not flush_rows:
+            continue
+        source_latency = evidence.get("source_query_latency")
+        flush_latency = evidence.get("flush_query_latency")
+        if not _latency_distribution_complete(source_latency):
+            blockers.append(
+                f"ClickHouse {table} source query latency lacks p50/p95/p99/max samples"
+            )
+            continue
+        if not _latency_distribution_complete(flush_latency):
+            blockers.append(
+                f"ClickHouse {table} flush query latency lacks p50/p95/p99/max samples"
+            )
+            continue
+        correlated.append(table)
+    if not correlated:
+        blockers.append(
+            "no ClickHouse table has correlated client query_id, "
+            "asynchronous_insert_log.flush_query_id and system.query_log evidence"
+        )
+    else:
+        notes.append(
+            "ClickHouse server query/async-insert/flush latency correlated tables="
+            + ",".join(sorted(correlated))
+        )
+
+
 def evaluate(
     health: dict[str, Any],
     diagnostics: list[dict[str, Any]],
@@ -284,6 +344,7 @@ def evaluate(
     *,
     http_status: str = "200",
     stack_summary: dict[str, Any] | None = None,
+    require_clickhouse_server_latency: bool = False,
 ) -> tuple[list[str], list[str]]:
     blockers: list[str] = []
     notes: list[str] = []
@@ -705,6 +766,9 @@ def evaluate(
         table_latency.get("order_book_snapshots"),
         max_book_persist_p95,
     )
+    if require_clickhouse_server_latency:
+        _check_clickhouse_server_latency(persistence, blockers, notes)
+
     analytics_persistence = _module(health, "market-os-persistence")
     analytics_tables = analytics_persistence.get("table_write_latency", {})
     if not isinstance(analytics_tables, dict):
@@ -759,6 +823,7 @@ def main() -> int:
     parser.add_argument("--scanner-worker-profile-dir", type=Path)
     parser.add_argument("--require-cpu-profile", action="store_true")
     parser.add_argument("--require-scanner-worker-profile", action="store_true")
+    parser.add_argument("--require-clickhouse-server-latency", action="store_true")
     args = parser.parse_args()
     try:
         health = json.loads(args.health.read_text(encoding="utf-8"))
@@ -778,6 +843,7 @@ def main() -> int:
         redis_groups,
         http_status=str(args.http_status),
         stack_summary=_stack_summary(args.runtime_log),
+        require_clickhouse_server_latency=args.require_clickhouse_server_latency,
     )
     if redis_error:
         blockers.append(f"Redis consumer-group telemetry unavailable: {redis_error}")
