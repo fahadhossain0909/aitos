@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from math import ceil
 from collections import deque
+from math import ceil
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
