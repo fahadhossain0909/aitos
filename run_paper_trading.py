@@ -891,6 +891,11 @@ async def _run_paper_trading(cleanup: AsyncExitStack) -> None:
 
 
 async def main() -> None:
+    # Install receive-stage and live-state instrumentation before the exchange
+    # adapter is constructed so the actual websocket connector is wrapped.
+    from aitos.forensics.pipeline_stage_telemetry import install
+
+    install()
     async with AsyncExitStack() as cleanup:
         await _run_paper_trading(cleanup)
 
