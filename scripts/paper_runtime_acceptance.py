@@ -299,8 +299,6 @@ def _check_latency(
         )
 
 
-
-
 def _record_latency_distribution(
     blockers: list[str],
     notes: list[str],
