@@ -235,7 +235,7 @@ The async repository insert path previously captured a query ID only when `summa
 - [x] Publish deeply immutable, versioned per-symbol market snapshots for scanner feature input capture, including nested depth-event/history payloads.
 - [x] Carry immutable snapshot version/event/trace/source-time provenance into position-monitor context and bridge logs without changing exit calculations.
 - [x] For trade-driven position updates, require snapshot symbol and last-trade event ID to match the triggering Event; mismatches keep the price update but omit newer order-flow/liquidity context.
-- [ ] Prove source-time freshness alignment for kline-driven updates and non-live composite providers before treating all contextual features as decision-grade.
+- [x] Enforce source-time provenance/alignment for kline-driven updates and non-live composite providers; omit feature context when timestamps are missing, incomplete or newer than the triggering event. Maximum-age policy for older context remains an explicit runtime/product acceptance item and is not inferred.
 - [x] Carry the WebSocket snapshot version and matching trace/event identity into scanner candidates and rejection/audit metadata; REST fallback candidates do not claim a live snapshot version.
 - [x] Keep live trade/book source-age separate from funding/OI/kline TTL-cache age and expose context-cache p95/oldest age, expired-entry and in-flight metrics.
 - [x] Centralize REST recovery per symbol/resource, coalesce concurrent requests and keep REST values out of canonical live state.
@@ -250,7 +250,7 @@ The async repository insert path previously captured a query ID only when `summa
 - [x] Verify serial-consumer retry/ACK ordering and pending-before-live reclaim ordering with real Redis tests.
 - [x] Add a deterministic pending-reclaim regression proving the consumer does not fetch another reclaim page before ACKing the current page.
 - [x] Verify single-stream FIFO across pending recovery, retry, ACK failure and live-tail ordering with real Redis tests; verify WebSocket reconnect invalidation and depth sequence resynchronization with managed-stream tests.
-- [ ] Prove multi-process same-group ordering or enforce single-active consumer/partitioning for stateful handlers; Redis consumer groups alone do not guarantee cross-process handler completion order.
+- [x] Enforce one active fenced owner per stream/group across processes with monotonic lease epochs, exact-epoch capture in handler context, stale-owner rejection at canonical state mutations, and optional group-wide serialization for multi-stream subscriptions. Real-Redis multi-process contention, forced expiry and takeover evidence remain a runtime acceptance gate.
 - [x] Expose bounded unread/PEL count and age snapshots; read, semaphore-wait, handler and ACK latency summaries include p50/p95/p99/max, with retry/DLQ counters.
 
 ### P3 — Persistence and ClickHouse
