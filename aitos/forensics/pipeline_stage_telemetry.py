@@ -26,7 +26,12 @@ def _logger():
 
 _STREAM_RE = re.compile(r'"stream"\s*:\s*"([^"]+)"')
 _SYMBOL_RE = re.compile(r'"(?:s|symbol)"\s*:\s*"([^"]+)"')
-_TRADE_ID_RE = re.compile(r'"(?:l|t|u|E)"\s*:\s*(\d+)')
+_TRADE_ID_PATTERNS = (
+    re.compile(r'"l"\s*:\s*(\d+)'),
+    re.compile(r'"t"\s*:\s*(\d+)'),
+    re.compile(r'"u"\s*:\s*(\d+)'),
+    re.compile(r'"E"\s*:\s*(\d+)'),
+)
 _EVENT_TIME_RE = re.compile(r'"T"\s*:\s*(\d+(?:\.\d+)?)')
 _EVENT_TIME_FALLBACK_RE = re.compile(r'"E"\s*:\s*(\d+(?:\.\d+)?)')
 
@@ -148,7 +153,10 @@ class _WSReceiveProxy:
             event_time_match = _EVENT_TIME_RE.search(message_text)
             if event_time_match is None:
                 event_time_match = _EVENT_TIME_FALLBACK_RE.search(message_text)
-            event_id_match = _TRADE_ID_RE.search(message_text)
+            event_id_match = next(
+                (pattern.search(message_text) for pattern in _TRADE_ID_PATTERNS if pattern.search(message_text)),
+                None,
+            )
             if stream_match is not None:
                 stream = stream_match.group(1)
             if event_time_match is not None:
