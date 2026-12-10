@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 from collections import OrderedDict, deque
@@ -303,8 +304,16 @@ class LiveScannerCache:
         self._initialized = True
 
     async def shutdown(self) -> None:
-        for sub in self._subscriptions:
+        subscriptions = list(self._subscriptions)
+        for sub in subscriptions:
             sub.cancel()
+        tasks = [
+            task
+            for sub in subscriptions
+            if isinstance((task := getattr(sub, "_task", None)), asyncio.Task)
+        ]
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         self._subscriptions.clear()
         self._initialized = False
 
