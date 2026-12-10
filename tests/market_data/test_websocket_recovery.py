@@ -184,3 +184,25 @@ def test_bybit_and_okx_book_parsers_preserve_previous_sequence_ids():
 
     assert bybit_event.payload["previous_update_id"] == 101
     assert okx_event.payload["previous_update_id"] == "201"
+
+@pytest.mark.asyncio
+async def test_clean_websocket_close_uses_reconnect_backoff(monkeypatch):
+    import aitos.market_data.websocket_adapter as websocket_module
+
+    delays = []
+
+    async def record_sleep(delay):
+        delays.append(delay)
+
+    monkeypatch.setattr(websocket_module.asyncio, "sleep", record_sleep)
+    adapter = _BookAdapter()
+    stream = adapter._stream(["BTCUSDT"], {"op": "subscribe"}, adapter._parse_book)
+
+    first = await anext(stream)
+    second = await anext(stream)
+    await stream.aclose()
+
+    assert first.sequence == 11
+    assert second.sequence == 13
+    assert delays == [1.0]
+
