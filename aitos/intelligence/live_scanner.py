@@ -310,7 +310,7 @@ class LiveScannerCache:
         tasks = [
             task
             for sub in subscriptions
-            if isinstance((task := getattr(sub, "_task", None)), asyncio.Task)
+            if asyncio.isfuture((task := getattr(sub, "_task", None)))
         ]
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
