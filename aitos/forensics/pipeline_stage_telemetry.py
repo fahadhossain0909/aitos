@@ -153,10 +153,11 @@ class _WSReceiveProxy:
             event_time_match = _EVENT_TIME_RE.search(message_text)
             if event_time_match is None:
                 event_time_match = _EVENT_TIME_FALLBACK_RE.search(message_text)
-            event_id_match = next(
-                (pattern.search(message_text) for pattern in _TRADE_ID_PATTERNS if pattern.search(message_text)),
-                None,
-            )
+            event_id_match = None
+            for pattern in _TRADE_ID_PATTERNS:
+                event_id_match = pattern.search(message_text)
+                if event_id_match is not None:
+                    break
             if stream_match is not None:
                 stream = stream_match.group(1)
             if event_time_match is not None:
