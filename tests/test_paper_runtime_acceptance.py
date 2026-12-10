@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from paper_runtime_acceptance import (  # noqa: E402
     _cpu_profile_summary,
     _scanner_worker_cpu_profile_summary,
+    _runtime_callgraph_summary,
     _stack_summary,
     evaluate,
 )
@@ -358,6 +359,34 @@ def test_scanner_worker_cpu_profile_summary_merges_process_samples(tmp_path):
     assert report["sample_count"] == 2
     assert report["worker_process_count"] == 1
     assert any(item["function"] == "profiled_worker_work" for item in report["top_functions"])
+
+
+
+
+def test_runtime_callgraph_summary_reports_dynamic_edges_and_capture_window(tmp_path):
+    path = tmp_path / "runtime-callgraph.json"
+    path.write_text(
+        json.dumps(
+            {
+                "unique_edge_count": 2,
+                "call_count": 12,
+                "capture_duration_seconds": 30.0,
+                "dropped_edge_count": 0,
+                "edges": [
+                    {"caller": "scanner.scan", "callee": "features.compute", "calls": 8},
+                    {"caller": "features.compute", "callee": "amt.analyze", "calls": 4},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = _runtime_callgraph_summary(path)
+
+    assert report["unique_edge_count"] == 2
+    assert report["call_count"] == 12
+    assert report["capture_duration_seconds"] == 30.0
+    assert report["top_edges"][0]["calls"] == 8
 
 
 
