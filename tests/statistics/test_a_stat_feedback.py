@@ -141,7 +141,9 @@ async def test_a_stat_feedback_rejects_invalid_probability_without_learning(
     feedback_event_bus, tmp_path
 ):
     engine = AStatEngine()
-    loop = AStatFeedbackLoop(feedback_event_bus, engine, tmp_path / "a-stat-feedback.sqlite3")
+    loop = AStatFeedbackLoop(
+        feedback_event_bus, engine, tmp_path / "a-stat-feedback.sqlite3"
+    )
     await loop.initialize({})
     payload = _closed_trade("trade-invalid")
     payload["agent_consensus"]["statistical_forecast"]["predicted_up"] = 1.5
