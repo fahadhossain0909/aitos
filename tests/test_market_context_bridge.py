@@ -381,3 +381,38 @@ async def test_kline_bridge_keeps_context_when_source_times_are_aligned():
 
     assert lifecycle.updates[0][1] == 65002.0
     assert lifecycle.updates[0][2]["order_flow"] is live_features
+
+
+@pytest.mark.asyncio
+async def test_kline_bridge_skips_context_when_snapshot_source_time_is_too_old():
+    live_features = object()
+
+    class VersionedProvider:
+        def get_context(self, symbol: str) -> MarketContext:
+            return MarketContext(
+                order_flow=live_features,
+                source="live_state",
+                snapshot_version=12,
+                snapshot_symbol=symbol,
+                snapshot_trade_source_at="2026-12-08T10:00:00+00:00",
+                snapshot_book_source_at="2026-12-08T10:00:01+00:00",
+                source_time_complete=True,
+            )
+
+    lifecycle = _Lifecycle()
+    event = Event(
+        topic="market.kline.BTCUSDT.1m",
+        event_id="kline-stale-context",
+        payload={
+            "symbol": "BTCUSDT",
+            "close": 65003.0,
+            "event_time": "2026-12-08T10:00:10+00:00",
+        },
+        source_module="test",
+    )
+
+    await handle_position_market_event(lifecycle, VersionedProvider(), event)
+
+    assert lifecycle.updates[0][1] == 65003.0
+    assert lifecycle.updates[0][2]["order_flow"] is None
+    assert lifecycle.updates[0][2]["liquidity_events"] == ()
