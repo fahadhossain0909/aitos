@@ -8,7 +8,7 @@ processing, and Redis backpressure.
 
 from __future__ import annotations
 
-import json
+import re
 import time
 from collections import defaultdict, deque
 from functools import wraps
@@ -24,16 +24,11 @@ def _logger():
     return get_logger(_LOGGER_NAME)
 
 
-def _trace_id(envelope: Any, stream: str = "") -> str | None:
-    if not isinstance(envelope, dict):
-        return None
-    data = envelope.get("data", envelope)
-    if not isinstance(data, dict):
-        return None
-    symbol = str(data.get("s") or data.get("symbol") or stream.split("@", 1)[0]).upper()
-    # AITOS TradeTick uses Binance's last raw trade id (l), not aggregate id a.
-    event_id = data.get("l") or data.get("t") or data.get("u") or data.get("E")
-    return f"md:{symbol}:{event_id}" if symbol and event_id is not None else None
+_STREAM_RE = re.compile(r'"stream"\s*:\s*"([^"]+)"')
+_SYMBOL_RE = re.compile(r'"(?:s|symbol)"\s*:\s*"([^"]+)"')
+_TRADE_ID_RE = re.compile(r'"(?:l|t|u|E)"\s*:\s*(\d+)')
+_EVENT_TIME_RE = re.compile(r'"T"\s*:\s*(\d+(?:\.\d+)?)')
+_EVENT_TIME_FALLBACK_RE = re.compile(r'"E"\s*:\s*(\d+(?:\.\d+)?)')
 
 
 def _numeric(value: Any) -> float | None:
@@ -145,15 +140,26 @@ class _WSReceiveProxy:
         else:
             message_text = message if isinstance(message, str) else ""
         if message_text:
-            try:
-                envelope = json.loads(message_text)
-                stream = str(envelope.get("stream", ""))
-                data = envelope.get("data", envelope)
-                if isinstance(data, dict):
-                    event_ms = data.get("T", data.get("E"))
-                trace_id = _trace_id(envelope, stream)
-            except (TypeError, ValueError):
-                pass
+            # This is the receive hot path. The exchange adapter will decode
+            # the full JSON frame immediately afterward; avoid a second full
+            # json.loads() just to extract a few forensic fields.
+            stream_match = _STREAM_RE.search(message_text)
+            symbol_match = _SYMBOL_RE.search(message_text)
+            event_time_match = _EVENT_TIME_RE.search(message_text)
+            if event_time_match is None:
+                event_time_match = _EVENT_TIME_FALLBACK_RE.search(message_text)
+            event_id_match = _TRADE_ID_RE.search(message_text)
+            if stream_match is not None:
+                stream = stream_match.group(1)
+            if event_time_match is not None:
+                event_ms = event_time_match.group(1)
+            symbol = (
+                symbol_match.group(1).upper()
+                if symbol_match is not None
+                else stream.split("@", 1)[0].upper()
+            )
+            if symbol and event_id_match is not None:
+                trace_id = f"md:{symbol}:{event_id_match.group(1)}"
 
         source_age_ms = None
         event_number = _numeric(event_ms)
