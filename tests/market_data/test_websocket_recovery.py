@@ -74,24 +74,7 @@ class _BookAdapter(JsonWebSocketAdapter):
 
 @pytest.mark.asyncio
 async def test_book_stream_waits_for_snapshot_after_initial_connect_and_reconnect():
-    class _CleanCloseWebSocket(_FakeWebSocket):
-        async def __anext__(self):
-            try:
-                frame = next(self._frames)
-            except StopIteration:
-                raise StopAsyncIteration
-            return json.dumps(frame)
-
-    adapter = _BookAdapter(
-        [
-            _CleanCloseWebSocket(
-                [{"type": "snapshot", "sequence": 11}]
-            ),
-            _CleanCloseWebSocket(
-                [{"type": "snapshot", "sequence": 13}]
-            ),
-        ]
-    )
+    adapter = _BookAdapter()
     stream = adapter._stream(["BTCUSDT"], {"op": "subscribe"}, adapter._parse_book)
 
     first = await anext(stream)
@@ -202,9 +185,18 @@ def test_bybit_and_okx_book_parsers_preserve_previous_sequence_ids():
     assert bybit_event.payload["previous_update_id"] == 101
     assert okx_event.payload["previous_update_id"] == "201"
 
+
 @pytest.mark.asyncio
 async def test_clean_websocket_close_uses_reconnect_backoff(monkeypatch):
     import aitos.market_data.websocket_adapter as websocket_module
+
+    class _CleanCloseWebSocket(_FakeWebSocket):
+        async def __anext__(self):
+            try:
+                frame = next(self._frames)
+            except StopIteration:
+                raise StopAsyncIteration
+            return json.dumps(frame)
 
     delays = []
 
@@ -212,8 +204,15 @@ async def test_clean_websocket_close_uses_reconnect_backoff(monkeypatch):
         delays.append(delay)
 
     monkeypatch.setattr(websocket_module.asyncio, "sleep", record_sleep)
-    adapter = _BookAdapter()
-    stream = adapter._stream(["BTCUSDT"], {"op": "subscribe"}, adapter._parse_book)
+    adapter = _BookAdapter(
+        [
+            _CleanCloseWebSocket([{"type": "snapshot", "sequence": 11}]),
+            _CleanCloseWebSocket([{"type": "snapshot", "sequence": 13}]),
+        ]
+    )
+    stream = adapter._stream(
+        ["BTCUSDT"], {"op": "subscribe"}, adapter._parse_book
+    )
 
     first = await anext(stream)
     second = await anext(stream)
@@ -222,4 +221,3 @@ async def test_clean_websocket_close_uses_reconnect_backoff(monkeypatch):
     assert first.sequence == 11
     assert second.sequence == 13
     assert delays == [1.0]
-
