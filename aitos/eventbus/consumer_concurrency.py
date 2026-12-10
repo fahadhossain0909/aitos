@@ -248,6 +248,8 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     break
                 except asyncio.CancelledError:
                     raise
+                except ConsumerLeaseLost:
+                    raise
                 except Exception as exc:
                     ack_samples = getattr(self, "_consumer_ack_samples_ms", None)
                     if ack_samples is not None:
