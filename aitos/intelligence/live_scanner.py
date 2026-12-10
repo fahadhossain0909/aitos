@@ -462,7 +462,6 @@ class LiveScannerCache:
             )
         )
         await assert_current_consumer_fence()
-        await assert_current_consumer_fence()
         if depth_sequence_gap:
             state.depth_event_history.clear()
             state.trade_depth_matcher.reset()
