@@ -525,7 +525,6 @@ async def test_two_independent_consumers_serialize_same_group_completion(
         await client_b.aclose()
 
 
-
 def _cross_process_eventbus_worker(
     socket_path, owner, topic, release_first, result_queue
 ):
@@ -537,9 +536,7 @@ def _cross_process_eventbus_worker(
         async def handler(event):
             sequence = event.payload["sequence"]
             result_queue.put((owner, "started", sequence))
-            if owner == "first" and not await asyncio.to_thread(
-                release_first.wait, 10
-            ):
+            if owner == "first" and not await asyncio.to_thread(release_first.wait, 10):
                 raise TimeoutError("first process was not released")
             await redis.rpush("aitos:test:eventbus-process-order", owner)
             result_queue.put((owner, "completed", sequence))
@@ -649,10 +646,7 @@ async def test_separate_os_processes_preserve_eventbus_stateful_group_order(
         assert first.exitcode == 0
         assert second.exitcode == 0
         order = await isolated_redis.client.lrange(order_key, 0, -1)
-        order = [
-            value.decode() if isinstance(value, bytes) else value
-            for value in order
-        ]
+        order = [value.decode() if isinstance(value, bytes) else value for value in order]
         assert order == ["first", "second"]
     finally:
         release_first.set()
