@@ -209,8 +209,6 @@ def test_acceptance_gate_passes_with_fresh_stable_market_data(monkeypatch):
     assert blockers == []
 
 
-
-
 def test_acceptance_blocks_missing_p99_in_latency_distribution():
     health = _healthy_payload()
     queue_wait = health["modules"][0]["details"]["canonical_persistence"]["queue_wait"]
@@ -229,9 +227,6 @@ def test_acceptance_blocks_missing_p99_in_latency_distribution():
     )
 
 
-
-
-
 def test_acceptance_requires_synchronized_host_clock_for_exchange_age():
     blockers, _ = evaluate(
         _healthy_payload(),
@@ -243,7 +238,6 @@ def test_acceptance_requires_synchronized_host_clock_for_exchange_age():
     )
 
     assert any("host NTP synchronization is not confirmed" in item for item in blockers)
-
 
 
 def test_acceptance_requires_exchange_websocket_receive_percentiles():
@@ -264,7 +258,6 @@ def test_acceptance_requires_exchange_websocket_receive_percentiles():
         "missing Binance websocket receive-stage telemetry" in item
         for item in blockers
     )
-
 
 
 def test_acceptance_blocks_missing_clickhouse_server_query_log_correlation():
@@ -317,7 +310,6 @@ def test_acceptance_requires_query_id_async_insert_and_flush_latency_distributio
     assert any(
         "ClickHouse server query/async-insert/flush latency" in item for item in notes
     )
-
 
 
 def test_acceptance_gate_fails_when_scanner_uses_rest_and_is_stale(monkeypatch):
@@ -512,8 +504,6 @@ def test_scanner_worker_cpu_profile_summary_merges_process_samples(tmp_path):
     assert any(
         item["function"] == "profiled_worker_work" for item in report["top_functions"]
     )
-
-
 
 
 def test_runtime_callgraph_summary_reports_dynamic_edges_and_capture_window(tmp_path):
