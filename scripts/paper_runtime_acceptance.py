@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import cProfile
 import json
+import math
 import os
 import pstats
 import re
@@ -278,7 +279,13 @@ def _check_latency(
 
 
 def _latency_distribution_complete(stats: Any) -> bool:
-    if not isinstance(stats, dict) or int(stats.get("count", 0) or 0) <= 0:
+    if not isinstance(stats, dict):
+        return False
+    try:
+        sample_count = int(stats.get("count", 0) or 0)
+    except (TypeError, ValueError):
+        return False
+    if sample_count <= 0:
         return False
     keys = ("p50_ms", "p95_ms", "p99_ms", "max_ms")
     values = []
@@ -308,6 +315,8 @@ def _check_clickhouse_server_latency(
         async_rows = evidence.get("async_insert_rows")
         flush_rows = evidence.get("flush_query_rows")
         if not isinstance(async_rows, list) or not async_rows:
+            continue
+        if not any(row.get("flush_query_id") for row in async_rows if isinstance(row, dict)):
             continue
         if not isinstance(flush_rows, list) or not flush_rows:
             continue

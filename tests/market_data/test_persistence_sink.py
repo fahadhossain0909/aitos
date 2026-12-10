@@ -72,6 +72,38 @@ def trade_event(trade_id=7, symbol="BTCUSDT"):
     )
 
 
+
+@pytest.mark.asyncio
+async def test_server_latency_diagnostics_refresh_is_opt_in_and_throttled(
+    monkeypatch,
+):
+    class ServerLatencyRepository(FakeRepository):
+        def __init__(self):
+            super().__init__()
+            self.server_latency_calls = 0
+
+        async def insert_server_latency_snapshot(self):
+            self.server_latency_calls += 1
+            return {"trade_ticks": {"status": "correlated"}}
+
+    monkeypatch.setenv("AITOS_CLICKHOUSE_SERVER_LATENCY_DIAGNOSTICS", "true")
+    monkeypatch.setenv(
+        "AITOS_CLICKHOUSE_SERVER_LATENCY_DIAGNOSTICS_INTERVAL_SECONDS", "60"
+    )
+    repo = ServerLatencyRepository()
+    sink = make_sink(repo)
+
+    await sink.refresh_server_latency_snapshot(force=True)
+    await sink.refresh_server_latency_snapshot()
+
+    assert repo.server_latency_calls == 1
+    assert sink.snapshot()["server_latency_snapshot"] == {
+        "trade_ticks": {"status": "correlated"}
+    }
+    assert sink.snapshot()["server_latency_diagnostics_enabled"] is True
+
+
+
 @pytest.mark.asyncio
 async def test_persistence_sink_batches_trade():
     repo = FakeRepository()

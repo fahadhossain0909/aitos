@@ -25,9 +25,11 @@ def test_staging_runtime_audit_requires_main_and_worker_cpu_profiles():
     assert "AITOS_CPU_PROFILE_DELAY_SECONDS=180" in deploy
     assert "AITOS_SCANNER_CPU_PROFILE_DIR=/tmp/aitos-scanner-cpu-profiles" in deploy
     assert "AITOS_SCANNER_CPU_PROFILE_LIMIT=3" in deploy
+    assert "AITOS_CLICKHOUSE_SERVER_LATENCY_DIAGNOSTICS=true" in deploy
     assert "docker cp aitos-paper:/tmp/aitos-cpu-profile.pstats" in audit
     assert "--require-cpu-profile" in audit
     assert "--require-scanner-worker-profile" in audit
+    assert "--require-clickhouse-server-latency" in audit
     assert "scp -r" in workflow
     assert "aitos-staging-audit/cpu-profile" in workflow
 

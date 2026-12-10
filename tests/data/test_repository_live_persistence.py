@@ -248,6 +248,7 @@ async def test_insert_rows_records_client_round_trip_latency():
     assert metrics["trade_ticks"]["count"] == 1
     assert metrics["trade_ticks"]["p50_ms"] >= 0
     assert metrics["trade_ticks"]["p95_ms"] >= 0
+    assert metrics["trade_ticks"]["p99_ms"] >= 0
     correlation_id = metrics["trade_ticks"]["last_correlation_id"]
     assert correlation_id.startswith("aitos:trade_ticks:")
     assert metrics["trade_ticks"]["recent_correlation_ids"] == [correlation_id]
@@ -331,3 +332,17 @@ async def test_server_insert_latency_snapshot_correlates_query_and_flush_logs():
             "exception_code": 0,
         }
     ]
+    assert metrics["trade_ticks"]["source_query_latency"] == {
+        "count": 1,
+        "p50_ms": 4.5,
+        "p95_ms": 4.5,
+        "p99_ms": 4.5,
+        "max_ms": 4.5,
+    }
+    assert metrics["trade_ticks"]["flush_query_latency"] == {
+        "count": 1,
+        "p50_ms": 1.25,
+        "p95_ms": 1.25,
+        "p99_ms": 1.25,
+        "max_ms": 1.25,
+    }

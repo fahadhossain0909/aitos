@@ -116,6 +116,58 @@ def test_acceptance_gate_passes_with_fresh_stable_market_data(monkeypatch):
     assert blockers == []
 
 
+
+def test_acceptance_blocks_missing_clickhouse_server_query_log_correlation():
+    blockers, _ = evaluate(
+        _healthy_payload(),
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        require_clickhouse_server_latency=True,
+    )
+
+    assert any("missing ClickHouse server-side" in item for item in blockers)
+
+
+def test_acceptance_requires_query_id_async_insert_and_flush_latency_distributions():
+    health = _healthy_payload()
+    persistence = health["modules"][0]["details"]["canonical_persistence"]
+    latency = {
+        "count": 1,
+        "p50_ms": 4.5,
+        "p95_ms": 4.5,
+        "p99_ms": 4.5,
+        "max_ms": 4.5,
+    }
+    persistence["server_latency_snapshot"] = {
+        "trade_ticks": {
+            "status": "correlated",
+            "async_insert_rows": [{"query_id": "query-1", "flush_query_id": "flush-1"}],
+            "flush_query_rows": [{"query_id": "flush-1", "query_duration_ms": 1.25}],
+            "source_query_latency": latency,
+            "flush_query_latency": {
+                "count": 1,
+                "p50_ms": 1.25,
+                "p95_ms": 1.25,
+                "p99_ms": 1.25,
+                "max_ms": 1.25,
+            },
+        }
+    }
+
+    blockers, notes = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        require_clickhouse_server_latency=True,
+    )
+
+    assert blockers == []
+    assert any("ClickHouse server query/async-insert/flush latency" in item for item in notes)
+
+
+
 def test_acceptance_gate_fails_when_scanner_uses_rest_and_is_stale(monkeypatch):
     monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
     diagnostics = _diagnostics()
