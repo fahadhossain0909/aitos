@@ -628,6 +628,7 @@ async def test_live_state_handlers_check_consumer_fence_once_per_mutation(monkey
     await cache.accept_live_order_book(book)
     assert len(checks) == 2
 
+
 @pytest.mark.asyncio
 async def test_live_scanner_shutdown_awaits_cancelled_subscription_tasks():
     started = asyncio.Event()
@@ -661,4 +662,3 @@ async def test_live_scanner_shutdown_awaits_cancelled_subscription_tasks():
     assert task.done()
     assert cache._subscriptions == []
     assert cache._initialized is False
-
