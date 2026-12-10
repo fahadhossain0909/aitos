@@ -179,6 +179,7 @@ def _runtime_callgraph_summary(path: Path) -> dict[str, Any]:
         raise ValueError("runtime callgraph has no edges array")
     return {
         "profile_path": str(path),
+        "snapshot": bool(payload.get("snapshot", False)),
         "unique_edge_count": int(payload.get("unique_edge_count", len(edges))),
         "call_count": int(payload.get("call_count", 0)),
         "capture_duration_seconds": float(
@@ -1016,6 +1017,14 @@ def main() -> int:
             blockers.append(f"CPU profile could not be read: {exc}")
         else:
             print("CPU PROFILE: " + json.dumps(profile, sort_keys=True))
+            if args.require_cpu_profile:
+                if profile["total_calls"] <= 0 or profile["total_cpu_seconds"] <= 0:
+                    blockers.append("main runtime CPU profile contains no measured CPU work")
+                metadata = profile.get("window_metadata")
+                if not isinstance(metadata, dict):
+                    blockers.append("main runtime CPU profile is missing bounded-window metadata")
+                elif float(metadata.get("profile_duration_seconds", 0)) < 5:
+                    blockers.append("main runtime CPU profile window captured fewer than 5 seconds")
     if args.runtime_callgraph is None:
         if args.require_runtime_callgraph:
             blockers.append("runtime callgraph is required but was not supplied")
@@ -1026,8 +1035,13 @@ def main() -> int:
             blockers.append(f"runtime callgraph could not be read: {exc}")
         else:
             print("RUNTIME CALLGRAPH: " + json.dumps(runtime_graph, sort_keys=True))
-            if args.require_runtime_callgraph and runtime_graph["unique_edge_count"] <= 0:
-                blockers.append("runtime callgraph contains no dynamic call edges")
+            if args.require_runtime_callgraph:
+                if runtime_graph["unique_edge_count"] <= 0:
+                    blockers.append("runtime callgraph contains no dynamic call edges")
+                if runtime_graph["capture_duration_seconds"] <= 0:
+                    blockers.append("runtime callgraph has no measured capture duration")
+                if not runtime_graph["snapshot"]:
+                    blockers.append("runtime callgraph was not flushed during the running process")
     if args.scanner_worker_profile_dir is None:
         if args.require_scanner_worker_profile:
             blockers.append("scanner worker CPU profile directory is required")
@@ -1043,12 +1057,14 @@ def main() -> int:
                 "SCANNER WORKER CPU PROFILE: "
                 + json.dumps(worker_profile, sort_keys=True)
             )
-            if (
-                args.require_scanner_worker_profile
-                and worker_profile["sample_count"] <= 0
+            if args.require_scanner_worker_profile and (
+                worker_profile["sample_count"] <= 0
+                or worker_profile.get("total_calls", 0) <= 0
+                or worker_profile.get("total_cpu_seconds", 0) <= 0
+                or not worker_profile.get("top_functions")
             ):
                 blockers.append(
-                    "scanner worker CPU profile contains no sampled worker functions"
+                    "scanner worker CPU profile contains no measured worker CPU functions"
                 )
     for note in notes:
         print(f"OBSERVATION: {note}")

@@ -385,6 +385,7 @@ def test_runtime_callgraph_summary_reports_dynamic_edges_and_capture_window(tmp_
     path.write_text(
         json.dumps(
             {
+                "snapshot": True,
                 "unique_edge_count": 2,
                 "call_count": 12,
                 "capture_duration_seconds": 30.0,
@@ -400,6 +401,7 @@ def test_runtime_callgraph_summary_reports_dynamic_edges_and_capture_window(tmp_
 
     report = _runtime_callgraph_summary(path)
 
+    assert report["snapshot"] is True
     assert report["unique_edge_count"] == 2
     assert report["call_count"] == 12
     assert report["capture_duration_seconds"] == 30.0
