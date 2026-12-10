@@ -7,6 +7,7 @@ import pytest
 from aitos.eventbus.consumer_fencing import (
     ConsumerLeaseLost,
     RedisConsumerLease,
+    ack_current_consumer_entry,
     assert_current_consumer_fence,
     bind_consumer_lease,
     reset_consumer_lease,
@@ -20,6 +21,7 @@ class _SharedRedis:
         self.values = {}
         self.counters = {}
         self.lock = asyncio.Lock()
+        self.acks = []
 
     async def eval(self, script, numkeys, *args):
         async with self.lock:
@@ -40,6 +42,12 @@ class _SharedRedis:
                     del self.values[lease_key]
                     return 1
                 return 0
+            if "redis.call('xack'" in script:
+                lease_key, stream_key, value, group, entry_id = args
+                if self.values.get(lease_key) != value:
+                    return -1
+                self.acks.append((stream_key, group, entry_id))
+                return 1
             if "return 1 end" in script:
                 lease_key, value = args
                 return int(self.values.get(lease_key) == value)
@@ -154,3 +162,34 @@ async def test_old_handler_context_cannot_inherit_reacquired_lease_epoch():
     finally:
         reset_consumer_lease(context_token)
         await lease.release()
+
+
+@pytest.mark.asyncio
+async def test_stale_handler_cannot_ack_after_successor_acquires_lease():
+    redis = _SharedRedis()
+    first = RedisConsumerLease(redis, "stream:market.trade.DOGEUSDT", "state", "p1")
+    second = RedisConsumerLease(redis, "stream:market.trade.DOGEUSDT", "state", "p2")
+    assert await first.acquire()
+    old_context = bind_consumer_lease(first)
+    try:
+        redis.values.pop(first.lease_key)
+        assert await second.acquire()
+        with pytest.raises(ConsumerLeaseLost):
+            await ack_current_consumer_entry(
+                redis, "stream:market.trade.DOGEUSDT", "state", "1700000000000-0"
+            )
+        assert redis.acks == []
+    finally:
+        reset_consumer_lease(old_context)
+    new_context = bind_consumer_lease(second)
+    try:
+        assert await ack_current_consumer_entry(
+            redis, "stream:market.trade.DOGEUSDT", "state", "1700000000000-0"
+        ) == 1
+        assert redis.acks == [
+            ("stream:market.trade.DOGEUSDT", "state", "1700000000000-0")
+        ]
+    finally:
+        reset_consumer_lease(new_context)
+        await first.release()
+        await second.release()
