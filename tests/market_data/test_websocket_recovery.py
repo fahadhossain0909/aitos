@@ -74,7 +74,24 @@ class _BookAdapter(JsonWebSocketAdapter):
 
 @pytest.mark.asyncio
 async def test_book_stream_waits_for_snapshot_after_initial_connect_and_reconnect():
-    adapter = _BookAdapter()
+    class _CleanCloseWebSocket(_FakeWebSocket):
+        async def __anext__(self):
+            try:
+                frame = next(self._frames)
+            except StopIteration:
+                raise StopAsyncIteration
+            return json.dumps(frame)
+
+    adapter = _BookAdapter(
+        [
+            _CleanCloseWebSocket(
+                [{"type": "snapshot", "sequence": 11}]
+            ),
+            _CleanCloseWebSocket(
+                [{"type": "snapshot", "sequence": 13}]
+            ),
+        ]
+    )
     stream = adapter._stream(["BTCUSDT"], {"op": "subscribe"}, adapter._parse_book)
 
     first = await anext(stream)
