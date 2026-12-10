@@ -990,14 +990,6 @@ class MarketDataRepository(AITOSModule):
                         [row["query_duration_ms"] for row in flush_query_rows]
                     ),
                     "source_query_rows": source_query_rows,
-                        {
-                            "query_id": str(row[0]),
-                            "query_duration_ms": float(row[1] or 0.0),
-                            "written_rows": int(row[2] or 0),
-                            "exception_code": int(row[3] or 0),
-                        }
-                        for row in source_rows
-                    ],
                     "async_insert_rows": [
                         {
                             "query_id": str(row[0]),
