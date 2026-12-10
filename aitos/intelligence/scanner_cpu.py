@@ -207,6 +207,30 @@ def _execute_timed(function, args):
     return result, (time.perf_counter() - started) * 1000.0
 
 
+def _warm_scanner_cpu_worker() -> int:
+    """Import feature modules in the worker before market streams are activated."""
+    from aitos.intelligence import indicators
+    from aitos.intelligence.amt.engine import AMTEngine
+    from aitos.intelligence.footprint import FootprintEngine
+    from aitos.intelligence.footprint_signals import FootprintSignalEngine
+    from aitos.intelligence.order_flow_engine import OrderFlowEngine
+
+    # Keep references live through the import warmup and return the worker PID.
+    _ = indicators, AMTEngine, FootprintEngine, FootprintSignalEngine, OrderFlowEngine
+    return os.getpid()
+
+
+async def warm_scanner_cpu_executor() -> list[int]:
+    """Start the bounded spawned pool and import the scanner hot-path modules."""
+    executor = get_scanner_cpu_executor()
+    loop = asyncio.get_running_loop()
+    warmups = [
+        loop.run_in_executor(executor, _warm_scanner_cpu_worker)
+        for _ in range(_SCANNER_CPU_WORKERS)
+    ]
+    return sorted(set(await asyncio.gather(*warmups)))
+
+
 def get_scanner_cpu_executor() -> ProcessPoolExecutor:
     """Return the process-wide, bounded scanner CPU executor."""
     global _EXECUTOR

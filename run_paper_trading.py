@@ -430,6 +430,12 @@ async def _start_optional_statistical_drift_monitor(
 
 
 async def _run_paper_trading(cleanup: AsyncExitStack) -> None:
+    from aitos.intelligence.scanner_cpu import (
+        shutdown_scanner_cpu_executor,
+        warm_scanner_cpu_executor,
+    )
+
+    cleanup.push_async_callback(asyncio.to_thread, shutdown_scanner_cpu_executor)
     settings = get_settings()
     if settings.tuning.mode != "paper":
         raise RuntimeError(
@@ -612,6 +618,11 @@ async def _run_paper_trading(cleanup: AsyncExitStack) -> None:
                 "restored_open_trades": restored_count,
             }
         },
+    )
+    scanner_worker_pids = await warm_scanner_cpu_executor()
+    logger.info(
+        "scanner CPU worker pool warmed before market streams",
+        extra={"aitos_extra": {"worker_pids": scanner_worker_pids}},
     )
     await initialize_all(components)
     # Canonical market streams only become active during initialize_all().

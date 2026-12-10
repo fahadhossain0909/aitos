@@ -15,6 +15,7 @@ from aitos.intelligence.scanner_cpu import (
     compute_scanner_market_features,
     get_scanner_cpu_executor,
     run_scanner_cpu,
+    warm_scanner_cpu_executor,
     shutdown_scanner_cpu_executor,
 )
 from aitos.models.market import Kline, TradeSide, TradeTick
@@ -393,6 +394,21 @@ async def test_spawned_worker_writes_bounded_function_level_cpu_profile(
     assert len(profiles) == 1
     stats = pstats.Stats(str(profiles[0]))
     assert any(function == "_busy_cpu_kernel" for _, _, function in stats.stats)
+
+
+
+@pytest.mark.asyncio
+async def test_warm_scanner_cpu_executor_starts_spawned_workers():
+    import asyncio
+
+    await asyncio.to_thread(shutdown_scanner_cpu_executor)
+    try:
+        worker_pids = await warm_scanner_cpu_executor()
+        assert worker_pids
+        assert all(isinstance(pid, int) and pid > 0 for pid in worker_pids)
+    finally:
+        await asyncio.to_thread(shutdown_scanner_cpu_executor)
+
 
 
 def test_scanner_cpu_worker_budget_honors_staging_environment_override(monkeypatch):
