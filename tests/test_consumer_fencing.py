@@ -136,3 +136,21 @@ async def test_handler_fence_context_rejects_a_stale_consumer_epoch():
     finally:
         reset_consumer_lease(context_token)
         await lease.release()
+
+@pytest.mark.asyncio
+async def test_old_handler_context_cannot_inherit_reacquired_lease_epoch():
+    redis = _SharedRedis()
+    lease = RedisConsumerLease(redis, "stream:market.trade.XRPUSDT", "state", "p1")
+    assert await lease.acquire()
+    original_token = lease.token
+    context_token = bind_consumer_lease(lease)
+    try:
+        redis.values.pop(lease.lease_key)
+        assert await lease.acquire()
+        assert lease.token > original_token
+        with pytest.raises(ConsumerLeaseLost):
+            await assert_current_consumer_fence()
+    finally:
+        reset_consumer_lease(context_token)
+        await lease.release()
+
