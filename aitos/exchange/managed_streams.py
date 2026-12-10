@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from math import ceil
 from collections import deque
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -117,15 +118,15 @@ class ManagedStreamSet:
             if ordered_waits:
                 self._queue_wait_percentiles = {
                     "queue_wait_p50_ms": round(
-                        ordered_waits[int((len(ordered_waits) - 1) * 0.50 + 0.5)],
+                        ordered_waits[max(0, ceil(len(ordered_waits) * 0.50) - 1)],
                         3,
                     ),
                     "queue_wait_p95_ms": round(
-                        ordered_waits[int((len(ordered_waits) - 1) * 0.95 + 0.5)],
+                        ordered_waits[max(0, ceil(len(ordered_waits) * 0.95) - 1)],
                         3,
                     ),
                     "queue_wait_p99_ms": round(
-                        ordered_waits[int((len(ordered_waits) - 1) * 0.99 + 0.5)],
+                        ordered_waits[max(0, ceil(len(ordered_waits) * 0.99) - 1)],
                         3,
                     ),
                 }
@@ -396,7 +397,7 @@ class ManagedOrderBookStream:
         ordered = sorted(float(value) for value in samples)
 
         def percentile(fraction: float) -> float:
-            index = min(len(ordered) - 1, int((len(ordered) - 1) * fraction + 0.5))
+            index = min(len(ordered) - 1, max(0, ceil(len(ordered) * fraction) - 1))
             return round(ordered[index], 3)
 
         self._reconnect_recovery_by_symbol[symbol] = {

@@ -10,7 +10,7 @@ def test_websocket_latency_summary_is_bounded_and_reports_tail():
 
     assert summary["count"] == 4
     assert summary["p50_ms"] == 2.0
-    assert summary["p95_ms"] == 3.0
+    assert summary["p95_ms"] == 10.0
     assert summary["p99_ms"] == 10.0
     assert summary["max_ms"] == 10.0
 

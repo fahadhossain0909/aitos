@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from math import ceil
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timezone
@@ -317,7 +318,7 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
             def percentile(fraction: float) -> float | None:
                 if not values:
                     return None
-                index = min(len(values) - 1, int((len(values) - 1) * fraction + 0.5))
+                index = min(len(values) - 1, max(0, ceil(len(values) * fraction) - 1))
                 return round(values[index], 4)
 
             snapshot = {
@@ -358,9 +359,9 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
         ordered = sorted(samples)
         return {
             "count": len(ordered),
-            "p50_ms": round(ordered[int((len(ordered) - 1) * 0.50)], 3),
-            "p95_ms": round(ordered[int((len(ordered) - 1) * 0.95)], 3),
-            "p99_ms": round(ordered[int((len(ordered) - 1) * 0.99)], 3),
+            "p50_ms": round(ordered[max(0, ceil(len(ordered) * 0.50) - 1)], 3),
+            "p95_ms": round(ordered[max(0, ceil(len(ordered) * 0.95) - 1)], 3),
+            "p99_ms": round(ordered[max(0, ceil(len(ordered) * 0.99) - 1)], 3),
             "max_ms": round(ordered[-1], 3),
         }
 
