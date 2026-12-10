@@ -525,6 +525,148 @@ async def test_two_independent_consumers_serialize_same_group_completion(
         await client_b.aclose()
 
 
+
+def _cross_process_eventbus_worker(
+    socket_path, owner, topic, release_first, result_queue
+):
+    async def run():
+        redis = Redis(unix_socket_path=socket_path)
+        bus = EventBus(redis)
+        await bus.initialize({})
+
+        async def handler(event):
+            sequence = event.payload["sequence"]
+            result_queue.put((owner, "started", sequence))
+            if owner == "first" and not await asyncio.to_thread(
+                release_first.wait, 10
+            ):
+                raise TimeoutError("first process was not released")
+            await redis.rpush("aitos:test:eventbus-process-order", owner)
+            result_queue.put((owner, "completed", sequence))
+
+        await bus.subscribe(
+            topic,
+            handler,
+            group="stateful-cross-process",
+            start_id="0",
+            max_in_flight=1,
+            single_active_group=True,
+        )
+        result_queue.put((owner, "subscribed"))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 10
+        while bus._acked_events < 1:
+            if loop.time() >= deadline:
+                raise TimeoutError(f"{owner} process did not ACK its event")
+            await asyncio.sleep(0.01)
+        result_queue.put((owner, "acked", bus._acked_events))
+        await bus.shutdown()
+        await redis.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.asyncio
+async def test_separate_os_processes_preserve_eventbus_stateful_group_order(
+    isolated_redis,
+):
+    """The real EventBus wrapper serializes stateful handlers across OS processes."""
+    context = multiprocessing.get_context("spawn")
+    release_first = context.Event()
+    result_queue = context.Queue()
+    first = context.Process(
+        target=_cross_process_eventbus_worker,
+        args=(
+            str(isolated_redis.socket),
+            "first",
+            "audit.cross-process-os.trade",
+            release_first,
+            result_queue,
+        ),
+    )
+    second = context.Process(
+        target=_cross_process_eventbus_worker,
+        args=(
+            str(isolated_redis.socket),
+            "second",
+            "audit.cross-process-os.book",
+            release_first,
+            result_queue,
+        ),
+    )
+    publisher = EventBus(isolated_redis.client)
+    order_key = "aitos:test:eventbus-process-order"
+    try:
+        await isolated_redis.client.delete(order_key)
+        await publisher.initialize({})
+        first.start()
+        assert result_queue.get(timeout=5) == ("first", "subscribed")
+        await publisher.publish(
+            Event(
+                topic="audit.cross-process-os.trade",
+                payload={"sequence": 1},
+            )
+        )
+        assert result_queue.get(timeout=5) == ("first", "started", 1)
+
+        second.start()
+        assert result_queue.get(timeout=5) == ("second", "subscribed")
+        await publisher.publish(
+            Event(
+                topic="audit.cross-process-os.book",
+                payload={"sequence": 2},
+            )
+        )
+        await asyncio.sleep(0.2)
+        pending_messages = []
+        while True:
+            try:
+                pending_messages.append(result_queue.get_nowait())
+            except queue.Empty:
+                break
+        assert not any(
+            message[0] == "second" and message[1] == "started"
+            for message in pending_messages
+        )
+
+        release_first.set()
+        observed = list(pending_messages)
+        acknowledged = set()
+        deadline = asyncio.get_running_loop().time() + 10
+        while acknowledged != {"first", "second"}:
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError(f"process ACKs not observed: {observed!r}")
+            try:
+                message = result_queue.get(timeout=1)
+            except queue.Empty:
+                continue
+            observed.append(message)
+            if len(message) >= 2 and message[1] == "acked":
+                acknowledged.add(message[0])
+
+        first.join(5)
+        second.join(5)
+        assert first.exitcode == 0
+        assert second.exitcode == 0
+        order = await isolated_redis.client.lrange(order_key, 0, -1)
+        order = [
+            value.decode() if isinstance(value, bytes) else value
+            for value in order
+        ]
+        assert order == ["first", "second"]
+    finally:
+        release_first.set()
+        await publisher.shutdown()
+        for process in (first, second):
+            if process.pid is not None:
+                process.join(5)
+                if process.is_alive():
+                    process.terminate()
+                    process.join(5)
+        result_queue.close()
+        result_queue.join_thread()
+
+
 def _cross_process_consumer_lease_worker(
     socket_path, owner, first_acquired, release_first, result_queue
 ):
