@@ -137,6 +137,7 @@ async def test_handler_fence_context_rejects_a_stale_consumer_epoch():
         reset_consumer_lease(context_token)
         await lease.release()
 
+
 @pytest.mark.asyncio
 async def test_old_handler_context_cannot_inherit_reacquired_lease_epoch():
     redis = _SharedRedis()
