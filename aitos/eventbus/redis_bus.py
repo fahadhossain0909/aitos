@@ -1041,7 +1041,13 @@ class EventBus(AITOSModule):
         """
         ack_started = time.perf_counter()
         try:
-            await self._redis.xack(stream_key, group, entry_id)
+            from aitos.eventbus.consumer_fencing import (
+                ack_current_consumer_entry,
+            )
+
+            await ack_current_consumer_entry(
+                self._redis, stream_key, group, entry_id
+            )
         except BaseException:
             self._consumer_ack_samples_ms.append(
                 (time.perf_counter() - ack_started) * 1000.0
