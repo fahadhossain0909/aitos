@@ -159,6 +159,15 @@ jobs:
           CLICKHOUSE_DATABASE=$CLICKHOUSE_DATABASE
           AITOS_RUNTIME_IMAGE=ghcr.io/fahadhossain0909/aitos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
           EOF
+      - name: Focused latency regression diagnostics
+        shell: bash
+        run: |
+          set +e
+          status=0
+          pytest -vv --tb=long --timeout=30 tests/intelligence/test_live_liquidity_state.py::test_live_state_explicit_trade_correction_rebuilds_flow_snapshot || status=1
+          pytest -vv --tb=long --timeout=30 tests/intelligence/test_order_flow_replay_golden.py::test_periodic_reconciliation_repairs_rolling_numeric_drift tests/intelligence/test_order_flow_replay_golden.py::test_rolling_window_automatically_reconciles_after_bounded_update_count || status=1
+          pytest -vv --tb=long --timeout=30 tests/statistics/test_a_stat_feedback.py || status=1
+          exit "$status"
       - name: Run unit and integration tests with coverage
         env:
           PYTHONPATH: .
