@@ -359,7 +359,7 @@ if [ -s "$acceptance_health" ]; then
   # misclassifying an available unhealthy response as missing health data.
   docker logs --since "${DIAGNOSTIC_LOG_MINUTES}m" --timestamps aitos-paper >"$acceptance_runtime" 2>&1 || true
   grep 'paper signal diagnostics' "$acceptance_runtime" >"$acceptance_diagnostics" || true
-  if command -v python3 >/dev/null 2>&1 && python3 scripts/paper_runtime_acceptance.py --health "$acceptance_health" --diagnostics "$acceptance_diagnostics" --runtime-log "$acceptance_runtime" --http-status "$acceptance_http_code" --cpu-profile "$MAIN_CPU_PROFILE" --scanner-worker-profile-dir "$WORKER_CPU_PROFILE_DIR" --require-cpu-profile --require-scanner-worker-profile --require-clickhouse-server-latency --runtime-callgraph "$RUNTIME_CALLGRAPH" --require-runtime-callgraph; then
+  if command -v python3 >/dev/null 2>&1 && python3 scripts/paper_runtime_acceptance.py --health "$acceptance_health" --diagnostics "$acceptance_diagnostics" --runtime-log "$acceptance_runtime" --http-status "$acceptance_http_code" --cpu-profile "$MAIN_CPU_PROFILE" --scanner-worker-profile-dir "$WORKER_CPU_PROFILE_DIR" --require-cpu-profile --require-scanner-worker-profile --require-clickhouse-server-latency --runtime-callgraph "$RUNTIME_CALLGRAPH" --require-runtime-callgraph --require-ws-receive-telemetry; then
     echo 'Market-data acceptance: PASS'
   else
     echo 'BLOCKER: market-data runtime acceptance gate failed or could not run.'

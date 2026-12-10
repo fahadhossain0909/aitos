@@ -33,6 +33,22 @@ def _healthy_payload():
                             "abnormal_close_count": 1,
                             "successful_handshakes": 100,
                             "max_ping_rtt_ms": 100,
+                            "e2e_receive_percentiles": {
+                                "source_age_ms": {
+                                    "count": 100,
+                                    "p50": 15,
+                                    "p95": 30,
+                                    "p99": 40,
+                                    "max": 60,
+                                },
+                                "receive_wait_ms": {
+                                    "count": 100,
+                                    "p50": 1,
+                                    "p95": 3,
+                                    "p99": 5,
+                                    "max": 8,
+                                },
+                            },
                         },
                     },
                     "canonical_persistence": {
@@ -211,6 +227,25 @@ def test_acceptance_blocks_missing_p99_in_latency_distribution():
         "canonical persistence queue latency distribution is missing p99_ms" in item
         for item in blockers
     )
+
+
+
+
+def test_acceptance_requires_exchange_websocket_receive_percentiles():
+    health = _healthy_payload()
+    del health["modules"][0]["details"]["canonical_market_data"]["transport"][
+        "e2e_receive_percentiles"
+    ]
+
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        require_ws_receive_telemetry=True,
+    )
+
+    assert any("missing Binance websocket receive-stage telemetry" in item for item in blockers)
 
 
 

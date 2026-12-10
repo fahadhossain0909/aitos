@@ -361,6 +361,36 @@ def _latency_distribution_complete(stats: Any) -> bool:
     return values == sorted(values)
 
 
+
+def _check_ws_receive_telemetry(
+    ingestion: dict[str, Any], blockers: list[str], notes: list[str]
+) -> None:
+    canonical = ingestion.get("canonical_market_data")
+    transport = canonical.get("transport") if isinstance(canonical, dict) else None
+    percentiles = (
+        transport.get("e2e_receive_percentiles")
+        if isinstance(transport, dict)
+        else None
+    )
+    if not isinstance(percentiles, dict):
+        blockers.append("missing Binance websocket receive-stage telemetry")
+        return
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "WebSocket exchange source age",
+        percentiles.get("source_age_ms"),
+        millisecond_suffix=False,
+    )
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "WebSocket receive wait",
+        percentiles.get("receive_wait_ms"),
+        millisecond_suffix=False,
+    )
+
+
 def _check_clickhouse_server_latency(
     persistence: dict[str, Any], blockers: list[str], notes: list[str]
 ) -> None:
@@ -418,6 +448,7 @@ def evaluate(
     http_status: str = "200",
     stack_summary: dict[str, Any] | None = None,
     require_clickhouse_server_latency: bool = False,
+    require_ws_receive_telemetry: bool = False,
 ) -> tuple[list[str], list[str]]:
     blockers: list[str] = []
     notes: list[str] = []
@@ -916,6 +947,9 @@ def evaluate(
     if require_clickhouse_server_latency:
         _check_clickhouse_server_latency(persistence, blockers, notes)
 
+    if require_ws_receive_telemetry:
+        _check_ws_receive_telemetry(ingestion, blockers, notes)
+
     analytics_persistence = _module(health, "market-os-persistence")
     analytics_tables = analytics_persistence.get("table_write_latency", {})
     if not isinstance(analytics_tables, dict):
@@ -984,6 +1018,7 @@ def main() -> int:
     parser.add_argument("--require-cpu-profile", action="store_true")
     parser.add_argument("--require-scanner-worker-profile", action="store_true")
     parser.add_argument("--require-clickhouse-server-latency", action="store_true")
+    parser.add_argument("--require-ws-receive-telemetry", action="store_true")
     parser.add_argument("--runtime-callgraph", type=Path)
     parser.add_argument("--require-runtime-callgraph", action="store_true")
     args = parser.parse_args()
@@ -1006,6 +1041,7 @@ def main() -> int:
         http_status=str(args.http_status),
         stack_summary=_stack_summary(args.runtime_log),
         require_clickhouse_server_latency=args.require_clickhouse_server_latency,
+        require_ws_receive_telemetry=args.require_ws_receive_telemetry,
     )
     if redis_error:
         blockers.append(f"Redis consumer-group telemetry unavailable: {redis_error}")
