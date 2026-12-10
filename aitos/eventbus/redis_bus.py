@@ -480,6 +480,59 @@ class EventBus(AITOSModule):
             "max_age_seconds": round(max_age_ms / 1000.0, 3),
         }
 
+    async def unsubscribe(
+        self, subscription: Subscription, *, grace_period_seconds: float = 2.0
+    ) -> None:
+        """Stop one subscription and bound transport-level cancellation stalls.
+
+        Redis clients can leave a cancelled blocking read waiting on a socket.
+        Give the task a short cooperative window, then disconnect in-use
+        connections so the cancelled command can unwind. Unacked stream entries
+        remain in the PEL and are recoverable by the next consumer.
+        """
+        subscription.cancel()
+        task = subscription._task
+        _, pending = await asyncio.wait(
+            {task}, timeout=min(max(0.0, grace_period_seconds), 2.0)
+        )
+        if pending:
+            logger.warning(
+                "subscription did not stop within the graceful window; "
+                "disconnecting Redis client connections",
+                extra={
+                    "aitos_extra": {
+                        "group": subscription.group,
+                        "topic": subscription.topic_pattern,
+                        "grace_period_seconds": grace_period_seconds,
+                    }
+                },
+            )
+            pool = getattr(self._redis, "connection_pool", None)
+            disconnect = getattr(pool, "disconnect", None)
+            if callable(disconnect):
+                try:
+                    result = disconnect(inuse_connections=True)
+                    if asyncio.iscoroutine(result):
+                        await asyncio.wait_for(result, timeout=1.0)
+                except Exception:
+                    logger.warning(
+                        "Redis connection-pool disconnect during subscription "
+                        "shutdown failed",
+                        exc_info=True,
+                    )
+            subscription.cancel()
+            _, pending = await asyncio.wait(pending, timeout=1.0)
+        if pending:
+            raise RuntimeError(
+                "subscription consumer task remained pending after Redis "
+                "connection shutdown"
+            )
+        await asyncio.gather(task, return_exceptions=True)
+        try:
+            self._subscriptions.remove(subscription)
+        except ValueError:
+            pass
+
     async def shutdown(self, grace_period_seconds: float = 30.0) -> None:
         for sub in self._subscriptions:
             sub.cancel()
