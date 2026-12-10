@@ -37,6 +37,7 @@ def _scanner_cpu_worker_count() -> int:
 
 _SCANNER_CPU_WORKERS = _scanner_cpu_worker_count()
 _EXECUTOR: ProcessPoolExecutor | None = None
+_WORKER_PROFILE_SEQUENCE = 0
 
 
 def _cpu_slot_for_loop() -> asyncio.Semaphore:
@@ -160,10 +161,49 @@ def compute_scanner_feature_bundle(
     return (*core, amt_context, footprint_signals)
 
 
+def _next_worker_profile_path() -> str | None:
+    """Return a bounded per-worker profile path when staging profiling is enabled."""
+    global _WORKER_PROFILE_SEQUENCE
+    profile_dir = os.getenv("AITOS_SCANNER_CPU_PROFILE_DIR", "").strip()
+    if not profile_dir:
+        return None
+    try:
+        profile_limit = max(0, int(os.getenv("AITOS_SCANNER_CPU_PROFILE_LIMIT", "3")))
+    except ValueError:
+        profile_limit = 3
+    if profile_limit == 0 or _WORKER_PROFILE_SEQUENCE >= profile_limit:
+        return None
+    _WORKER_PROFILE_SEQUENCE += 1
+    try:
+        os.makedirs(profile_dir, exist_ok=True)
+    except OSError:
+        return None
+    return os.path.join(
+        profile_dir,
+        f"scanner-worker-{os.getpid()}-{_WORKER_PROFILE_SEQUENCE:03d}.pstats",
+    )
+
+
 def _execute_timed(function, args):
-    """Measure worker execution separately from parent round-trip time."""
+    """Measure worker compute and optionally capture bounded function-level CPU profiles."""
     started = time.perf_counter()
-    result = function(*args)
+    profile_path = _next_worker_profile_path()
+    profiler = None
+    if profile_path is not None:
+        import cProfile
+
+        profiler = cProfile.Profile()
+        profiler.enable()
+    try:
+        result = function(*args)
+    finally:
+        if profiler is not None:
+            profiler.disable()
+            try:
+                profiler.dump_stats(profile_path)
+            except OSError:
+                # Profiling is observational; a disk error must not fail trading work.
+                pass
     return result, (time.perf_counter() - started) * 1000.0
 
 

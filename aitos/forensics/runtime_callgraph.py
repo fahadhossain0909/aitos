@@ -11,6 +11,8 @@ import asyncio
 import cProfile
 import gc
 import json
+import math
+import os
 import queue
 import sys
 import threading
@@ -36,7 +38,20 @@ class RuntimeCallGraph:
         self._started = 0.0
         self._previous_sys_profile: Any = None
         self._previous_thread_profile: Any = None
+        self._original_sys_profile: Any = None
+        self._original_thread_profile: Any = None
         self._patched_initializers: list[tuple[type, Any]] = []
+
+    def chain_current_profile(self, *, include_current: bool) -> None:
+        """Keep call-edge tracing active while another profiler is enabled or disabled."""
+        current = sys.getprofile()
+        if current is not self._profile:
+            self._previous_sys_profile = (
+                current if include_current else self._original_sys_profile
+            )
+            sys.setprofile(self._profile)
+        elif not include_current:
+            self._previous_sys_profile = self._original_sys_profile
 
     def _in_checkout(self, filename: str) -> bool:
         cached = self._path_cache.get(filename)
@@ -181,6 +196,8 @@ class RuntimeCallGraph:
         self._started = time.perf_counter()
         self._previous_sys_profile = sys.getprofile()
         self._previous_thread_profile = threading.getprofile()
+        self._original_sys_profile = self._previous_sys_profile
+        self._original_thread_profile = self._previous_thread_profile
         # Record constructor arguments without replacing queue/semaphore types.
         # The original initializer is restored on exit; runtime objects keep
         # the observed configured capacity for the final resource snapshot.
@@ -259,27 +276,117 @@ class RuntimeCallGraph:
         )
 
 
+def _cpu_profile_window_settings() -> tuple[float, float] | None:
+    raw_window = os.getenv("AITOS_CPU_PROFILE_WINDOW_SECONDS", "").strip()
+    if not raw_window:
+        return None
+    try:
+        window_seconds = float(raw_window)
+        delay_seconds = float(os.getenv("AITOS_CPU_PROFILE_DELAY_SECONDS", "0"))
+    except ValueError:
+        return None
+    if (
+        not math.isfinite(window_seconds)
+        or not math.isfinite(delay_seconds)
+        or window_seconds <= 0
+        or delay_seconds < 0
+    ):
+        return None
+    return delay_seconds, window_seconds
+
+
 def run_profiled(
     coroutine: Any,
     *,
     cpu_profile_path: str | Path | None = None,
     callgraph_path: str | Path | None = None,
 ) -> None:
-    """Run one async runtime with opt-in event-loop CPU and call-edge profiles."""
+    """Run one async runtime with opt-in call edges and bounded CPU profiling."""
     if not cpu_profile_path and not callgraph_path:
         asyncio.run(coroutine)
         return
 
     profiler = cProfile.Profile() if cpu_profile_path else None
-    if profiler is not None:
-        profiler.enable()
-    context = RuntimeCallGraph(callgraph_path) if callgraph_path else nullcontext()
-    try:
+    graph = RuntimeCallGraph(callgraph_path) if callgraph_path else None
+    context = graph if graph is not None else nullcontext()
+    window = _cpu_profile_window_settings() if profiler is not None else None
+
+    if profiler is None:
         with context:
             asyncio.run(coroutine)
-    finally:
-        if profiler is not None:
+        return
+
+    if window is None:
+        profiler.enable()
+        try:
+            with context:
+                asyncio.run(coroutine)
+        finally:
             profiler.disable()
             output = Path(cpu_profile_path)
             output.parent.mkdir(parents=True, exist_ok=True)
             profiler.dump_stats(str(output))
+        return
+
+    delay_seconds, window_seconds = window
+    profile_state: dict[str, Any] = {
+        "enabled": False,
+        "started_at": None,
+        "finished_at": None,
+        "written": False,
+    }
+
+    def enable_profile() -> None:
+        if profile_state["enabled"] or profile_state["written"]:
+            return
+        profiler.enable()
+        profile_state["enabled"] = True
+        profile_state["started_at"] = time.time()
+        if graph is not None:
+            graph.chain_current_profile(include_current=True)
+
+    def finish_profile() -> None:
+        if profile_state["written"] or profile_state["started_at"] is None:
+            return
+        if profile_state["enabled"]:
+            profiler.disable()
+            profile_state["enabled"] = False
+            if graph is not None:
+                graph.chain_current_profile(include_current=False)
+        profile_state["finished_at"] = time.time()
+        output = Path(cpu_profile_path)
+        try:
+            output.parent.mkdir(parents=True, exist_ok=True)
+            profiler.dump_stats(str(output))
+            metadata = {
+                "profile_started_at_epoch": profile_state["started_at"],
+                "profile_finished_at_epoch": profile_state["finished_at"],
+                "profile_duration_seconds": round(
+                    profile_state["finished_at"] - profile_state["started_at"], 3
+                ),
+                "requested_window_seconds": window_seconds,
+                "delay_seconds": delay_seconds,
+            }
+            Path(f"{output}.json").write_text(
+                json.dumps(metadata, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            profile_state["written"] = True
+        except OSError:
+            # Profiling is observational; the acceptance gate reports missing files.
+            return
+
+    async def run_windowed() -> None:
+        loop = asyncio.get_running_loop()
+        if delay_seconds <= 0:
+            enable_profile()
+        else:
+            loop.call_later(delay_seconds, enable_profile)
+        loop.call_later(delay_seconds + window_seconds, finish_profile)
+        await coroutine
+
+    with context:
+        try:
+            asyncio.run(run_windowed())
+        finally:
+            finish_profile()

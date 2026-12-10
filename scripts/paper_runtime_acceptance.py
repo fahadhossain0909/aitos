@@ -85,9 +85,9 @@ def _stack_summary(path: Path) -> dict[str, Any]:
     }
 
 
-def _cpu_profile_summary(path: Path, limit: int = 25) -> dict[str, Any]:
-    """Return exact function-level cProfile CPU totals for the event-loop thread."""
-    stats = pstats.Stats(str(path))
+def _profile_stats_summary(
+    stats: pstats.Stats, profile_path: str, scope: str, limit: int
+) -> dict[str, Any]:
     functions = []
     for (filename, line, function), values in stats.stats.items():
         primitive_calls, calls, self_seconds, cumulative_seconds, _callers = values
@@ -111,13 +111,65 @@ def _cpu_profile_summary(path: Path, limit: int = 25) -> dict[str, Any]:
         )
     )
     return {
-        "profile_path": str(path),
+        "profile_path": profile_path,
         "total_calls": stats.total_calls,
         "primitive_calls": stats.prim_calls,
         "total_cpu_seconds": round(stats.total_tt, 6),
-        "scope": "profiled Python thread; process-pool workers are not included",
+        "scope": scope,
         "top_functions": functions[: max(1, int(limit))],
     }
+
+
+def _cpu_profile_summary(path: Path, limit: int = 25) -> dict[str, Any]:
+    """Return exact function-level cProfile CPU totals for the main runtime thread."""
+    stats = pstats.Stats(str(path))
+    report = _profile_stats_summary(
+        stats,
+        str(path),
+        "main runtime thread; process-pool workers are summarized separately",
+        limit,
+    )
+    metadata_path = Path(f"{path}.json")
+    if metadata_path.is_file():
+        try:
+            report["window_metadata"] = json.loads(
+                metadata_path.read_text(encoding="utf-8")
+            )
+        except (OSError, json.JSONDecodeError):
+            report["window_metadata"] = {"error": "profile metadata is unreadable"}
+    return report
+
+
+def _scanner_worker_cpu_profile_summary(
+    profile_dir: Path, limit: int = 25
+) -> dict[str, Any]:
+    """Merge bounded cProfile samples collected inside spawned scanner workers."""
+    paths = sorted(profile_dir.glob("scanner-worker-*.pstats"))
+    if not paths:
+        return {
+            "sample_count": 0,
+            "worker_process_count": 0,
+            "profile_files": [],
+            "top_functions": [],
+        }
+    stats = pstats.Stats(str(paths[0]))
+    for path in paths[1:]:
+        stats.add(str(path))
+    worker_pids = {
+        path.name.split("-")[2]
+        for path in paths
+        if len(path.name.split("-")) >= 4
+    }
+    report = _profile_stats_summary(
+        stats,
+        str(profile_dir),
+        "spawned scanner CPU worker processes",
+        limit,
+    )
+    report["sample_count"] = len(paths)
+    report["worker_process_count"] = len(worker_pids)
+    report["profile_files"] = [path.name for path in paths]
+    return report
 
 
 def _module(health: dict[str, Any], module_id: str) -> dict[str, Any]:
@@ -706,6 +758,9 @@ def main() -> int:
         help="Optional cProfile artifact produced with AITOS_CPU_PROFILE_PATH",
     )
     parser.add_argument("--cpu-profile-top", type=int, default=25)
+    parser.add_argument("--scanner-worker-profile-dir", type=Path)
+    parser.add_argument("--require-cpu-profile", action="store_true")
+    parser.add_argument("--require-scanner-worker-profile", action="store_true")
     args = parser.parse_args()
     try:
         health = json.loads(args.health.read_text(encoding="utf-8"))
@@ -729,13 +784,38 @@ def main() -> int:
     if redis_error:
         blockers.append(f"Redis consumer-group telemetry unavailable: {redis_error}")
     print("=== Market-data runtime acceptance gate ===")
-    if args.cpu_profile is not None:
+    if args.cpu_profile is None:
+        if args.require_cpu_profile:
+            blockers.append("main runtime CPU profile is required but was not supplied")
+    else:
         try:
             profile = _cpu_profile_summary(args.cpu_profile, args.cpu_profile_top)
         except (OSError, pstats.StatsError, ValueError) as exc:
             blockers.append(f"CPU profile could not be read: {exc}")
         else:
             print("CPU PROFILE: " + json.dumps(profile, sort_keys=True))
+    if args.scanner_worker_profile_dir is None:
+        if args.require_scanner_worker_profile:
+            blockers.append("scanner worker CPU profile directory is required")
+    else:
+        try:
+            worker_profile = _scanner_worker_cpu_profile_summary(
+                args.scanner_worker_profile_dir, args.cpu_profile_top
+            )
+        except (OSError, pstats.StatsError, ValueError) as exc:
+            blockers.append(f"scanner worker CPU profile could not be read: {exc}")
+        else:
+            print(
+                "SCANNER WORKER CPU PROFILE: "
+                + json.dumps(worker_profile, sort_keys=True)
+            )
+            if (
+                args.require_scanner_worker_profile
+                and worker_profile["sample_count"] <= 0
+            ):
+                blockers.append(
+                    "scanner worker CPU profile contains no sampled worker functions"
+                )
     for note in notes:
         print(f"OBSERVATION: {note}")
     for blocker in blockers:
