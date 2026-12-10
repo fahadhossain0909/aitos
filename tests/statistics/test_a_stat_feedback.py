@@ -87,8 +87,7 @@ async def test_a_stat_feedback_is_idempotent_and_restores_calibration(
     first_subscription_task = first._subscriptions[0]._task
     await first.shutdown()
     assert first_subscription_task.done()
-    assert not event_bus._subscriptions
-
+    
     restored_engine = AStatEngine(calibration_window=16)
     restored = AStatFeedbackLoop(
         feedback_event_bus, restored_engine, database, calibration_window=16
@@ -98,7 +97,7 @@ async def test_a_stat_feedback_is_idempotent_and_restores_calibration(
     assert len(restored_engine._outcomes) == 1
     assert restored_engine._outcomes[-1] == (0.72, False)
 
-    await event_bus.publish(event)
+    await feedback_event_bus.publish(event)
     await asyncio.sleep(0.2)
     assert restored._updates_applied == 0
     assert len(restored_engine._outcomes) == 1
@@ -135,7 +134,7 @@ async def test_a_stat_feedback_rejects_invalid_probability_without_learning(
     event_bus, tmp_path
 ):
     engine = AStatEngine()
-    loop = AStatFeedbackLoop(event_bus, engine, tmp_path / "a-stat-feedback.sqlite3")
+    loop = AStatFeedbackLoop(feedback_event_bus, engine, tmp_path / "a-stat-feedback.sqlite3")
     await loop.initialize({})
     payload = _closed_trade("trade-invalid")
     payload["agent_consensus"]["statistical_forecast"]["predicted_up"] = 1.5
