@@ -390,7 +390,6 @@ class LiveScannerCache:
                 pass
             return
         await assert_current_consumer_fence()
-        await assert_current_consumer_fence()
         state.trades.append(trade)
         state.order_flow.ingest(trade)
         state.trade_depth_matcher.add_trade(trade)
