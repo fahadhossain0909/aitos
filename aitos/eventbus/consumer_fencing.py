@@ -229,7 +229,6 @@ async def ack_current_consumer_entry(
     return await lease.ack_if_owned(stream_key, group, entry_id, value)
 
 
-
 class RedisConsumerLeaseManager:
     """Share one fenced owner across every stream using the same group name."""
 
