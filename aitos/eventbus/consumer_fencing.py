@@ -56,7 +56,7 @@ class ConsumerFence:
     token: int
 
 
-_CURRENT_CONSUMER_LEASE: ContextVar[tuple[RedisConsumerLease, str] | None] = ContextVar(
+_CURRENT_CONSUMER_LEASE: ContextVar[tuple[RedisConsumerLease, str, str, int] | None] = ContextVar(
     "aitos_current_consumer_lease", default=None
 )
 
@@ -123,14 +123,18 @@ class RedisConsumerLease:
         )
         return bool(result)
 
-    async def assert_owned(self) -> None:
-        if self.token is None:
-            raise ConsumerLeaseLost("consumer lease is not held")
-        result = await self.redis.eval(_CHECK_SCRIPT, 1, self.lease_key, self.value)
+    async def assert_value_owned(self, value: str) -> None:
+        """Validate the exact lease epoch captured when handler work began."""
+        result = await self.redis.eval(_CHECK_SCRIPT, 1, self.lease_key, value)
         if not result:
             raise ConsumerLeaseLost(
                 f"consumer lease lost for {self.stream}/{self.group}"
             )
+
+    async def assert_owned(self) -> None:
+        if self.token is None:
+            raise ConsumerLeaseLost("consumer lease is not held")
+        await self.assert_value_owned(self.value)
 
     async def release(self) -> None:
         if self.token is None:
@@ -156,7 +160,14 @@ class RedisConsumerLease:
 
 def bind_consumer_lease(lease: RedisConsumerLease, stream: str | None = None):
     """Bind a lease and its actual stream to the current handler task."""
-    return _CURRENT_CONSUMER_LEASE.set((lease, stream or lease.stream))
+    # Capture the exact owner value/token. Reading lease.token dynamically
+    # would let an old handler inherit a successor epoch if this manager
+    # reacquires the same lease object after cancellation.
+    value = lease.value
+    token = lease.token
+    if token is None:
+        raise ConsumerLeaseLost("cannot bind a handler without an acquired lease")
+    return _CURRENT_CONSUMER_LEASE.set((lease, stream or lease.stream, value, token))
 
 
 def reset_consumer_lease(token: Any) -> None:
@@ -168,18 +179,16 @@ def current_consumer_fence() -> ConsumerFence | None:
     bound = _CURRENT_CONSUMER_LEASE.get()
     if bound is None:
         return None
-    lease, stream = bound
-    if lease.token is None:
-        return None
-    return ConsumerFence(stream, lease.group, lease.owner, lease.token)
+    lease, stream, _value, token = bound
+    return ConsumerFence(stream, lease.group, lease.owner, token)
 
 
 async def assert_current_consumer_fence() -> None:
     """Fail closed if the current handler's distributed ownership is stale."""
     bound = _CURRENT_CONSUMER_LEASE.get()
     if bound is not None:
-        lease, _stream = bound
-        await lease.assert_owned()
+        lease, _stream, value, _token = bound
+        await lease.assert_value_owned(value)
 
 
 class RedisConsumerLeaseManager:
