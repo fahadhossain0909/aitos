@@ -171,6 +171,28 @@ def _scanner_worker_cpu_profile_summary(
     return report
 
 
+
+def _runtime_callgraph_summary(path: Path) -> dict[str, Any]:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    edges = payload.get("edges")
+    if not isinstance(edges, list):
+        raise ValueError("runtime callgraph has no edges array")
+    return {
+        "profile_path": str(path),
+        "unique_edge_count": int(payload.get("unique_edge_count", len(edges))),
+        "call_count": int(payload.get("call_count", 0)),
+        "capture_duration_seconds": float(
+            payload.get("capture_duration_seconds", payload.get("duration_seconds", 0))
+        ),
+        "dropped_edge_count": int(payload.get("dropped_edge_count", 0)),
+        "top_edges": sorted(
+            edges,
+            key=lambda item: int(item.get("calls", 0)),
+            reverse=True,
+        )[:25],
+    }
+
+
 def _module(health: dict[str, Any], module_id: str) -> dict[str, Any]:
     for item in health.get("modules", []):
         if isinstance(item, dict) and item.get("module_id") == module_id:
@@ -833,6 +855,8 @@ def main() -> int:
     parser.add_argument("--require-cpu-profile", action="store_true")
     parser.add_argument("--require-scanner-worker-profile", action="store_true")
     parser.add_argument("--require-clickhouse-server-latency", action="store_true")
+    parser.add_argument("--runtime-callgraph", type=Path)
+    parser.add_argument("--require-runtime-callgraph", action="store_true")
     args = parser.parse_args()
     try:
         health = json.loads(args.health.read_text(encoding="utf-8"))
@@ -867,6 +891,18 @@ def main() -> int:
             blockers.append(f"CPU profile could not be read: {exc}")
         else:
             print("CPU PROFILE: " + json.dumps(profile, sort_keys=True))
+    if args.runtime_callgraph is None:
+        if args.require_runtime_callgraph:
+            blockers.append("runtime callgraph is required but was not supplied")
+    else:
+        try:
+            runtime_graph = _runtime_callgraph_summary(args.runtime_callgraph)
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            blockers.append(f"runtime callgraph could not be read: {exc}")
+        else:
+            print("RUNTIME CALLGRAPH: " + json.dumps(runtime_graph, sort_keys=True))
+            if args.require_runtime_callgraph and runtime_graph["unique_edge_count"] <= 0:
+                blockers.append("runtime callgraph contains no dynamic call edges")
     if args.scanner_worker_profile_dir is None:
         if args.require_scanner_worker_profile:
             blockers.append("scanner worker CPU profile directory is required")

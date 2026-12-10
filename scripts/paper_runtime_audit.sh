@@ -336,6 +336,12 @@ CPU_PROFILE_ROOT="$HOME/aitos-staging-audit/cpu-profile"
 MAIN_CPU_PROFILE="$CPU_PROFILE_ROOT/main-process.pstats"
 WORKER_CPU_PROFILE_DIR="$CPU_PROFILE_ROOT/scanner-workers"
 mkdir -p "$WORKER_CPU_PROFILE_DIR"
+RUNTIME_CALLGRAPH="$CPU_PROFILE_ROOT/runtime-callgraph.json"
+if docker cp aitos-paper:/tmp/aitos-runtime-callgraph.json "$RUNTIME_CALLGRAPH" >/dev/null 2>&1; then
+  echo "Runtime callgraph copied: $RUNTIME_CALLGRAPH"
+else
+  echo "BLOCKER: runtime callgraph was not produced by the paper container."
+fi
 if docker cp aitos-paper:/tmp/aitos-cpu-profile.pstats "$MAIN_CPU_PROFILE" >/dev/null 2>&1; then
   echo "Main runtime CPU profile copied: $MAIN_CPU_PROFILE"
   docker cp aitos-paper:/tmp/aitos-cpu-profile.pstats.json "$MAIN_CPU_PROFILE.json" >/dev/null 2>&1 || true
@@ -353,7 +359,7 @@ if [ -s "$acceptance_health" ]; then
   # misclassifying an available unhealthy response as missing health data.
   docker logs --since "${DIAGNOSTIC_LOG_MINUTES}m" --timestamps aitos-paper >"$acceptance_runtime" 2>&1 || true
   grep 'paper signal diagnostics' "$acceptance_runtime" >"$acceptance_diagnostics" || true
-  if command -v python3 >/dev/null 2>&1 && python3 scripts/paper_runtime_acceptance.py --health "$acceptance_health" --diagnostics "$acceptance_diagnostics" --runtime-log "$acceptance_runtime" --http-status "$acceptance_http_code" --cpu-profile "$MAIN_CPU_PROFILE" --scanner-worker-profile-dir "$WORKER_CPU_PROFILE_DIR" --require-cpu-profile --require-scanner-worker-profile --require-clickhouse-server-latency; then
+  if command -v python3 >/dev/null 2>&1 && python3 scripts/paper_runtime_acceptance.py --health "$acceptance_health" --diagnostics "$acceptance_diagnostics" --runtime-log "$acceptance_runtime" --http-status "$acceptance_http_code" --cpu-profile "$MAIN_CPU_PROFILE" --scanner-worker-profile-dir "$WORKER_CPU_PROFILE_DIR" --require-cpu-profile --require-scanner-worker-profile --require-clickhouse-server-latency --runtime-callgraph "$RUNTIME_CALLGRAPH" --require-runtime-callgraph; then
     echo 'Market-data acceptance: PASS'
   else
     echo 'BLOCKER: market-data runtime acceptance gate failed or could not run.'

@@ -41,17 +41,37 @@ class RuntimeCallGraph:
         self._original_sys_profile: Any = None
         self._original_thread_profile: Any = None
         self._patched_initializers: list[tuple[type, Any]] = []
+        self._capture_started: float | None = None
+        self._capture_finished: float | None = None
+        self._active = False
+
+    def start_capture(self) -> None:
+        """Start collecting call edges, chaining any active CPU profiler."""
+        if self._active:
+            return
+        self._previous_sys_profile = sys.getprofile()
+        self._previous_thread_profile = threading.getprofile()
+        sys.setprofile(self._profile)
+        threading.setprofile(self._profile)
+        self._active = True
+        if self._capture_started is None:
+            self._capture_started = time.perf_counter()
+
+    def stop_capture(self) -> None:
+        """Stop collecting call edges and restore the profile hooks we chained."""
+        if not self._active:
+            return
+        self._capture_finished = time.perf_counter()
+        sys.setprofile(self._previous_sys_profile)
+        threading.setprofile(self._previous_thread_profile)
+        self._active = False
 
     def chain_current_profile(self, *, include_current: bool) -> None:
-        """Keep call-edge tracing active while another profiler is enabled or disabled."""
-        current = sys.getprofile()
-        if current is not self._profile:
-            self._previous_sys_profile = (
-                current if include_current else self._original_sys_profile
-            )
-            sys.setprofile(self._profile)
-        elif not include_current:
-            self._previous_sys_profile = self._original_sys_profile
+        """Compatibility wrapper for callers that toggle the profile hook."""
+        if include_current:
+            self.start_capture()
+        else:
+            self.stop_capture()
 
     def _in_checkout(self, filename: str) -> bool:
         cached = self._path_cache.get(filename)
@@ -224,25 +244,32 @@ class RuntimeCallGraph:
 
             resource_type.__init__ = traced_init
             self._patched_initializers.append((resource_type, original))
-        sys.setprofile(self._profile)
-        threading.setprofile(self._profile)
+        self.start_capture()
         return self
 
-    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
-        sys.setprofile(self._previous_sys_profile)
-        threading.setprofile(self._previous_thread_profile)
-        for resource_type, original in reversed(self._patched_initializers):
-            resource_type.__init__ = original
+    def write_snapshot(
+        self, *, runtime_exception: str | None = None, snapshot: bool = False
+    ) -> None:
+        """Persist the currently collected edge set without stopping the runtime."""
+        capture_duration = (
+            max(
+                0.0,
+                (self._capture_finished or time.perf_counter())
+                - self._capture_started,
+            )
+            if self._capture_started is not None
+            else 0.0
+        )
         report = {
             "schema_version": 1,
             "mode": "runtime_call_edges",
+            "snapshot": snapshot,
             "duration_seconds": round(time.perf_counter() - self._started, 6),
+            "capture_duration_seconds": round(capture_duration, 6),
             "call_count": self._calls,
             "unique_edge_count": len(self._edges),
             "dropped_edge_count": self._dropped,
-            "runtime_exception": (
-                f"{exc_type.__name__}: {exc}" if exc_type is not None else None
-            ),
+            "runtime_exception": runtime_exception,
             "runtime_resources": self._resource_snapshot(),
             "edges": [
                 {
@@ -273,6 +300,18 @@ class RuntimeCallGraph:
         self.output_path.write_text(
             json.dumps(report, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
+        )
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
+        self.stop_capture()
+        sys.setprofile(self._original_sys_profile)
+        threading.setprofile(self._original_thread_profile)
+        for resource_type, original in reversed(self._patched_initializers):
+            resource_type.__init__ = original
+        self.write_snapshot(
+            runtime_exception=(
+                f"{exc_type.__name__}: {exc}" if exc_type is not None else None
+            )
         )
 
 
@@ -343,16 +382,16 @@ def run_profiled(
         profile_state["enabled"] = True
         profile_state["started_at"] = time.time()
         if graph is not None:
-            graph.chain_current_profile(include_current=True)
+            graph.start_capture()
 
     def finish_profile() -> None:
         if profile_state["written"] or profile_state["started_at"] is None:
             return
         if profile_state["enabled"]:
+            if graph is not None:
+                graph.stop_capture()
             profiler.disable()
             profile_state["enabled"] = False
-            if graph is not None:
-                graph.chain_current_profile(include_current=False)
         profile_state["finished_at"] = time.time()
         output = Path(cpu_profile_path)
         try:
@@ -372,6 +411,8 @@ def run_profiled(
                 encoding="utf-8",
             )
             profile_state["written"] = True
+            if graph is not None:
+                graph.write_snapshot(snapshot=True)
         except OSError:
             # Profiling is observational; the acceptance gate reports missing files.
             return
@@ -386,6 +427,8 @@ def run_profiled(
         await coroutine
 
     with context:
+        if graph is not None:
+            graph.stop_capture()
         try:
             asyncio.run(run_windowed())
         finally:

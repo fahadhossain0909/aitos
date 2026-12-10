@@ -58,6 +58,7 @@ def test_run_profiled_writes_cpu_and_runtime_call_edge_artifacts(tmp_path):
     report = json.loads(callgraph.read_text(encoding="utf-8"))
     assert report["mode"] == "runtime_call_edges"
     assert report["unique_edge_count"] > 0
+    assert report["capture_duration_seconds"] > 0
 
 
 def test_run_profiled_writes_bounded_cpu_profile_window_and_keeps_callgraph(
@@ -74,6 +75,8 @@ def test_run_profiled_writes_bounded_cpu_profile_window_and_keeps_callgraph(
 
         for _ in range(20):
             await leaf()
+        await asyncio.sleep(0.06)
+        assert callgraph.is_file()
 
     run_profiled(
         invoke(),
