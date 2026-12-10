@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import time
-from math import ceil
 from collections import deque
+from math import ceil
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
