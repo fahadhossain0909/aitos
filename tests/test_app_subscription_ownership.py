@@ -35,8 +35,10 @@ async def test_lifecycle_registers_each_price_and_cost_route_once():
         for call in bus.subscribe.await_args_list
     )
     assert len(system._price_feed_subscriptions) == 3
+    subscriptions = list(system._price_feed_subscriptions)
     await shutdown_all(system)
-    for subscription in system._price_feed_subscriptions:
+    assert system._price_feed_subscriptions == []
+    for subscription in subscriptions:
         subscription.cancel.assert_called_once()
 
 
@@ -50,6 +52,7 @@ async def test_partial_subscription_failure_keeps_handles_for_managed_shutdown()
     assert caught.value is failure
     assert system._price_feed_subscriptions == [first]
     await shutdown_all(system)
+    assert system._price_feed_subscriptions == []
     first.cancel.assert_called_once()
 
 
@@ -88,3 +91,20 @@ async def test_governance_drift_scheduler_is_owned_by_application_lifecycle():
     assert scheduler.stopped is True
     assert system._governance_drift_task is None
     assert system._governance_drift_stop_event is None
+
+
+async def test_shutdown_waits_for_application_owned_inprocess_subscriptions():
+    from aitos.eventbus.inprocess_bus import InProcessBus
+
+    bus = InProcessBus()
+    await bus.initialize({})
+    system = components(bus)
+    await initialize_all(system)
+    tasks = [subscription._task for subscription in system._price_feed_subscriptions]
+
+    assert tasks
+    assert all(task is not None and not task.done() for task in tasks)
+    await shutdown_all(system)
+
+    assert system._price_feed_subscriptions == []
+    assert all(task.done() for task in tasks)
