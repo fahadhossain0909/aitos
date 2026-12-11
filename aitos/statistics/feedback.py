@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import math
-from contextlib import closing
 import sqlite3
+from contextlib import closing
 from collections.abc import AsyncIterator, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
