@@ -3,6 +3,8 @@ set -Eeuo pipefail
 : "${AITOS_DATA_ROOT:=/mnt/aitos-staging-data}"
 : "${BOOT_FREE_RESERVE_BYTES:=8053063680}"
 : "${DATA_DISK_MIN_FREE_GB:=20}"
+: "${STAGING_MIN_MEMORY_KB:=7340032}"
+: "${STAGING_MIN_VCPUS:=2}"
 : "${AITOS_DATA_DISK_UUID:=}"
 APP_DIR="/opt/aitos-staging"
 REPO="$AITOS_REPO"
@@ -11,6 +13,20 @@ IMAGE="ghcr.io/${REPO,,}:staging-sha-${COMMIT}"
 
 mkdir -p "$APP_DIR"
 
+echo '=== STAGING HOST CAPACITY PREFLIGHT ==='
+memory_total_kb="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
+cpu_count="$(getconf _NPROCESSORS_ONLN)"
+[[ "$memory_total_kb" =~ ^[0-9]+$ ]] || { echo '::error::Unable to determine host RAM.'; exit 1; }
+[[ "$cpu_count" =~ ^[0-9]+$ ]] || { echo '::error::Unable to determine online CPU count.'; exit 1; }
+[ "$memory_total_kb" -ge "$STAGING_MIN_MEMORY_KB" ] || {
+  echo "::error::Staging host RAM ${memory_total_kb}KiB is below required ${STAGING_MIN_MEMORY_KB}KiB; refusing deployment."
+  exit 1
+}
+[ "$cpu_count" -ge "$STAGING_MIN_VCPUS" ] || {
+  echo "::error::Staging host has $cpu_count online vCPU(s); at least $STAGING_MIN_VCPUS are required."
+  exit 1
+}
+printf 'Host capacity: RAM=%sKiB online_vCPUs=%s\n' "$memory_total_kb" "$cpu_count"
 # Preserve the last known-good immutable runtime identity before replacing
 # the source checkout or regenerating .env. This file contains no credentials.
 ROLLBACK_STATE_FILE="$HOME/.aitos-staging-previous-image"
@@ -112,6 +128,18 @@ AITOS_DATA_DISK_UUID=$AITOS_DATA_DISK_UUID
 AITOS_STORAGE_MODE=$AITOS_STORAGE_MODE
 AITOS_AUTO_RESET_DISPOSABLE_DATA=false
 AITOS_MODE=paper
+# Staging memory ceilings are budgeted for an 8 GiB / 2 vCPU host, leaving
+# explicit RAM headroom for the OS, Docker and filesystem cache.
+REDIS_MAXMEMORY=1gb
+REDIS_MEM_LIMIT=1280m
+CLICKHOUSE_MEM_LIMIT=1536m
+NEO4J_PAGECACHE_SIZE=512m
+NEO4J_HEAP_MAX_SIZE=512m
+NEO4J_MEM_LIMIT=1280m
+AITOS_TRADING_MEM_LIMIT=1536m
+LEARNING_MEM_LIMIT=384m
+REDIS_ARCHIVE_MEM_LIMIT=192m
+STORAGE_MAINTENANCE_MEM_LIMIT=128m
 # Staging runs on a small shared VPS: keep scanner CPU work isolated but
 # single-worker so market-data ingestion, Redis and the event loop retain headroom.
 AITOS_TUNING_ANALYSIS_EXPENSIVE_ANALYSIS_CONCURRENCY=1
