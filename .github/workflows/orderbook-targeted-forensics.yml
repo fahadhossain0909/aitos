@@ -1,12 +1,6 @@
 name: Order-book Targeted Forensics
 
 on:
-  push:
-    branches:
-      - forensics/orderbook-targeted-pass
-  pull_request:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       window_seconds:
@@ -23,12 +17,12 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   orderbook-forensics:
     # This local-first review branch must not resume remote VPS diagnostics.
-    if: ${{ vars.AITOS_VPS_ENABLED == 'true' && github.ref != 'refs/heads/arena/ed127d35-aitos' && github.head_ref != 'arena/ed127d35-aitos' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && vars.AITOS_VPS_ENABLED == 'true' }}
     name: VPS order-book forensic pass
     runs-on: ubuntu-latest
     timeout-minutes: 8
