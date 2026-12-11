@@ -49,7 +49,7 @@ services:
     restart: unless-stopped
 
   redis-stream-archive:
-    image: "${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}"
+    image: "${AITOS_RUNTIME_IMAGE:-${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}}"
     container_name: aitos-redis-stream-archive
     user: "999:999"
     command: ["python3", "scripts/redis_stream_archive.py"]
@@ -144,7 +144,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 60s
-    image: "${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}"
+    image: "${AITOS_RUNTIME_IMAGE:-${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}}"
     user: "${AITOS_UID:-1000}:${AITOS_GID:-1000}"
     command: ["python3", "run_continual_learning.py"]
     env_file: [.env]
@@ -155,7 +155,7 @@ services:
     restart: unless-stopped
 
   aitos-world-intelligence:
-    image: "${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}"
+    image: "${AITOS_RUNTIME_IMAGE:-${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}}"
     container_name: aitos-world-intelligence
     user: "${AITOS_UID:-1000}:${AITOS_GID:-1000}"
     command: ["python3", "-m", "aitos.world_intelligence.runner"]
@@ -191,7 +191,7 @@ services:
     profiles: [world-intelligence]
 
   aitos-capital-intelligence:
-    image: "${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}"
+    image: "${AITOS_RUNTIME_IMAGE:-${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}}"
     container_name: aitos-capital-intelligence
     user: "${AITOS_UID:-1000}:${AITOS_GID:-1000}"
     command: ["python3", "scripts/run_capital_intelligence.py"]
@@ -222,7 +222,7 @@ services:
     profiles: [capital-intelligence]
 
   aitos-backtest:
-    image: "${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}"
+    image: "${AITOS_RUNTIME_IMAGE:-${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}}"
     user: "${AITOS_UID:-1000}:${AITOS_GID:-1000}"
     command: ["python3", "-m", "aitos.backtest.cli"]
     volumes: ["${BACKTEST_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/research/backtest}:/data:rw", "${MODEL_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/models}:/models:ro"]
@@ -233,7 +233,7 @@ services:
     profiles: [backtest]
 
   aitos-storage-maintenance:
-    image: "${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}"
+    image: "${AITOS_RUNTIME_IMAGE:-${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}}"
     container_name: aitos-storage-maintenance
     command: ["python3", "-m", "aitos.storage.maintenance"]
     env_file: [.env]
