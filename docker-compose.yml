@@ -28,7 +28,7 @@ services:
       - --requirepass
       - "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
     healthcheck: {test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" ping | grep -q PONG && test \"$(redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" INFO persistence | awk -F: '/^loading:/{print $2}' | tr -d '\\r')\" = 0"], interval: 5s, timeout: 3s, retries: 20, start_period: 120s}
-    mem_limit: 2.5g
+    mem_limit: "${REDIS_MEM_LIMIT:-2.5g}"
     logging: {driver: json-file, options: {max-size: "20m", max-file: "3"}}
     restart: unless-stopped
 
@@ -64,7 +64,7 @@ services:
     volumes:
       - "${REDIS_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/eventbus/redis}/archive:/archive"
     depends_on: {redis: {condition: service_healthy}}
-    mem_limit: 256m
+    mem_limit: "${REDIS_ARCHIVE_MEM_LIMIT:-256m}"
     restart: unless-stopped
 
   clickhouse:
@@ -99,7 +99,7 @@ services:
     image: neo4j:5.19-community
     container_name: aitos-neo4j
     ports: ["127.0.0.1:7474:7474", "127.0.0.1:7687:7687"]
-    environment: {NEO4J_AUTH: "${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-changeme}", NEO4J_server_memory_pagecache_size: 1G, NEO4J_server_memory_heap_max__size: 1G}
+    environment: {NEO4J_AUTH: "${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-changeme}", NEO4J_server_memory_pagecache_size: "${NEO4J_PAGECACHE_SIZE:-1G}", NEO4J_server_memory_heap_max__size: "${NEO4J_HEAP_MAX_SIZE:-1G}"}
     volumes:
       - "${NEO4J_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/databases/neo4j}:/data"
       - "${NEO4J_LOG_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/logs/neo4j}:/logs"
