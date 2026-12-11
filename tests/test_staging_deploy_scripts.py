@@ -86,8 +86,8 @@ def test_rollback_verifies_immutable_image_before_health_wait():
 def test_paper_compose_liveness_probe_is_independent_of_market_data_readiness():
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
 
-    assert "b'run_paper_trading.py' in cmd" in compose
-    assert "os.kill(1,0)" in compose
+    assert "http://127.0.0.1:8092/live" in compose
+    assert "/proc/1/cmdline" not in compose
 
 
 def test_staging_paper_startup_waits_for_strict_readiness_after_process_liveness():
@@ -168,10 +168,3 @@ def test_staging_deployment_is_paper_only_and_uses_simulated_execution():
     assert "order_executor=SimulatedOrderExecutor()" in runner
     assert "profiles: [live]" in compose
     assert (\n        "docker compose up -d aitos-paper aitos-learning aitos-storage-maintenance"\n        in deploy\n    )
-
-
-def test_compose_liveness_uses_the_independent_health_probe():
-    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-
-    assert "http://127.0.0.1:8092/live" in compose
-    assert "/proc/1/cmdline" not in compose
