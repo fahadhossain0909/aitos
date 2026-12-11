@@ -359,3 +359,11 @@ The remaining unchecked P0–P6 items below stay open until their code, regressi
   ```
   Replace the health URLs with the three paper/staging adapter endpoints. The recovery collector defaults to a 15-minute observation window and requires at least one reconnect and one post-reconnect snapshot resync per venue.
 - **Still open:** run the captured replay and query-ID join against a representative staging window; collect actual per-active-adapter exchange reconnect and sequence-resync samples; verify the exact deployed PR image; and retain insert/merge/disk-pressure evidence. The current staging history gaps remain a hard blocker for claiming representative BTC/LTC replay. Do not synthesize or infer missing market events.
+
+### Execution update — staging deployment preflight and acceptance wiring
+
+- **Staging soak outcome wiring corrected.** The staging audit gate and rollback condition previously referenced `steps.staging_soak.outcome`, but the actual step ID is `staging_observation`. Both references now use the declared step ID; a regression test prevents this mismatch from returning.
+- **VPS resource budget bounded.** Staging now requires at least 7 GiB RAM and 2 online vCPUs before any deployment mutation. Explicit container ceilings total 6.25 GiB across Redis, ClickHouse, Neo4j, Paper, Learning, archive, retention and storage maintenance, leaving host/Docker/filesystem headroom. Redis is capped at 1 GiB maxmemory with a 1.25 GiB container limit; Neo4j heap and page cache are each 512 MiB.
+- **Runtime image identity hardened.** All AITOS runtime services now resolve to the same AITOS_RUNTIME_IMAGE digest. The normalized Compose policy validator rejects worker image drift instead of checking only Paper/Live parity.
+- **Paper-only guard coverage extended.** Staging deployment tests assert AITOS_MODE=paper, both live-execution switches disabled, blank Binance credentials, and the simulated paper executor.
+- **Still required:** run these changes through exact-head CI; the connector-created commits do not yet have a confirmed CI result. The Python 3.12 native segmentation fault from the prior merge-head run also remains unresolved. No staging deployment has been performed from this branch.
