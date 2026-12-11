@@ -124,3 +124,31 @@ def test_rollback_preflight_uses_process_liveness_and_legacy_readiness_fallback(
     assert "for port in 8092 8090" in workflow
     assert "for port in 8092 8090" in rollback
     assert "process_live=true" in rollback
+
+
+def test_staging_memory_budget_is_bounded_for_the_target_vps():
+    deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'STAGING_MIN_MEMORY_KB:=7340032' in deploy
+    assert 'STAGING_MIN_VCPUS:=2' in deploy
+    assert 'REDIS_MAXMEMORY=1gb' in deploy
+    assert 'REDIS_MEM_LIMIT=1280m' in deploy
+    assert 'CLICKHOUSE_MEM_LIMIT=1536m' in deploy
+    assert 'NEO4J_PAGECACHE_SIZE=512m' in deploy
+    assert 'NEO4J_HEAP_MAX_SIZE=512m' in deploy
+    assert 'NEO4J_MEM_LIMIT=1280m' in deploy
+    assert 'AITOS_TRADING_MEM_LIMIT=1536m' in deploy
+    assert 'LEARNING_MEM_LIMIT=384m' in deploy
+    assert 'REDIS_ARCHIVE_MEM_LIMIT=192m' in deploy
+    assert 'STORAGE_MAINTENANCE_MEM_LIMIT=128m' in deploy
+    assert 'mem_limit: "${REDIS_MEM_LIMIT:-2.5g}"' in compose
+    assert 'mem_limit: "${REDIS_ARCHIVE_MEM_LIMIT:-256m}"' in compose
+    assert '"${NEO4J_PAGECACHE_SIZE:-1G}"' in compose
+    assert '"${NEO4J_HEAP_MAX_SIZE:-1G}"' in compose
+    assert "STAGING_MIN_MEMORY_KB: ${{ env.STAGING_MIN_MEMORY_KB }}" in workflow
+    assert "STAGING_MIN_VCPUS: ${{ env.STAGING_MIN_VCPUS }}" in workflow
+    assert "STAGING_MIN_MEMORY_KB,STAGING_MIN_VCPUS" in workflow
