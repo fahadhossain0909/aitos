@@ -133,18 +133,18 @@ def test_staging_memory_budget_is_bounded_for_the_target_vps():
         encoding="utf-8"
     )
 
-    assert 'STAGING_MIN_MEMORY_KB:=7340032' in deploy
-    assert 'STAGING_MIN_VCPUS:=2' in deploy
-    assert 'REDIS_MAXMEMORY=1gb' in deploy
-    assert 'REDIS_MEM_LIMIT=1280m' in deploy
-    assert 'CLICKHOUSE_MEM_LIMIT=1536m' in deploy
-    assert 'NEO4J_PAGECACHE_SIZE=512m' in deploy
-    assert 'NEO4J_HEAP_MAX_SIZE=512m' in deploy
-    assert 'NEO4J_MEM_LIMIT=1280m' in deploy
-    assert 'AITOS_TRADING_MEM_LIMIT=1536m' in deploy
-    assert 'LEARNING_MEM_LIMIT=384m' in deploy
-    assert 'REDIS_ARCHIVE_MEM_LIMIT=192m' in deploy
-    assert 'STORAGE_MAINTENANCE_MEM_LIMIT=128m' in deploy
+    assert "STAGING_MIN_MEMORY_KB:=7340032" in deploy
+    assert "STAGING_MIN_VCPUS:=2" in deploy
+    assert "REDIS_MAXMEMORY=1gb" in deploy
+    assert "REDIS_MEM_LIMIT=1280m" in deploy
+    assert "CLICKHOUSE_MEM_LIMIT=1536m" in deploy
+    assert "NEO4J_PAGECACHE_SIZE=512m" in deploy
+    assert "NEO4J_HEAP_MAX_SIZE=512m" in deploy
+    assert "NEO4J_MEM_LIMIT=1280m" in deploy
+    assert "AITOS_TRADING_MEM_LIMIT=1536m" in deploy
+    assert "LEARNING_MEM_LIMIT=384m" in deploy
+    assert "REDIS_ARCHIVE_MEM_LIMIT=192m" in deploy
+    assert "STORAGE_MAINTENANCE_MEM_LIMIT=128m" in deploy
     assert 'mem_limit: "${REDIS_MEM_LIMIT:-2.5g}"' in compose
     assert 'mem_limit: "${REDIS_ARCHIVE_MEM_LIMIT:-256m}"' in compose
     assert '"${NEO4J_PAGECACHE_SIZE:-1G}"' in compose
@@ -167,7 +167,7 @@ def test_staging_deployment_is_paper_only_and_uses_simulated_execution():
     assert "AITOS_BINANCE_FUTURES_ENVIRONMENT=mainnet" in deploy
     assert "order_executor=SimulatedOrderExecutor()" in runner
     assert "profiles: [live]" in compose
-    assert "docker compose up -d aitos-paper aitos-learning aitos-storage-maintenance" in deploy
+    assert (\n        "docker compose up -d aitos-paper aitos-learning aitos-storage-maintenance"\n        in deploy\n    )
 
 
 def test_compose_liveness_uses_the_independent_health_probe():
