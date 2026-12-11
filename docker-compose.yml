@@ -133,7 +133,7 @@ services:
     # Container liveness must not depend on Binance/Redis/ClickHouse readiness.
     # Strict market-data readiness remains a separate staging acceptance gate.
     # Process liveness is separate from dependency readiness and works on rollback images.
-    healthcheck: {test: ["CMD", "python3", "-c", "import os,sys; cmd=open('/proc/1/cmdline','rb').read(); os.kill(1,0); sys.exit(0 if b'run_paper_trading.py' in cmd else 1)"], interval: 30s, timeout: 10s, retries: 5, start_period: 30s}
+    healthcheck: {test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/live', timeout=2).read()"], interval: 30s, timeout: 5s, retries: 3, start_period: 30s}
     restart: unless-stopped
 
   aitos-learning:
