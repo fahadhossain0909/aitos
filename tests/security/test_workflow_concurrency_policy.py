@@ -6,6 +6,10 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 VALIDATION_WORKFLOWS = (
+    ".github/workflows/backtest.yml",
+    ".github/workflows/binance-ws-transport-diagnostic.yml",
+    ".github/workflows/orderbook-targeted-forensics.yml",
+    ".github/workflows/three-store-recovery-ci.yml",
     ".github/workflows/auto-fix.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/console-quality.yml",
@@ -84,3 +88,18 @@ def test_staging_audit_gate_references_the_actual_soak_step():
     assert "id: staging_observation" in content
     assert "steps.staging_observation.outcome" in content
     assert "steps.staging_soak.outcome" not in content
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    (
+        ".github/workflows/binance-ws-transport-diagnostic.yml",
+        ".github/workflows/orderbook-targeted-forensics.yml",
+    ),
+)
+def test_remote_vps_diagnostics_are_manual_only(workflow):
+    content = (ROOT / workflow).read_text(encoding="utf-8")
+    trigger_block = content.split("permissions:", 1)[0]
+    assert "workflow_dispatch:" in trigger_block
+    assert "pull_request:" not in trigger_block
+    assert "github.event_name == 'workflow_dispatch'" in content
