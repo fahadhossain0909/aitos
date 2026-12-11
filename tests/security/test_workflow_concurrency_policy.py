@@ -76,3 +76,10 @@ def test_container_publication_emits_sbom_and_provenance_without_enabling_deploy
         assert "needs.staging-gate.outputs.enabled == 'true'" not in publish
         assert "needs: [staging-gate, publish-image]" in deploy
         assert "needs.staging-gate.outputs.enabled == 'true'" in deploy
+
+
+def test_staging_audit_gate_references_the_actual_soak_step():
+    content = (ROOT / ".github/workflows/staging-cd.yml").read_text(encoding="utf-8")
+    assert "id: staging_observation" in content
+    assert "steps.staging_observation.outcome" in content
+    assert "steps.staging_soak.outcome" not in content
