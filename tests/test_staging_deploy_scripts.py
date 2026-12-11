@@ -168,3 +168,10 @@ def test_staging_deployment_is_paper_only_and_uses_simulated_execution():
     assert "order_executor=SimulatedOrderExecutor()" in runner
     assert "profiles: [live]" in compose
     assert "docker compose up -d aitos-paper aitos-learning aitos-storage-maintenance" in deploy
+
+
+def test_compose_liveness_uses_the_independent_health_probe():
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+
+    assert "http://127.0.0.1:8092/live" in compose
+    assert "/proc/1/cmdline" not in compose
