@@ -659,8 +659,37 @@ async def shutdown_all(
         finally:
             components._governance_drift_task = None
             components._governance_drift_stop_event = None
-    for sub in components._price_feed_subscriptions:
-        sub.cancel()
+    price_subscriptions, components._price_feed_subscriptions = (
+        components._price_feed_subscriptions,
+        [],
+    )
+    unsubscribe = getattr(components.event_bus, "unsubscribe", None)
+    for subscription in price_subscriptions:
+        try:
+            if callable(unsubscribe):
+                await unsubscribe(
+                    subscription,
+                    grace_period_seconds=min(max(0.0, grace_period_seconds), 2.0),
+                )
+                continue
+            subscription.cancel()
+            task = getattr(subscription, "_task", None)
+            if isinstance(task, asyncio.Task):
+                _, pending = await asyncio.wait(
+                    {task},
+                    timeout=min(max(0.0, grace_period_seconds), 2.0),
+                )
+                if pending:
+                    raise RuntimeError(
+                        "application-owned event subscription did not stop "
+                        "during shutdown"
+                    )
+                await asyncio.gather(task, return_exceptions=True)
+        except Exception as exc:
+            logger.error(
+                "application-owned event subscription shutdown failed",
+                extra={"aitos_extra": {"error": type(exc).__name__}},
+            )
     for module in reversed(components.all_modules()):
         try:
             await module.shutdown(grace_period_seconds)
