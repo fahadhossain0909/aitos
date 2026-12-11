@@ -161,6 +161,7 @@ class EventBus(AITOSModule):
         self._publish_retry_samples_ms: deque[float] = deque(maxlen=2048)
         self._publish_batch_sizes: deque[int] = deque(maxlen=2048)
         self._consumer_read_samples_ms: deque[float] = deque(maxlen=2048)
+        self._consumer_semaphore_wait_samples_ms: deque[float] = deque(maxlen=2048)
         self._consumer_handler_samples_ms: deque[float] = deque(maxlen=2048)
         self._consumer_handler_completion_samples_ms: deque[float] = deque(maxlen=2048)
         self._consumer_ack_samples_ms: deque[float] = deque(maxlen=2048)
@@ -216,6 +217,9 @@ class EventBus(AITOSModule):
                 "consumer": {
                     "read_latency": self._sample_summary(
                         self._consumer_read_samples_ms
+                    ),
+                    "semaphore_wait": self._sample_summary(
+                        self._consumer_semaphore_wait_samples_ms
                     ),
                     "handler_latency": self._sample_summary(
                         self._consumer_handler_samples_ms
@@ -353,17 +357,236 @@ class EventBus(AITOSModule):
                 return None
         return max(0, max_age_ms) / 1000.0 if observed_groups else None
 
+    async def queue_pressure_snapshot(
+        self, *, max_groups: int = 8
+    ) -> dict[str, Any] | None:
+        """Sample bounded unread lag and PEL pressure for subscribed groups."""
+        if (
+            isinstance(max_groups, bool)
+            or not isinstance(max_groups, int)
+            or max_groups < 1
+        ):
+            raise ValueError("max_groups must be a positive integer")
+        pairs: set[tuple[str, str]] = set()
+        for subscription in self._subscriptions:
+            for topic in self._known_topics:
+                if fnmatch.fnmatch(topic, subscription.topic_pattern):
+                    pairs.add((_stream_key(topic), subscription.group))
+                    if len(pairs) >= max_groups:
+                        break
+            if len(pairs) >= max_groups:
+                break
+        if not pairs:
+            return None
+
+        now_ms = int(time.time() * 1000)
+        groups_observed = 0
+        unread_count = 0
+        unread_count_exact = True
+        pending_count = 0
+        pending_count_exact = True
+        oldest_unread_ms = 0
+        oldest_pending_idle_ms = 0
+        for stream_key, group in pairs:
+            try:
+                groups = await self._redis.xinfo_groups(stream_key)
+                group_info = next(
+                    (
+                        item
+                        for item in groups
+                        if item.get("name", item.get(b"name"))
+                        in (group, group.encode())
+                    ),
+                    None,
+                )
+                if group_info is None:
+                    continue
+                groups_observed += 1
+                lag = group_info.get("lag", group_info.get(b"lag"))
+                if lag is None:
+                    unread_count_exact = False
+                else:
+                    unread_count += max(0, int(lag))
+                last_id = group_info.get(
+                    "last-delivered-id", group_info.get(b"last-delivered-id")
+                )
+                if lag is not None and int(lag) > 0 and last_id is not None:
+                    last_id_text = (
+                        last_id.decode() if isinstance(last_id, bytes) else str(last_id)
+                    )
+                    unread = await self._redis.xrange(
+                        stream_key, min=f"({last_id_text}", max="+", count=1
+                    )
+                    if unread:
+                        entry_id = unread[0][0]
+                        entry_id_text = (
+                            entry_id.decode()
+                            if isinstance(entry_id, bytes)
+                            else str(entry_id)
+                        )
+                        oldest_unread_ms = max(
+                            oldest_unread_ms,
+                            now_ms - int(entry_id_text.split("-", 1)[0]),
+                        )
+
+                summary_fn = getattr(self._redis, "xpending", None)
+                if callable(summary_fn):
+                    summary = await summary_fn(stream_key, group)
+                    count = summary.get("pending", summary.get(b"pending"))
+                    if count is None:
+                        pending_count_exact = False
+                    else:
+                        pending_count += max(0, int(count))
+                else:
+                    pending_count_exact = False
+                pending = await self._redis.xpending_range(
+                    stream_key, group, min="-", max="+", count=100
+                )
+                if not callable(summary_fn):
+                    pending_count += len(pending or ())
+                for entry in pending or ():
+                    idle_ms = entry.get(
+                        "time_since_delivered", entry.get(b"time_since_delivered")
+                    )
+                    if idle_ms is not None:
+                        oldest_pending_idle_ms = max(
+                            oldest_pending_idle_ms, int(idle_ms)
+                        )
+            except (AttributeError, NotImplementedError):
+                return None
+            except Exception as exc:
+                self._last_error = str(exc)[:500]
+                logger.debug(
+                    "queue pressure sample unavailable",
+                    extra={
+                        "aitos_extra": {
+                            "stream": stream_key,
+                            "group": group,
+                            "error": str(exc),
+                        }
+                    },
+                )
+                return None
+        if not groups_observed:
+            return None
+        max_age_ms = max(oldest_unread_ms, oldest_pending_idle_ms)
+        return {
+            "groups_observed": groups_observed,
+            "unread_count": unread_count if unread_count_exact else None,
+            "pending_count": pending_count,
+            "pending_count_exact": pending_count_exact,
+            "oldest_unread_age_seconds": round(oldest_unread_ms / 1000.0, 3),
+            "oldest_pending_idle_seconds": round(oldest_pending_idle_ms / 1000.0, 3),
+            "max_age_seconds": round(max_age_ms / 1000.0, 3),
+        }
+
+    async def unsubscribe(
+        self, subscription: Subscription, *, grace_period_seconds: float = 2.0
+    ) -> None:
+        """Stop one subscription and bound transport-level cancellation stalls.
+
+        Redis clients can leave a cancelled blocking read waiting on a socket.
+        Give the task a short cooperative window, then disconnect in-use
+        connections so the cancelled command can unwind. Unacked stream entries
+        remain in the PEL and are recoverable by the next consumer.
+        """
+        subscription.cancel()
+        task = subscription._task
+        _, pending = await asyncio.wait(
+            {task}, timeout=min(max(0.0, grace_period_seconds), 2.0)
+        )
+        if pending:
+            logger.warning(
+                "subscription did not stop within the graceful window; "
+                "disconnecting Redis client connections",
+                extra={
+                    "aitos_extra": {
+                        "group": subscription.group,
+                        "topic": subscription.topic_pattern,
+                        "grace_period_seconds": grace_period_seconds,
+                    }
+                },
+            )
+            pool = getattr(self._redis, "connection_pool", None)
+            disconnect = getattr(pool, "disconnect", None)
+            if callable(disconnect):
+                try:
+                    result = disconnect(inuse_connections=True)
+                    if asyncio.iscoroutine(result):
+                        await asyncio.wait_for(result, timeout=1.0)
+                except Exception:
+                    logger.warning(
+                        "Redis connection-pool disconnect during subscription "
+                        "shutdown failed",
+                        exc_info=True,
+                    )
+            subscription.cancel()
+            _, pending = await asyncio.wait(pending, timeout=1.0)
+        if pending:
+            raise RuntimeError(
+                "subscription consumer task remained pending after Redis "
+                "connection shutdown"
+            )
+        await asyncio.gather(task, return_exceptions=True)
+        try:
+            self._subscriptions.remove(subscription)
+        except ValueError:
+            pass
+
     async def shutdown(self, grace_period_seconds: float = 30.0) -> None:
         for sub in self._subscriptions:
             sub.cancel()
         if self._subscriptions:
-            await asyncio.wait(
-                [
-                    asyncio.ensure_future(_await_cancelled(s._task))
-                    for s in self._subscriptions
-                ],
-                timeout=min(grace_period_seconds, 2.0),
+            waiters = [
+                asyncio.create_task(_await_cancelled(sub._task))
+                for sub in self._subscriptions
+            ]
+            _, pending = await asyncio.wait(
+                waiters,
+                timeout=min(max(0.0, grace_period_seconds), 2.0),
             )
+            if pending:
+                # A cancelled XREADGROUP can remain blocked inside a Redis
+                # transport write/read (notably with fake or degraded clients).
+                # Force-close only this client's in-use connections after the
+                # graceful cancellation window, then retry cancellation. This
+                # does not alter server-side stream/PEL state; unacked entries
+                # remain recoverable by the next consumer.
+                logger.warning(
+                    "EventBus consumers did not stop within the graceful window; "
+                    "disconnecting their Redis client connections",
+                    extra={
+                        "aitos_extra": {
+                            "pending_consumer_tasks": len(pending),
+                            "grace_period_seconds": grace_period_seconds,
+                        }
+                    },
+                )
+                pool = getattr(self._redis, "connection_pool", None)
+                disconnect = getattr(pool, "disconnect", None)
+                if callable(disconnect):
+                    try:
+                        result = disconnect(inuse_connections=True)
+                        if asyncio.iscoroutine(result):
+                            await asyncio.wait_for(result, timeout=1.0)
+                    except Exception:
+                        logger.warning(
+                            "Redis connection-pool disconnect during EventBus shutdown failed",
+                            exc_info=True,
+                        )
+                for sub in self._subscriptions:
+                    sub.cancel()
+                _, pending = await asyncio.wait(pending, timeout=1.0)
+            if pending:
+                for waiter in pending:
+                    waiter.cancel()
+                logger.error(
+                    "EventBus shutdown left consumers pending after forced disconnect",
+                    extra={"aitos_extra": {"pending_consumer_tasks": len(pending)}},
+                )
+            completed_waiters = [waiter for waiter in waiters if waiter.done()]
+            if completed_waiters:
+                await asyncio.gather(*completed_waiters, return_exceptions=True)
         self._subscriptions.clear()
         logger.info("EventBus shut down")
 
@@ -417,7 +640,7 @@ class EventBus(AITOSModule):
         samples: deque[float] | deque[int],
     ) -> dict[str, float | int | None]:
         if not samples:
-            return {"count": 0, "p50": None, "p95": None, "max": None}
+            return {"count": 0, "p50": None, "p95": None, "p99": None, "max": None}
         ordered = sorted(samples)
 
         def percentile(fraction: float) -> float | int:
@@ -430,6 +653,7 @@ class EventBus(AITOSModule):
             "count": len(ordered),
             "p50": round(float(percentile(0.50)), 3),
             "p95": round(float(percentile(0.95)), 3),
+            "p99": round(float(percentile(0.99)), 3),
             "max": round(float(ordered[-1]), 3),
         }
 
@@ -535,12 +759,15 @@ class EventBus(AITOSModule):
         group: str = "default",
         start_id: str = "0",
         max_in_flight: int = 1,
+        recover_pending: bool = False,
+        concurrency_class: str = "default",
+        single_active_group: bool = False,
     ) -> Subscription:
         """Subscribe to a Redis Stream.
 
-        ``start_id='0'`` preserves replay/durable semantics. ``start_id='$'``
-        explicitly starts at the live tail, skips replay, and removes abandoned
-        PEL entries from idle consumers without delivering that historical data.
+        A start_id of 0 preserves replay semantics. A live-tail start creates
+        new groups at the current end; recover_pending preserves an existing
+        group cursor and reclaims pending entries after restart.
         """
         self._require_initialized()
         if (
@@ -553,7 +780,7 @@ class EventBus(AITOSModule):
                 f"max_in_flight must be between 1 and {MAX_EVENTBUS_IN_FLIGHT}"
             )
         consumer_name = f"{group}-{id(handler)}"
-        live_only = start_id == "$"
+        live_only = start_id == "$" and not recover_pending
         if "*" in topic:
             resolved_topics = [
                 t for t in self._known_topics if fnmatch.fnmatch(t, topic)
@@ -592,6 +819,8 @@ class EventBus(AITOSModule):
                 live_only=live_only,
                 start_id=start_id,
                 max_in_flight=max_in_flight,
+                concurrency_class=concurrency_class,
+                single_active_group=single_active_group,
             ),
             name=f"eventbus-{group}-{topic}",
         )
@@ -704,7 +933,8 @@ class EventBus(AITOSModule):
                 if not isinstance(result, (list, tuple)) or len(result) < 2:
                     self._pending_reclaim_cursors.pop(cursor_key, None)
                     break
-                reclaimed.extend(list(result[1]))
+                page_entries = list(result[1])
+                reclaimed.extend(page_entries)
                 next_cursor = result[0]
                 if isinstance(next_cursor, bytes):
                     next_cursor = next_cursor.decode()
@@ -714,6 +944,12 @@ class EventBus(AITOSModule):
                     break
                 cursor = str(next_cursor)
                 self._pending_reclaim_cursors[cursor_key] = cursor
+                if page_entries:
+                    # Do not issue another XAUTOCLAIM before these entries
+                    # are processed and ACKed. With a zero/small idle threshold,
+                    # Redis may return the same just-claimed IDs to this consumer
+                    # on the next page, causing duplicate handler execution.
+                    break
         except (AttributeError, TypeError):
             # Older Redis clients without XAUTOCLAIM retain the legacy no-op
             # behavior; do not silently fall back to unsafe XPENDING scans.
@@ -805,7 +1041,11 @@ class EventBus(AITOSModule):
         """
         ack_started = time.perf_counter()
         try:
-            await self._redis.xack(stream_key, group, entry_id)
+            from aitos.eventbus.consumer_fencing import (
+                ack_current_consumer_entry,
+            )
+
+            await ack_current_consumer_entry(self._redis, stream_key, group, entry_id)
         except BaseException:
             self._consumer_ack_samples_ms.append(
                 (time.perf_counter() - ack_started) * 1000.0
@@ -889,13 +1129,37 @@ class EventBus(AITOSModule):
                     _, _, fields = entry
                     self._consumed_events += 1
                     self._last_consumed_at = datetime.now(timezone.utc).isoformat()
+                    failures = 0
                     try:
                         event = Event.from_wire(fields)
-                        response = await handler(event)
-                        error = None
                     except Exception as exc:
-                        event, response, error = None, None, exc
-                    return event, response, error
+                        if max_in_flight == 1:
+                            fields["_delivery_attempts"] = MAX_DELIVERY_ATTEMPTS - 1
+                        return None, None, exc, 1
+
+                    response = None
+                    error = None
+                    attempts = MAX_DELIVERY_ATTEMPTS if max_in_flight == 1 else 1
+                    for attempt in range(attempts):
+                        try:
+                            response = await handler(event)
+                            error = None
+                            break
+                        except Exception as exc:
+                            failures += 1
+                            error = exc
+                            if max_in_flight != 1 or attempt + 1 >= attempts:
+                                break
+                            # Stateful consumers retry the same pending entry
+                            # before reading later entries, preserving stream order.
+                            self._retry_events += 1
+                            await asyncio.sleep(POLL_INTERVAL_SECONDS)
+
+                    if error is not None and max_in_flight == 1:
+                        # Exhausted in-place retries: route this poison entry to
+                        # the DLQ without appending it behind newer market events.
+                        fields["_delivery_attempts"] = MAX_DELIVERY_ATTEMPTS - 1
+                    return event, response, error, failures
 
                 for offset in range(0, len(batches), max_in_flight):
                     chunk = batches[offset : offset + max_in_flight]
@@ -904,36 +1168,77 @@ class EventBus(AITOSModule):
                     )
                     for entry, outcome in zip(chunk, outcomes):
                         stream_key, entry_id, fields = entry
-                        event, response, error = outcome
-                        try:
-                            if error is not None:
-                                raise error
-                            ack_latency_ms = await self._ack_with_telemetry(
-                                stream_key, group, entry_id
-                            )
-                            self._consumer_ack_samples_ms.append(ack_latency_ms)
-                            self._acked_events += 1
-                            self._last_acked_at = datetime.now(timezone.utc).isoformat()
-                            if response is not None:
-                                await self._maybe_publish_response(event, response)
-                        except Exception as exc:
-                            self._handler_failures += 1
-                            self._last_error = str(exc)[:500]
+                        event, response, error, failures = outcome
+                        self._handler_failures += failures
+                        if error is not None:
+                            self._last_error = str(error)[:500]
                             logger.error(
                                 "event handler failed",
-                                exc_info=(type(exc), exc, exc.__traceback__),
+                                exc_info=(
+                                    type(error),
+                                    error,
+                                    error.__traceback__,
+                                ),
                                 extra={
                                     "aitos_extra": {
                                         "stream": stream_key,
                                         "group": group,
                                         "entry_id": entry_id,
-                                        "error": str(exc),
+                                        "error": str(error),
+                                        "handler_failures": failures,
                                     }
                                 },
                             )
                             await self._handle_failed_event(
-                                stream_key, group, entry_id, fields, exc
+                                stream_key, group, entry_id, fields, error
                             )
+                            continue
+
+                        ack_failures = 0
+                        while True:
+                            try:
+                                ack_latency_ms = await self._ack_with_telemetry(
+                                    stream_key, group, entry_id
+                                )
+                                break
+                            except Exception as exc:
+                                ack_failures += 1
+                                self._last_error = str(exc)[:500]
+                                if ack_failures == 1:
+                                    logger.warning(
+                                        "event acknowledgement failed; retrying the same pending entry",
+                                        extra={
+                                            "aitos_extra": {
+                                                "stream": stream_key,
+                                                "group": group,
+                                                "entry_id": entry_id,
+                                            }
+                                        },
+                                    )
+                                # The handler already succeeded. Keep this entry
+                                # pending and block later entries until its ACK lands.
+                                await asyncio.sleep(POLL_INTERVAL_SECONDS)
+
+                        self._consumer_ack_samples_ms.append(ack_latency_ms)
+                        self._acked_events += 1
+                        self._last_acked_at = datetime.now(timezone.utc).isoformat()
+                        if response is not None:
+                            try:
+                                await self._maybe_publish_response(event, response)
+                            except Exception as exc:
+                                # The source is already acknowledged; a reply
+                                # failure must not requeue and reorder that source.
+                                self._last_error = str(exc)[:500]
+                                logger.exception(
+                                    "event response publication failed after source ACK",
+                                    extra={
+                                        "aitos_extra": {
+                                            "stream": stream_key,
+                                            "group": group,
+                                            "entry_id": entry_id,
+                                        }
+                                    },
+                                )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -967,6 +1272,9 @@ class EventBus(AITOSModule):
         first and only then is the failed entry acknowledged. This preserves
         at-least-once semantics even if Redis rejects the retry write.
         """
+        from .consumer_fencing import assert_current_consumer_fence
+
+        await assert_current_consumer_fence()
         fields = _normalize_fields(fields)
         attempts = int(fields.get("_delivery_attempts", 0)) + 1
         if attempts >= MAX_DELIVERY_ATTEMPTS:
@@ -982,6 +1290,7 @@ class EventBus(AITOSModule):
             await self._redis.xadd(
                 DLQ_STREAM, dlq_fields, maxlen=25_000, approximate=True
             )
+            await assert_current_consumer_fence()
             ack_latency_ms = await self._ack_with_telemetry(stream_key, group, entry_id)
             self._consumer_ack_samples_ms.append(ack_latency_ms)
             self._dlq_events += 1
@@ -995,6 +1304,7 @@ class EventBus(AITOSModule):
         await self._redis.xadd(
             stream_key, retry_fields, maxlen=maxlen, approximate=True
         )
+        await assert_current_consumer_fence()
         ack_latency_ms = await self._ack_with_telemetry(stream_key, group, entry_id)
         self._consumer_ack_samples_ms.append(ack_latency_ms)
         self._retry_events += 1

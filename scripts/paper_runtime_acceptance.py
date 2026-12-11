@@ -4,8 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import cProfile
 import json
+import math
 import os
+import pstats
+import re
 import shutil
 import subprocess
 import sys
@@ -30,6 +34,163 @@ def _records(path: Path, message: str | None = None) -> list[dict[str, Any]]:
         ):
             rows.append(item)
     return rows
+
+
+def _stack_summary(path: Path) -> dict[str, Any]:
+    """Summarize faulthandler timer dumps emitted during event-loop stalls."""
+    if not path.exists():
+        return {"sample_count": 0, "current_thread_top_frames": []}
+    all_frames: dict[str, int] = {}
+    current_frames: dict[str, int] = {}
+    sample_count = 0
+    in_sample = False
+    current_thread = False
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if "Timeout (" in line:
+            sample_count += 1
+            in_sample = True
+            current_thread = False
+            continue
+        if not in_sample:
+            continue
+        if '"logger":' in line or '"timestamp":' in line:
+            in_sample = False
+            current_thread = False
+            continue
+        if "Current thread" in line:
+            current_thread = True
+            continue
+        if re.search(r"Thread 0x[0-9a-fA-F]+", line):
+            current_thread = False
+            continue
+        match = re.search(r'File "([^"]+)", line (\d+), in ([^\s]+)', line)
+        if match is None:
+            continue
+        frame = f"{match.group(1)}:{match.group(2)}:{match.group(3)}"
+        all_frames[frame] = all_frames.get(frame, 0) + 1
+        if current_thread:
+            current_frames[frame] = current_frames.get(frame, 0) + 1
+
+    def top_frames(values: dict[str, int]) -> list[dict[str, Any]]:
+        return [
+            {"frame": frame, "count": count}
+            for frame, count in sorted(
+                values.items(), key=lambda item: (-item[1], item[0])
+            )[:10]
+        ]
+
+    return {
+        "sample_count": sample_count,
+        "top_frames": top_frames(all_frames),
+        "current_thread_top_frames": top_frames(current_frames),
+    }
+
+
+def _profile_stats_summary(
+    stats: pstats.Stats, profile_path: str, scope: str, limit: int
+) -> dict[str, Any]:
+    functions = []
+    for (filename, line, function), values in stats.stats.items():
+        primitive_calls, calls, self_seconds, cumulative_seconds, _callers = values
+        functions.append(
+            {
+                "function": function,
+                "file": filename,
+                "line": line,
+                "primitive_calls": primitive_calls,
+                "calls": calls,
+                "self_cpu_seconds": round(self_seconds, 6),
+                "cumulative_cpu_seconds": round(cumulative_seconds, 6),
+            }
+        )
+    functions.sort(
+        key=lambda item: (
+            -item["cumulative_cpu_seconds"],
+            -item["self_cpu_seconds"],
+            item["file"],
+            item["line"],
+        )
+    )
+    return {
+        "profile_path": profile_path,
+        "total_calls": stats.total_calls,
+        "primitive_calls": stats.prim_calls,
+        "total_cpu_seconds": round(stats.total_tt, 6),
+        "scope": scope,
+        "top_functions": functions[: max(1, int(limit))],
+    }
+
+
+def _cpu_profile_summary(path: Path, limit: int = 25) -> dict[str, Any]:
+    """Return exact function-level cProfile CPU totals for the main runtime thread."""
+    stats = pstats.Stats(str(path))
+    report = _profile_stats_summary(
+        stats,
+        str(path),
+        "main runtime thread; process-pool workers are summarized separately",
+        limit,
+    )
+    metadata_path = Path(f"{path}.json")
+    if metadata_path.is_file():
+        try:
+            report["window_metadata"] = json.loads(
+                metadata_path.read_text(encoding="utf-8")
+            )
+        except (OSError, json.JSONDecodeError):
+            report["window_metadata"] = {"error": "profile metadata is unreadable"}
+    return report
+
+
+def _scanner_worker_cpu_profile_summary(
+    profile_dir: Path, limit: int = 25
+) -> dict[str, Any]:
+    """Merge bounded cProfile samples collected inside spawned scanner workers."""
+    paths = sorted(profile_dir.glob("scanner-worker-*.pstats"))
+    if not paths:
+        return {
+            "sample_count": 0,
+            "worker_process_count": 0,
+            "profile_files": [],
+            "top_functions": [],
+        }
+    stats = pstats.Stats(str(paths[0]))
+    for path in paths[1:]:
+        stats.add(str(path))
+    worker_pids = {
+        path.name.split("-")[2] for path in paths if len(path.name.split("-")) >= 4
+    }
+    report = _profile_stats_summary(
+        stats,
+        str(profile_dir),
+        "spawned scanner CPU worker processes",
+        limit,
+    )
+    report["sample_count"] = len(paths)
+    report["worker_process_count"] = len(worker_pids)
+    report["profile_files"] = [path.name for path in paths]
+    return report
+
+
+def _runtime_callgraph_summary(path: Path) -> dict[str, Any]:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    edges = payload.get("edges")
+    if not isinstance(edges, list):
+        raise ValueError("runtime callgraph has no edges array")
+    return {
+        "profile_path": str(path),
+        "snapshot": bool(payload.get("snapshot", False)),
+        "unique_edge_count": int(payload.get("unique_edge_count", len(edges))),
+        "call_count": int(payload.get("call_count", 0)),
+        "capture_duration_seconds": float(
+            payload.get("capture_duration_seconds", payload.get("duration_seconds", 0))
+        ),
+        "dropped_edge_count": int(payload.get("dropped_edge_count", 0)),
+        "top_edges": sorted(
+            edges,
+            key=lambda item: int(item.get("calls", 0)),
+            reverse=True,
+        )[:25],
+    }
 
 
 def _module(health: dict[str, Any], module_id: str) -> dict[str, Any]:
@@ -138,6 +299,143 @@ def _check_latency(
         )
 
 
+def _record_latency_distribution(
+    blockers: list[str],
+    notes: list[str],
+    label: str,
+    stats: Any,
+    *,
+    millisecond_suffix: bool,
+) -> None:
+    if not isinstance(stats, dict):
+        blockers.append(f"missing {label} p50/p95/p99/max latency distribution")
+        return
+    try:
+        sample_count = int(stats.get("count", stats.get("sample_count", 0)) or 0)
+    except (TypeError, ValueError):
+        sample_count = 0
+    if sample_count <= 0:
+        blockers.append(f"{label} latency distribution has no samples")
+        return
+    suffix = "_ms" if millisecond_suffix else ""
+    keys = tuple(f"{name}{suffix}" for name in ("p50", "p95", "p99", "max"))
+    values = []
+    for key in keys:
+        value = stats.get(key)
+        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            blockers.append(f"{label} latency distribution is missing {key}")
+            return
+        if float(value) < 0:
+            blockers.append(f"{label} latency distribution has negative {key}")
+            return
+        values.append(float(value))
+    if values != sorted(values):
+        blockers.append(f"{label} p50/p95/p99/max latency values are not monotonic")
+        return
+    notes.append(
+        f"{label}_distribution p50={values[0]:.3f} p95={values[1]:.3f} "
+        f"p99={values[2]:.3f} max={values[3]:.3f} samples={sample_count}"
+    )
+
+
+def _latency_distribution_complete(stats: Any) -> bool:
+    if not isinstance(stats, dict):
+        return False
+    try:
+        sample_count = int(stats.get("count", 0) or 0)
+    except (TypeError, ValueError):
+        return False
+    if sample_count <= 0:
+        return False
+    keys = ("p50_ms", "p95_ms", "p99_ms", "max_ms")
+    values = []
+    for key in keys:
+        value = stats.get(key)
+        if not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            return False
+        if float(value) < 0:
+            return False
+        values.append(float(value))
+    return values == sorted(values)
+
+
+def _check_ws_receive_telemetry(
+    ingestion: dict[str, Any], blockers: list[str], notes: list[str]
+) -> None:
+    canonical = ingestion.get("canonical_market_data")
+    transport = canonical.get("transport") if isinstance(canonical, dict) else None
+    percentiles = (
+        transport.get("e2e_receive_percentiles")
+        if isinstance(transport, dict)
+        else None
+    )
+    if not isinstance(percentiles, dict):
+        blockers.append("missing Binance websocket receive-stage telemetry")
+        return
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "WebSocket exchange source age",
+        percentiles.get("source_age_ms"),
+        millisecond_suffix=False,
+    )
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "WebSocket receive wait",
+        percentiles.get("receive_wait_ms"),
+        millisecond_suffix=False,
+    )
+
+
+def _check_clickhouse_server_latency(
+    persistence: dict[str, Any], blockers: list[str], notes: list[str]
+) -> None:
+    snapshot = persistence.get("server_latency_snapshot")
+    if not isinstance(snapshot, dict) or not snapshot:
+        blockers.append(
+            "missing ClickHouse server-side query_log/asynchronous_insert_log evidence"
+        )
+        return
+    correlated = []
+    for table, evidence in snapshot.items():
+        if not isinstance(evidence, dict) or evidence.get("status") != "correlated":
+            continue
+        async_rows = evidence.get("async_insert_rows")
+        flush_rows = evidence.get("flush_query_rows")
+        if not isinstance(async_rows, list) or not async_rows:
+            continue
+        if not any(
+            row.get("flush_query_id") for row in async_rows if isinstance(row, dict)
+        ):
+            continue
+        if not isinstance(flush_rows, list) or not flush_rows:
+            continue
+        source_latency = evidence.get("source_query_latency")
+        flush_latency = evidence.get("flush_query_latency")
+        if not _latency_distribution_complete(source_latency):
+            blockers.append(
+                f"ClickHouse {table} source query latency lacks p50/p95/p99/max samples"
+            )
+            continue
+        if not _latency_distribution_complete(flush_latency):
+            blockers.append(
+                f"ClickHouse {table} flush query latency lacks p50/p95/p99/max samples"
+            )
+            continue
+        correlated.append(table)
+    if not correlated:
+        blockers.append(
+            "no ClickHouse table has correlated client query_id, "
+            "asynchronous_insert_log.flush_query_id and system.query_log evidence"
+        )
+    else:
+        notes.append(
+            "ClickHouse server query/async-insert/flush latency correlated tables="
+            + ",".join(sorted(correlated))
+        )
+
+
 def evaluate(
     health: dict[str, Any],
     diagnostics: list[dict[str, Any]],
@@ -145,9 +443,21 @@ def evaluate(
     redis_groups: list[dict[str, Any]] | None = None,
     *,
     http_status: str = "200",
+    stack_summary: dict[str, Any] | None = None,
+    require_clickhouse_server_latency: bool = False,
+    require_ws_receive_telemetry: bool = False,
+    require_ntp_sync: bool = False,
+    ntp_synchronized: str = "unknown",
 ) -> tuple[list[str], list[str]]:
     blockers: list[str] = []
     notes: list[str] = []
+    ntp_state = str(ntp_synchronized).strip().lower()
+    if require_ntp_sync and ntp_state not in {"yes", "true", "1"}:
+        blockers.append(
+            f"host NTP synchronization is not confirmed (NTPSynchronized={ntp_state})"
+        )
+    elif ntp_state in {"yes", "true", "1"}:
+        notes.append("host_ntp_synchronized=yes")
     if health.get("status") != "healthy":
         blockers.append(
             f"health endpoint reports {health.get('status', 'missing')!r}; "
@@ -423,10 +733,34 @@ def evaluate(
                 f"event-loop max lag {float(lag):.1f}ms exceeds "
                 f"{max_event_loop_lag:.1f}ms"
             )
+            stack_samples = (
+                stack_summary.get("sample_count", 0)
+                if isinstance(stack_summary, dict)
+                else 0
+            )
+            if not isinstance(stack_samples, int) or stack_samples <= 0:
+                blockers.append(
+                    "event-loop lag exceeded its threshold but no faulthandler "
+                    "stall-stack samples were captured"
+                )
+
+    if isinstance(stack_summary, dict):
+        stack_samples = stack_summary.get("sample_count", 0)
+        if isinstance(stack_samples, int) and stack_samples > 0:
+            notes.append(f"event_loop_stall_stack_samples={stack_samples}")
+            for frame in stack_summary.get("current_thread_top_frames", [])[:5]:
+                if isinstance(frame, dict) and frame.get("frame"):
+                    notes.append(
+                        f"event_loop_current_thread_frame={frame['frame']} "
+                        f"count={frame.get('count', 0)}"
+                    )
 
     contention = event_bus.get("runtime_contention", {})
     contention_loop = (
         contention.get("event_loop", {}) if isinstance(contention, dict) else {}
+    )
+    _record_latency_distribution(
+        blockers, notes, "event-loop", contention_loop, millisecond_suffix=True
     )
     _check_latency(blockers, notes, "event-loop", contention_loop, max_event_loop_p95)
     _check_latency(
@@ -441,6 +775,20 @@ def evaluate(
     publisher = event_bus.get("publisher", {})
     if not isinstance(publisher, dict):
         publisher = {}
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "Redis publisher",
+        publisher.get("total_latency"),
+        millisecond_suffix=False,
+    )
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "Redis execute",
+        publisher.get("redis_execute_latency"),
+        millisecond_suffix=False,
+    )
     _check_latency(
         blockers,
         notes,
@@ -461,6 +809,27 @@ def evaluate(
     consumer = event_bus.get("consumer", {})
     if not isinstance(consumer, dict):
         consumer = {}
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "EventBus consumer read",
+        consumer.get("read_latency"),
+        millisecond_suffix=False,
+    )
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "EventBus handler",
+        consumer.get("handler_latency"),
+        millisecond_suffix=False,
+    )
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "EventBus durable ACK",
+        consumer.get("ack_latency"),
+        millisecond_suffix=False,
+    )
     _check_latency(
         blockers,
         notes,
@@ -507,6 +876,20 @@ def evaluate(
     persistence = ingestion.get("canonical_persistence", {})
     if not isinstance(persistence, dict):
         persistence = {}
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "canonical persistence queue",
+        persistence.get("queue_wait"),
+        millisecond_suffix=True,
+    )
+    _record_latency_distribution(
+        blockers,
+        notes,
+        "canonical persistence batch",
+        persistence.get("batch_write"),
+        millisecond_suffix=True,
+    )
     _check_latency(
         blockers,
         notes,
@@ -524,6 +907,28 @@ def evaluate(
     table_latency = persistence.get("table_write_latency", {})
     if not isinstance(table_latency, dict):
         table_latency = {}
+    for table_name, table_stats in table_latency.items():
+        _record_latency_distribution(
+            blockers,
+            notes,
+            f"persistence {table_name}",
+            table_stats,
+            millisecond_suffix=True,
+        )
+    repository_insert_latency = persistence.get("repository_insert_round_trip", {})
+    if isinstance(repository_insert_latency, dict):
+        for table_name, table_stats in repository_insert_latency.items():
+            if (
+                isinstance(table_stats, dict)
+                and int(table_stats.get("count", 0) or 0) > 0
+            ):
+                _record_latency_distribution(
+                    blockers,
+                    notes,
+                    f"repository insert {table_name}",
+                    table_stats,
+                    millisecond_suffix=True,
+                )
     _check_latency(
         blockers,
         notes,
@@ -545,10 +950,24 @@ def evaluate(
         table_latency.get("order_book_snapshots"),
         max_book_persist_p95,
     )
+    if require_clickhouse_server_latency:
+        _check_clickhouse_server_latency(persistence, blockers, notes)
+
+    if require_ws_receive_telemetry:
+        _check_ws_receive_telemetry(ingestion, blockers, notes)
+
     analytics_persistence = _module(health, "market-os-persistence")
     analytics_tables = analytics_persistence.get("table_write_latency", {})
     if not isinstance(analytics_tables, dict):
         analytics_tables = {}
+    for table_name, table_stats in analytics_tables.items():
+        _record_latency_distribution(
+            blockers,
+            notes,
+            f"analytics {table_name}",
+            table_stats,
+            millisecond_suffix=True,
+        )
     _check_latency(
         blockers,
         notes,
@@ -571,12 +990,17 @@ def evaluate(
         ("market.book.snapshot", max_book_handler_p95, "book-handler"),
         ("market.trade", max_trade_handler_p95, "trade-handler"),
     ):
-        p95 = _percentile(by_topic[topic], 0.95)
-        if p95 is None:
-            blockers.append(f"missing recent {label} latency samples")
+        values = by_topic[topic]
+        p50 = _percentile(values, 0.50)
+        p95 = _percentile(values, 0.95)
+        p99 = _percentile(values, 0.99)
+        if p50 is None or p95 is None or p99 is None:
+            blockers.append(f"missing recent {label} p50/p95/p99/max latency samples")
         else:
+            maximum = max(values)
             notes.append(
-                f"{label}_recent_p95_ms={p95:.1f} " f"samples={len(by_topic[topic])}"
+                f"{label}_recent p50={p50:.1f}ms p95={p95:.1f}ms "
+                f"p99={p99:.1f}ms max={maximum:.1f}ms samples={len(values)}"
             )
             if p95 > threshold:
                 blockers.append(f"{label} p95 {p95:.1f}ms exceeds {threshold:.1f}ms")
@@ -590,6 +1014,21 @@ def main() -> int:
     parser.add_argument("--diagnostics", required=True, type=Path)
     parser.add_argument("--runtime-log", required=True, type=Path)
     parser.add_argument("--http-status", default="200")
+    parser.add_argument(
+        "--cpu-profile",
+        type=Path,
+        help="Optional cProfile artifact produced with AITOS_CPU_PROFILE_PATH",
+    )
+    parser.add_argument("--cpu-profile-top", type=int, default=25)
+    parser.add_argument("--scanner-worker-profile-dir", type=Path)
+    parser.add_argument("--require-cpu-profile", action="store_true")
+    parser.add_argument("--require-scanner-worker-profile", action="store_true")
+    parser.add_argument("--require-clickhouse-server-latency", action="store_true")
+    parser.add_argument("--require-ws-receive-telemetry", action="store_true")
+    parser.add_argument("--ntp-synchronized", default="unknown")
+    parser.add_argument("--require-ntp-sync", action="store_true")
+    parser.add_argument("--runtime-callgraph", type=Path)
+    parser.add_argument("--require-runtime-callgraph", action="store_true")
     args = parser.parse_args()
     try:
         health = json.loads(args.health.read_text(encoding="utf-8"))
@@ -608,10 +1047,84 @@ def main() -> int:
         runtime_events,
         redis_groups,
         http_status=str(args.http_status),
+        stack_summary=_stack_summary(args.runtime_log),
+        require_clickhouse_server_latency=args.require_clickhouse_server_latency,
+        require_ws_receive_telemetry=args.require_ws_receive_telemetry,
+        require_ntp_sync=args.require_ntp_sync,
+        ntp_synchronized=args.ntp_synchronized,
     )
     if redis_error:
         blockers.append(f"Redis consumer-group telemetry unavailable: {redis_error}")
     print("=== Market-data runtime acceptance gate ===")
+    if args.cpu_profile is None:
+        if args.require_cpu_profile:
+            blockers.append("main runtime CPU profile is required but was not supplied")
+    else:
+        try:
+            profile = _cpu_profile_summary(args.cpu_profile, args.cpu_profile_top)
+        except (OSError, pstats.StatsError, ValueError) as exc:
+            blockers.append(f"CPU profile could not be read: {exc}")
+        else:
+            print("CPU PROFILE: " + json.dumps(profile, sort_keys=True))
+            if args.require_cpu_profile:
+                if profile["total_calls"] <= 0 or profile["total_cpu_seconds"] <= 0:
+                    blockers.append(
+                        "main runtime CPU profile contains no measured CPU work"
+                    )
+                metadata = profile.get("window_metadata")
+                if not isinstance(metadata, dict):
+                    blockers.append(
+                        "main runtime CPU profile is missing bounded-window metadata"
+                    )
+                elif float(metadata.get("profile_duration_seconds", 0)) < 5:
+                    blockers.append(
+                        "main runtime CPU profile window captured fewer than 5 seconds"
+                    )
+    if args.runtime_callgraph is None:
+        if args.require_runtime_callgraph:
+            blockers.append("runtime callgraph is required but was not supplied")
+    else:
+        try:
+            runtime_graph = _runtime_callgraph_summary(args.runtime_callgraph)
+        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            blockers.append(f"runtime callgraph could not be read: {exc}")
+        else:
+            print("RUNTIME CALLGRAPH: " + json.dumps(runtime_graph, sort_keys=True))
+            if args.require_runtime_callgraph:
+                if runtime_graph["unique_edge_count"] <= 0:
+                    blockers.append("runtime callgraph contains no dynamic call edges")
+                if runtime_graph["capture_duration_seconds"] <= 0:
+                    blockers.append(
+                        "runtime callgraph has no measured capture duration"
+                    )
+                if not runtime_graph["snapshot"]:
+                    blockers.append(
+                        "runtime callgraph was not flushed during the running process"
+                    )
+    if args.scanner_worker_profile_dir is None:
+        if args.require_scanner_worker_profile:
+            blockers.append("scanner worker CPU profile directory is required")
+    else:
+        try:
+            worker_profile = _scanner_worker_cpu_profile_summary(
+                args.scanner_worker_profile_dir, args.cpu_profile_top
+            )
+        except (OSError, pstats.StatsError, ValueError) as exc:
+            blockers.append(f"scanner worker CPU profile could not be read: {exc}")
+        else:
+            print(
+                "SCANNER WORKER CPU PROFILE: "
+                + json.dumps(worker_profile, sort_keys=True)
+            )
+            if args.require_scanner_worker_profile and (
+                worker_profile["sample_count"] <= 0
+                or worker_profile.get("total_calls", 0) <= 0
+                or worker_profile.get("total_cpu_seconds", 0) <= 0
+                or not worker_profile.get("top_functions")
+            ):
+                blockers.append(
+                    "scanner worker CPU profile contains no measured worker CPU functions"
+                )
     for note in notes:
         print(f"OBSERVATION: {note}")
     for blocker in blockers:

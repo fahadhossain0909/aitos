@@ -162,3 +162,60 @@ def test_orderbook_snapshot_price_index_stays_consistent_after_updates_and_pruni
     assert len(book._ask_price_index) == len(book._asks)
     assert book._bid_price_index == sorted(-price for price in book._bids)
     assert book._ask_price_index == sorted(book._asks)
+
+
+@pytest.mark.asyncio
+async def test_binance_managed_book_reseeds_and_records_recovery_after_reconnect():
+    import asyncio
+
+    from aitos.exchange.managed_streams import ManagedOrderBookStream
+
+    class Adapter:
+        async def fetch_order_book(self, symbol, limit):
+            assert symbol == "BTCUSDT"
+            assert limit == 20
+            return snap(700)
+
+    class ReconnectThenDiff:
+        def __init__(self):
+            self.calls = 0
+
+        async def __anext__(self):
+            self.calls += 1
+            if self.calls == 1:
+                return None, "__reconnect__"
+            return (
+                {
+                    "U": 701,
+                    "u": 701,
+                    "pu": 700,
+                    "b": [["100.0", "8.0"]],
+                    "a": [],
+                    "E": 1_000,
+                },
+                "btcusdt@depth@100ms",
+            )
+
+    stream = ManagedOrderBookStream.__new__(ManagedOrderBookStream)
+    stream._adapter = Adapter()
+    stream._levels = 20
+    stream._symbols = ["BTCUSDT"]
+    stream._books = {"BTCUSDT": LocalOrderBook("BTCUSDT")}
+    stream._books["BTCUSDT"].seed(snap(650))
+    stream._bootstrap_retry_at = {}
+    stream._bootstrap_backoff = {}
+    stream._last_frame_timing = {}
+    stream._reconnect_started_at_by_symbol = {}
+    stream._reconnect_recovery_by_symbol = {}
+    stream._reconnect_count = 0
+    stream._lock = asyncio.Lock()
+    stream._stream_set = ReconnectThenDiff()
+
+    recovered = await asyncio.wait_for(stream.__anext__(), timeout=1.0)
+
+    assert recovered.last_update_id == 701
+    assert recovered.bids[0] == (100.0, 8.0)
+    evidence = stream.forensics_snapshot()
+    assert evidence["reconnect_count"] == 1
+    assert evidence["reconnect_recovery_by_symbol"]["BTCUSDT"]["count"] == 1
+    assert evidence["reconnect_recovery_by_symbol"]["BTCUSDT"]["pending"] is False

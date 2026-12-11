@@ -85,7 +85,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ['3.10', '3.11', '3.12']
-    timeout-minutes: 15
+    timeout-minutes: 60
     env:
       CLICKHOUSE_HOST: localhost
       CLICKHOUSE_PORT: '8123'
@@ -94,6 +94,7 @@ jobs:
       CLICKHOUSE_DATABASE: aitos
       TESTING: 'true'
       MODEL_DATA_DIR: ${{ github.workspace }}/.ci-models
+      PYTHONFAULTHANDLER: '1'
       INTEGRATION_REDIS_URL: redis://:ci-only-not-used@127.0.0.1:6379/0
       INTEGRATION_NEO4J_URI: bolt://127.0.0.1:7687
       INTEGRATION_NEO4J_USER: neo4j
@@ -158,6 +159,50 @@ jobs:
           CLICKHOUSE_DATABASE=$CLICKHOUSE_DATABASE
           AITOS_RUNTIME_IMAGE=ghcr.io/fahadhossain0909/aitos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
           EOF
+      - name: Focused latency regression diagnostics
+        shell: bash
+        run: |
+          set +e
+          ulimit -c unlimited
+          export PYTHONFAULTHANDLER=1
+          export PYTHONMALLOC=debug
+          status=0
+          python -X faulthandler -m pytest -vv --tb=long --timeout=30 tests/intelligence/test_live_liquidity_state.py::test_live_state_explicit_trade_correction_rebuilds_flow_snapshot || status=1
+          python -X faulthandler -m pytest -vv --tb=long --timeout=30 tests/intelligence/test_order_flow_replay_golden.py::test_periodic_reconciliation_repairs_rolling_numeric_drift tests/intelligence/test_order_flow_replay_golden.py::test_rolling_window_automatically_reconciles_after_bounded_update_count || status=1
+          python -X faulthandler -m pytest -vv --tb=long --timeout=30 tests/statistics/test_a_stat_feedback.py::test_a_stat_feedback_updates_calibration_from_closed_trade || status=1
+          if [ "$status" -ne 0 ]; then
+            echo "Focused diagnostics failed; collecting native crash evidence."
+            find . -maxdepth 3 -type f \( -name 'core' -o -name 'core.*' -o -name '*.core' \) -print
+            if command -v gdb >/dev/null 2>&1; then
+              for core in $(find . -maxdepth 3 -type f \( -name 'core' -o -name 'core.*' -o -name '*.core' \)); do
+                gdb -batch -ex 'set pagination off' -ex 'thread apply all bt full' "$(command -v python)" "$core" || true
+              done
+            fi
+          fi
+          exit "$status"
+      - name: Upload native crash diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: native-crash-diagnostics-${{ matrix.python-version }}
+          path: |
+            core
+            core.*
+            *.core
+            /var/lib/apport/coredump/*
+          if-no-files-found: ignore
+      - name: Isolate application initialize/shutdown regression (Python 3.12)
+        if: matrix.python-version == '3.12'
+        env:
+          PYTHONPATH: .
+          PYTHONFAULTHANDLER: '1'
+          PYTHONMALLOC: debug
+        run: |
+          ulimit -c unlimited
+          python -X faulthandler -m pytest -vv --tb=long --timeout=60 \
+            tests/test_app_wiring.py::test_initialize_all_and_shutdown_all_completes_cleanly \
+            tests/test_app_subscription_ownership.py::test_shutdown_waits_for_application_owned_inprocess_subscriptions
+
       - name: Run unit and integration tests with coverage
         env:
           PYTHONPATH: .

@@ -39,9 +39,10 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
     uptime
     free -h
     vmstat 1 2
+    if command -v iostat >/dev/null 2>&1; then iostat -xz 1 2; else echo "iostat_unavailable; per-container Docker BLOCK I/O remains available below"; fi
     df -h / /mnt/aitos-staging-data
     echo "--- container resource usage ---"
-    docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}'
+    docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.BlockIO}}\t{{.NetIO}}'
     echo "--- market-data, event-loop and persistence acceptance telemetry ---"
     if ! AITOS_HEALTH_HTTP_STATUS="$SOAK_HEALTH_HTTP" AITOS_HEALTH_BODY="$SOAK_HEALTH_BODY" REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c '
     import json, os, subprocess, sys

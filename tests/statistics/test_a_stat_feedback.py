@@ -1,10 +1,21 @@
 import asyncio
 
 import pytest
+import pytest_asyncio
 
 from aitos.core.contracts import Event
+from aitos.eventbus.inprocess_bus import InProcessBus
 from aitos.statistics.engine import AStatEngine
 from aitos.statistics.feedback import AStatFeedbackLoop
+
+
+@pytest_asyncio.fixture
+async def feedback_event_bus():
+    """Use the deterministic transport; Redis lease behavior is tested separately."""
+    bus = InProcessBus()
+    await bus.initialize({})
+    yield bus
+    await bus.shutdown(grace_period_seconds=1.0)
 
 
 async def _wait_for(predicate, timeout=3.0):
@@ -33,14 +44,17 @@ def _closed_trade(trade_id="trade-1", pnl_percent=1.25):
 
 @pytest.mark.asyncio
 async def test_a_stat_feedback_updates_calibration_from_closed_trade(
-    event_bus, tmp_path
+    feedback_event_bus, tmp_path
 ):
     engine = AStatEngine(calibration_window=16)
     loop = AStatFeedbackLoop(
-        event_bus, engine, tmp_path / "a-stat-feedback.sqlite3", calibration_window=16
+        feedback_event_bus,
+        engine,
+        tmp_path / "a-stat-feedback.sqlite3",
+        calibration_window=16,
     )
     await loop.initialize({})
-    await event_bus.publish(
+    await feedback_event_bus.publish(
         Event(
             topic="trade.position_closed",
             payload=_closed_trade(),
@@ -53,36 +67,42 @@ async def test_a_stat_feedback_updates_calibration_from_closed_trade(
     assert engine._outcomes[-1] == (0.72, True)
     health = await loop.health_check()
     assert health.details["durable_outcomes"] == 1
+    subscription_task = loop._subscriptions[0]._task
     await loop.shutdown()
+    assert subscription_task.done()
 
 
 @pytest.mark.asyncio
 async def test_a_stat_feedback_is_idempotent_and_restores_calibration(
-    event_bus, tmp_path
+    feedback_event_bus, tmp_path
 ):
     database = tmp_path / "a-stat-feedback.sqlite3"
     first_engine = AStatEngine(calibration_window=16)
-    first = AStatFeedbackLoop(event_bus, first_engine, database, calibration_window=16)
+    first = AStatFeedbackLoop(
+        feedback_event_bus, first_engine, database, calibration_window=16
+    )
     await first.initialize({})
     event = Event(
         topic="trade.position_closed",
         payload=_closed_trade("trade-restore", -0.5),
         source_module="test",
     )
-    await event_bus.publish(event)
+    await feedback_event_bus.publish(event)
     assert await _wait_for(lambda: first._updates_applied == 1)
+    first_subscription_task = first._subscriptions[0]._task
     await first.shutdown()
+    assert first_subscription_task.done()
 
     restored_engine = AStatEngine(calibration_window=16)
     restored = AStatFeedbackLoop(
-        event_bus, restored_engine, database, calibration_window=16
+        feedback_event_bus, restored_engine, database, calibration_window=16
     )
     await restored.initialize({})
     assert restored._updates_restored == 1
     assert len(restored_engine._outcomes) == 1
     assert restored_engine._outcomes[-1] == (0.72, False)
 
-    await event_bus.publish(event)
+    await feedback_event_bus.publish(event)
     await asyncio.sleep(0.2)
     assert restored._updates_applied == 0
     assert len(restored_engine._outcomes) == 1
@@ -91,12 +111,14 @@ async def test_a_stat_feedback_is_idempotent_and_restores_calibration(
 
 @pytest.mark.asyncio
 async def test_a_stat_feedback_ignores_closed_trades_without_statistical_forecast(
-    event_bus, tmp_path
+    feedback_event_bus, tmp_path
 ):
     engine = AStatEngine()
-    loop = AStatFeedbackLoop(event_bus, engine, tmp_path / "a-stat-feedback.sqlite3")
+    loop = AStatFeedbackLoop(
+        feedback_event_bus, engine, tmp_path / "a-stat-feedback.sqlite3"
+    )
     await loop.initialize({})
-    await event_bus.publish(
+    await feedback_event_bus.publish(
         Event(
             topic="trade.position_closed",
             payload={
@@ -116,14 +138,16 @@ async def test_a_stat_feedback_ignores_closed_trades_without_statistical_forecas
 
 @pytest.mark.asyncio
 async def test_a_stat_feedback_rejects_invalid_probability_without_learning(
-    event_bus, tmp_path
+    feedback_event_bus, tmp_path
 ):
     engine = AStatEngine()
-    loop = AStatFeedbackLoop(event_bus, engine, tmp_path / "a-stat-feedback.sqlite3")
+    loop = AStatFeedbackLoop(
+        feedback_event_bus, engine, tmp_path / "a-stat-feedback.sqlite3"
+    )
     await loop.initialize({})
     payload = _closed_trade("trade-invalid")
     payload["agent_consensus"]["statistical_forecast"]["predicted_up"] = 1.5
-    await event_bus.publish(
+    await feedback_event_bus.publish(
         Event(topic="trade.position_closed", payload=payload, source_module="test")
     )
     await asyncio.sleep(0.2)

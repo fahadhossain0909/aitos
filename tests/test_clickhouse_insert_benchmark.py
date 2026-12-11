@@ -1,12 +1,16 @@
 from datetime import datetime
 from threading import Barrier
 
+from scripts import benchmark_clickhouse_concurrent_load as concurrent_benchmark
 from scripts.benchmark_clickhouse_insert_modes import (
+    _batch_ranges,
+    _insert_worker,
     _make_batch,
+    _parse_int_list,
     _percentile,
+    _server_async_flush_summary,
     _summary,
 )
-from scripts import benchmark_clickhouse_concurrent_load as concurrent_benchmark
 
 
 def test_percentile_interpolates_between_observations():
@@ -25,17 +29,19 @@ def test_latency_summary_reports_tail_and_sample_count():
 def test_benchmark_batches_have_unique_ids_and_valid_market_payloads():
     rows = _make_batch(100, 3)
     assert [row[0] for row in rows] == [100, 101, 102]
-    assert [row[1] for row in rows] == ["BTCUSDT", "ETHUSDT", "BTCUSDT"]
-    assert all(isinstance(row[2], datetime) for row in rows)
-    assert all(row[2].tzinfo is None for row in rows)
-    assert all(row[3] > 0 and row[4] > 0 for row in rows)
-    assert '"sequence":100' in rows[0][5]
+    assert [row[1] for row in rows] == ["BTCUSDT", "LTCUSDT", "BTCUSDT"]
+    assert [row[2] for row in rows] == ["depth", "trade", "trade"]
+    assert all(isinstance(row[3], datetime) for row in rows)
+    assert all(row[3].tzinfo is None for row in rows)
+    assert all(row[4] > 0 and row[5] > 0 for row in rows)
+    assert '"sequence":100' in rows[0][6]
+    assert '"event_type":"depth"' in rows[0][6]
 
 
 def test_benchmark_batch_is_deterministic_except_for_timestamp():
     first = _make_batch(7, 2)
     second = _make_batch(7, 2)
-    assert [row[:2] + row[3:] for row in first] == [row[:2] + row[3:] for row in second]
+    assert [row[:3] + row[4:] for row in first] == [row[:3] + row[4:] for row in second]
 
 
 def test_concurrent_benchmark_runs_both_insert_modes_at_the_same_time(monkeypatch):
@@ -182,3 +188,152 @@ def test_resource_report_summarizes_metrics_and_caps_timeline_points():
         ]
         == 69
     )
+
+
+def test_batch_sweep_uses_exact_rows_and_partial_final_batch():
+    assert _batch_ranges(1050, 500) == [(0, 500), (500, 500), (1000, 50)]
+
+
+def test_batch_and_flush_window_cli_lists_are_parsed():
+    assert _parse_int_list("100, 500,1000") == [100, 500, 1000]
+
+
+def test_durable_async_insert_uses_selected_flush_window(monkeypatch):
+    captured = {}
+
+    class FakeClient:
+        def insert(self, table, rows, *, column_names, settings):
+            captured.update(
+                {
+                    "table": table,
+                    "rows": rows,
+                    "column_names": column_names,
+                    "settings": settings,
+                }
+            )
+
+    monkeypatch.setattr(
+        "scripts.benchmark_clickhouse_insert_modes._worker_client",
+        lambda _config: FakeClient(),
+    )
+    count, latency = _insert_worker(
+        {},
+        "benchmark_table",
+        0,
+        2,
+        async_insert=True,
+        flush_window_ms=250,
+        log_comment="aitos-test:async",
+    )
+
+    assert count == 2
+    assert latency >= 0
+    assert captured["settings"] == {
+        "log_comment": "aitos-test:async",
+        "async_insert": 1,
+        "wait_for_async_insert": 1,
+        "async_insert_busy_timeout_ms": 250,
+    }
+
+
+def test_async_flush_audit_correlates_source_and_flush_query_ids():
+    calls = []
+
+    class FakeClient:
+        def query(self, sql, *, parameters):
+            calls.append((sql, parameters))
+            if len(calls) == 1:
+                return type(
+                    "Result",
+                    (),
+                    {
+                        "result_rows": [
+                            (3, 0, 1050, 12.5, 20.0, 3, 2, ["flush-1", "flush-2"])
+                        ]
+                    },
+                )()
+            return type(
+                "Result",
+                (),
+                {"result_rows": [(2, 4.5, 8.0, 0)]},
+            )()
+
+    result = _server_async_flush_summary(
+        FakeClient(),
+        "default",
+        "aitos_latency_async_test",
+        "aitos_latency_benchmark:test:0:async",
+    )
+
+    assert len(calls) == 2
+    assert "query_id IN" in calls[0][0]
+    assert "log_comment = {log_comment:String}" in calls[0][0]
+    assert "flush_query_id" in calls[1][0]
+    assert calls[0][1] == {
+        "database": "default",
+        "table": "aitos_latency_async_test",
+        "log_comment": "aitos_latency_benchmark:test:0:async",
+    }
+    assert result == {
+        "flushes": 3,
+        "failures": 0,
+        "rows_flushed": 1050,
+        "p95_flush_ms": 12.5,
+        "max_flush_ms": 20.0,
+        "correlated_source_queries": 3,
+        "distinct_flush_queries": 2,
+        "flush_query_ids": ["flush-1", "flush-2"],
+        "flush_queries": 2,
+        "p95_flush_query_ms": 4.5,
+        "max_flush_query_ms": 8.0,
+        "flush_query_errors": 0,
+    }
+
+
+def test_async_flush_audit_fails_when_no_source_query_is_correlated():
+    class FakeClient:
+        def query(self, _sql, *, parameters):
+            return type("Result", (), {"result_rows": [(0, 0, 0, 0, 0, 0, 0, [])]})()
+
+    import pytest
+
+    with pytest.raises(RuntimeError, match="no correlated flushes"):
+        _server_async_flush_summary(
+            FakeClient(), "default", "benchmark_table", "missing-correlation"
+        )
+
+
+def test_async_flush_audit_rejects_missing_flush_query_ids():
+    class FakeClient:
+        def query(self, _sql, *, parameters):
+            return type(
+                "Result",
+                (),
+                {"result_rows": [(1, 0, 100, 1.0, 1.0, 1, 0, [])]},
+            )()
+
+    import pytest
+
+    with pytest.raises(RuntimeError, match="no flush_query_id values"):
+        _server_async_flush_summary(
+            FakeClient(), "default", "benchmark_table", "benchmark-correlation"
+        )
+
+
+def test_async_flush_audit_rejects_missing_flush_query_log_rows():
+    class FakeClient:
+        def query(self, _sql, *, parameters):
+            if "groupUniqArray(flush_query_id)" in _sql:
+                return type(
+                    "Result",
+                    (),
+                    {"result_rows": [(1, 0, 100, 1.0, 1.0, 1, 1, ["flush-1"])]},
+                )()
+            return type("Result", (), {"result_rows": [(0, 0, 0, 0)]})()
+
+    import pytest
+
+    with pytest.raises(RuntimeError, match="query_log has no flush-query records"):
+        _server_async_flush_summary(
+            FakeClient(), "default", "benchmark_table", "benchmark-correlation"
+        )

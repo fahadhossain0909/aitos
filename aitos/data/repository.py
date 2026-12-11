@@ -787,9 +787,18 @@ class MarketDataRepository(AITOSModule):
                 correlation_ids = defaultdict(lambda: deque(maxlen=16))
                 self._insert_correlation_ids = correlation_ids
             correlation_ids[table].append(correlation_id)
+            query_ids = getattr(self, "_insert_query_ids", None)
+            if query_ids is None:
+                query_ids = defaultdict(lambda: deque(maxlen=16))
+                self._insert_query_ids = query_ids
+            correlation_records = getattr(self, "_insert_correlation_records", None)
+            if correlation_records is None:
+                correlation_records = defaultdict(lambda: deque(maxlen=16))
+                self._insert_correlation_records = correlation_records
             started = time.perf_counter()
+            query_id = None
             try:
-                await self._client.insert(
+                summary = await self._client.insert(
                     table,
                     batch,
                     column_names=column_names,
@@ -801,9 +810,21 @@ class MarketDataRepository(AITOSModule):
                         "log_comment": correlation_id,
                     },
                 )
+                query_id_value = getattr(summary, "query_id", None)
+                if callable(query_id_value):
+                    query_id_value = query_id_value()
+                query_id = str(query_id_value) if query_id_value else None
+                if query_id:
+                    query_ids[table].append(query_id)
             finally:
-                samples_by_table[table].append(
-                    (time.perf_counter() - started) * 1000.0
+                round_trip_ms = (time.perf_counter() - started) * 1000.0
+                samples_by_table[table].append(round_trip_ms)
+                correlation_records[table].append(
+                    {
+                        "correlation_id": correlation_id,
+                        "query_id": query_id,
+                        "client_round_trip_ms": round(round_trip_ms, 3),
+                    }
                 )
 
     def insert_latency_snapshot(self) -> dict[str, dict[str, Any]]:
@@ -817,23 +838,176 @@ class MarketDataRepository(AITOSModule):
                     return None
                 index = min(
                     len(ordered) - 1,
-                    int((len(ordered) - 1) * fraction + 0.5),
+                    max(0, math.ceil(len(ordered) * fraction) - 1),
                 )
                 return round(ordered[index], 3)
 
             correlation_ids = getattr(self, "_insert_correlation_ids", {}).get(
                 table, ()
             )
+            query_ids = getattr(self, "_insert_query_ids", {}).get(table, ())
+            correlation_records = getattr(
+                self, "_insert_correlation_records", {}
+            ).get(table, ())
             result[table] = {
                 "count": len(ordered),
                 "p50_ms": percentile(0.50),
                 "p95_ms": percentile(0.95),
+                "p99_ms": percentile(0.99),
                 "max_ms": round(ordered[-1], 3) if ordered else None,
                 "last_correlation_id": (
                     correlation_ids[-1] if correlation_ids else None
                 ),
                 "recent_correlation_ids": list(correlation_ids),
+                "last_query_id": query_ids[-1] if query_ids else None,
+                "recent_query_ids": list(query_ids),
+                "recent_insert_correlations": list(correlation_records),
             }
+        return result
+
+    async def insert_server_latency_snapshot(self) -> dict[str, dict[str, Any]]:
+        """Correlate recent client INSERT query IDs with ClickHouse server logs.
+
+        This is an opt-in diagnostic query, deliberately separate from the
+        synchronous hot-path snapshot. Missing system-table privileges or
+        disabled query logging are returned as per-table evidence, never as a
+        reason to fail canonical market-data persistence.
+        """
+        if self._client is None:
+            return {}
+        result: dict[str, dict[str, Any]] = {}
+        database = str(self._conn_params.get("database", "aitos"))
+        for table, recent_ids in getattr(self, "_insert_query_ids", {}).items():
+            query_ids = list(dict.fromkeys(str(value) for value in recent_ids if value))
+            if not query_ids:
+                continue
+            try:
+                source_result = await self._client.query(
+                    """
+                    SELECT
+                        query_id,
+                        query_duration_ms,
+                        written_rows,
+                        exception_code
+                    FROM system.query_log
+                    WHERE type = 'QueryFinish'
+                      AND query_id IN {query_ids:Array(String)}
+                    ORDER BY event_time_microseconds DESC
+                    """,
+                    parameters={"query_ids": query_ids},
+                )
+                source_rows = list(source_result.result_rows or [])
+                async_result = await self._client.query(
+                    """
+                    SELECT
+                        query_id,
+                        flush_query_id,
+                        status,
+                        rows,
+                        exception
+                    FROM system.asynchronous_insert_log
+                    WHERE database = {database:String}
+                      AND `table` = {table:String}
+                      AND query_id IN {query_ids:Array(String)}
+                    ORDER BY event_time_microseconds DESC
+                    """,
+                    parameters={
+                        "database": database,
+                        "table": table,
+                        "query_ids": query_ids,
+                    },
+                )
+                async_rows = list(async_result.result_rows or [])
+                flush_ids = list(
+                    dict.fromkeys(
+                        str(row[1]) for row in async_rows if len(row) > 1 and row[1]
+                    )
+                )
+                flush_rows = []
+                if flush_ids:
+                    flush_result = await self._client.query(
+                        """
+                        SELECT query_id, query_duration_ms, exception_code
+                        FROM system.query_log
+                        WHERE type = 'QueryFinish'
+                          AND query_id IN {flush_ids:Array(String)}
+                        ORDER BY event_time_microseconds DESC
+                        """,
+                        parameters={"flush_ids": flush_ids},
+                    )
+                    flush_rows = list(flush_result.result_rows or [])
+                source_query_rows = [
+                    {
+                        "query_id": str(row[0]),
+                        "query_duration_ms": float(row[1] or 0.0),
+                        "written_rows": int(row[2] or 0),
+                        "exception_code": int(row[3] or 0),
+                    }
+                    for row in source_rows
+                ]
+                flush_query_rows = [
+                    {
+                        "query_id": str(row[0]),
+                        "query_duration_ms": float(row[1] or 0.0),
+                        "exception_code": int(row[2] or 0),
+                    }
+                    for row in flush_rows
+                ]
+
+                def latency_summary(values: list[float]) -> dict[str, Any]:
+                    ordered = sorted(float(value) for value in values)
+                    if not ordered:
+                        return {
+                            "count": 0,
+                            "p50_ms": None,
+                            "p95_ms": None,
+                            "p99_ms": None,
+                            "max_ms": None,
+                        }
+
+                    def percentile(fraction: float) -> float:
+                        index = min(
+                            len(ordered) - 1,
+                            max(0, math.ceil(len(ordered) * fraction) - 1),
+                        )
+                        return round(ordered[index], 3)
+
+                    return {
+                        "count": len(ordered),
+                        "p50_ms": percentile(0.50),
+                        "p95_ms": percentile(0.95),
+                        "p99_ms": percentile(0.99),
+                        "max_ms": round(ordered[-1], 3),
+                    }
+
+                result[table] = {
+                    "status": "correlated" if source_rows or async_rows else "no_server_log_rows",
+                    "client_query_ids": query_ids,
+                    "source_query_latency": latency_summary(
+                        [row["query_duration_ms"] for row in source_query_rows]
+                    ),
+                    "flush_query_latency": latency_summary(
+                        [row["query_duration_ms"] for row in flush_query_rows]
+                    ),
+                    "source_query_rows": source_query_rows,
+                    "async_insert_rows": [
+                        {
+                            "query_id": str(row[0]),
+                            "flush_query_id": str(row[1] or ""),
+                            "status": str(row[2]),
+                            "rows": int(row[3] or 0),
+                            "exception": str(row[4] or ""),
+                        }
+                        for row in async_rows
+                    ],
+                    "flush_query_rows": flush_query_rows,
+                }
+            except Exception as exc:  # noqa: BLE001
+                result[table] = {
+                    "status": "server_log_unavailable",
+                    "client_query_ids": query_ids,
+                    "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+                }
         return result
 
     def _require_initialized(self) -> None:

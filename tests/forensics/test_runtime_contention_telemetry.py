@@ -5,13 +5,13 @@ import asyncio
 import pytest
 
 from aitos.forensics.runtime_contention_telemetry import (
+    _add_interval_commandstats,
     _bucket,
     _format,
-    _add_interval_commandstats,
     _install_redis_pool_telemetry,
     _read_redis_server_info,
-    _redis_pool_snapshot,
     _record,
+    _redis_pool_snapshot,
 )
 
 

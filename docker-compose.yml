@@ -28,7 +28,7 @@ services:
       - --requirepass
       - "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
     healthcheck: {test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" ping | grep -q PONG && test \"$(redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" INFO persistence | awk -F: '/^loading:/{print $2}' | tr -d '\\r')\" = 0"], interval: 5s, timeout: 3s, retries: 20, start_period: 120s}
-    mem_limit: 2.5g
+    mem_limit: "${REDIS_MEM_LIMIT:-2.5g}"
     logging: {driver: json-file, options: {max-size: "20m", max-file: "3"}}
     restart: unless-stopped
 
@@ -49,7 +49,7 @@ services:
     restart: unless-stopped
 
   redis-stream-archive:
-    image: "${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}"
+    image: "${AITOS_RUNTIME_IMAGE:-${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}}"
     container_name: aitos-redis-stream-archive
     user: "999:999"
     command: ["python3", "scripts/redis_stream_archive.py"]
@@ -64,7 +64,7 @@ services:
     volumes:
       - "${REDIS_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/eventbus/redis}/archive:/archive"
     depends_on: {redis: {condition: service_healthy}}
-    mem_limit: 256m
+    mem_limit: "${REDIS_ARCHIVE_MEM_LIMIT:-256m}"
     restart: unless-stopped
 
   clickhouse:
@@ -99,7 +99,7 @@ services:
     image: neo4j:5.19-community
     container_name: aitos-neo4j
     ports: ["127.0.0.1:7474:7474", "127.0.0.1:7687:7687"]
-    environment: {NEO4J_AUTH: "${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-changeme}", NEO4J_server_memory_pagecache_size: 1G, NEO4J_server_memory_heap_max__size: 1G}
+    environment: {NEO4J_AUTH: "${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-changeme}", NEO4J_server_memory_pagecache_size: "${NEO4J_PAGECACHE_SIZE:-1G}", NEO4J_server_memory_heap_max__size: "${NEO4J_HEAP_MAX_SIZE:-1G}"}
     volumes:
       - "${NEO4J_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/databases/neo4j}:/data"
       - "${NEO4J_LOG_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/logs/neo4j}:/logs"
@@ -133,7 +133,7 @@ services:
     # Container liveness must not depend on Binance/Redis/ClickHouse readiness.
     # Strict market-data readiness remains a separate staging acceptance gate.
     # Process liveness is separate from dependency readiness and works on rollback images.
-    healthcheck: {test: ["CMD", "python3", "-c", "import os,sys; cmd=open('/proc/1/cmdline','rb').read(); os.kill(1,0); sys.exit(0 if b'run_paper_trading.py' in cmd else 1)"], interval: 30s, timeout: 10s, retries: 5, start_period: 30s}
+    healthcheck: {test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/live', timeout=2).read()"], interval: 30s, timeout: 5s, retries: 3, start_period: 30s}
     restart: unless-stopped
 
   aitos-learning:
@@ -144,7 +144,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 60s
-    image: "${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}"
+    image: "${AITOS_RUNTIME_IMAGE:-${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}}"
     user: "${AITOS_UID:-1000}:${AITOS_GID:-1000}"
     command: ["python3", "run_continual_learning.py"]
     env_file: [.env]
@@ -155,7 +155,7 @@ services:
     restart: unless-stopped
 
   aitos-world-intelligence:
-    image: "${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}"
+    image: "${AITOS_RUNTIME_IMAGE:-${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}}"
     container_name: aitos-world-intelligence
     user: "${AITOS_UID:-1000}:${AITOS_GID:-1000}"
     command: ["python3", "-m", "aitos.world_intelligence.runner"]
@@ -191,7 +191,7 @@ services:
     profiles: [world-intelligence]
 
   aitos-capital-intelligence:
-    image: "${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}"
+    image: "${AITOS_RUNTIME_IMAGE:-${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}}"
     container_name: aitos-capital-intelligence
     user: "${AITOS_UID:-1000}:${AITOS_GID:-1000}"
     command: ["python3", "scripts/run_capital_intelligence.py"]
@@ -222,7 +222,7 @@ services:
     profiles: [capital-intelligence]
 
   aitos-backtest:
-    image: "${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}"
+    image: "${AITOS_RUNTIME_IMAGE:-${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}}"
     user: "${AITOS_UID:-1000}:${AITOS_GID:-1000}"
     command: ["python3", "-m", "aitos.backtest.cli"]
     volumes: ["${BACKTEST_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/research/backtest}:/data:rw", "${MODEL_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/models}:/models:ro"]
@@ -233,7 +233,7 @@ services:
     profiles: [backtest]
 
   aitos-storage-maintenance:
-    image: "${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}"
+    image: "${AITOS_RUNTIME_IMAGE:-${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}}"
     container_name: aitos-storage-maintenance
     command: ["python3", "-m", "aitos.storage.maintenance"]
     env_file: [.env]

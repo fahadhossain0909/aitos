@@ -11,13 +11,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   market-data-contracts:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     env:
       CLICKHOUSE_HOST: localhost
       CLICKHOUSE_PORT: '8123'
@@ -129,6 +129,60 @@ jobs:
           curl -fsS http://127.0.0.1:7474 >/dev/null
           curl -fsS http://127.0.0.1:8123/ping >/dev/null
           echo "Neo4j HTTP and ClickHouse health checks passed"
+      - name: Run synthetic ClickHouse batch and flush-window benchmark
+        env:
+          CLICKHOUSE_HOST: localhost
+          CLICKHOUSE_PORT: '8123'
+          CLICKHOUSE_USERNAME: aitos_test
+          CLICKHOUSE_PASSWORD: aitos_test_password
+          CLICKHOUSE_DATABASE: aitos
+        run: |
+          mkdir -p tmp
+          python scripts/benchmark_clickhouse_insert_modes.py \
+            --allow-ddl --rows 2000 --batch-sizes 100,500 \
+            --flush-windows-ms 50,100 --workers 2 --timeout 10 \
+            > tmp/clickhouse-insert-benchmark.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(
+              Path("tmp/clickhouse-insert-benchmark.json").read_text()
+          )
+          if len(report["results"]) != 4:
+              raise SystemExit("expected all four batch/flush configurations")
+          for result in report["results"]:
+              expected = result["expected_rows_per_mode"]
+              verified = result["verified_rows"]
+              if any(value != expected for value in verified.values()):
+                  raise SystemExit(f"row-count mismatch: {result}")
+          print("ClickHouse synthetic batch/flush benchmark: 4 configurations verified")
+          PY
+      - name: Upload synthetic ClickHouse benchmark
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clickhouse-insert-benchmark
+          path: tmp/clickhouse-insert-benchmark.json
+          if-no-files-found: warn
+      - name: Generate static latency call-graph inventory
+        run: |
+          mkdir -p tmp
+          python scripts/audit_latency_callgraph.py --output tmp/latency-callgraph.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("tmp/latency-callgraph.json").read_text())
+          print(json.dumps(report["summary"], sort_keys=True))
+          PY
+      - name: Upload latency call-graph inventory
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: latency-callgraph-inventory
+          path: tmp/latency-callgraph.json
+          if-no-files-found: warn
       - name: Compile Python sources
         run: python -m compileall -q aitos run_live_trading.py run_paper_trading.py
       - name: Check formatting
@@ -138,7 +192,24 @@ jobs:
       - name: Market-data tests
         env:
           PYTHONPATH: .
-        run: pytest -q tests/market_data tests/test_event_bus_live_start.py
+          PYTHONFAULTHANDLER: '1'
+        run: |
+          set -euo pipefail
+          for test_file in $(find tests/market_data -maxdepth 1 -name 'test_*.py' | sort); do
+            echo "Running isolated market-data test file: $test_file"
+            pytest -vv --timeout=120 --timeout-method=signal -o faulthandler_timeout=60 "$test_file"
+          done
+          echo "Running isolated live-start regression"
+          pytest -vv --timeout=120 --timeout-method=signal -o faulthandler_timeout=60 tests/test_event_bus_live_start.py
+          echo "Running captured ClickHouse replay and venue reconnect regressions"
+          pytest -vv --timeout=120 --timeout-method=signal -o faulthandler_timeout=60 \
+            tests/test_replay_clickhouse_capture.py \
+            tests/test_collect_venue_recovery_evidence.py \
+            tests/market_data/test_websocket_recovery.py \
+            tests/market_data/test_runtime_reconnect_backoff.py \
+            tests/exchange/test_managed_stream_queue_telemetry.py
+          python scripts/replay_clickhouse_capture.py --help >/dev/null
+          python scripts/collect_venue_recovery_evidence.py --help >/dev/null
       - name: Full unit/integration test suite
         env:
           PYTHONPATH: .

@@ -27,13 +27,43 @@ def test_consumer_concurrency_is_bounded(monkeypatch):
 class _FakeRedis:
     def __init__(self, batches):
         self.batches = {key: list(value) for key, value in batches.items()}
+        self._lease_values = {}
+        self._fence_values = {}
 
-    async def xreadgroup(self, *, streams, **_kwargs):
+    async def eval(self, script, numkeys, *args):
+        if "redis.call('exists'" in script:
+            lease_key, fence_key, owner, _ttl = args
+            if lease_key in self._lease_values:
+                return 0
+            token = self._fence_values.get(fence_key, 0) + 1
+            self._fence_values[fence_key] = token
+            self._lease_values[lease_key] = f"{owner}:{token}"
+            return token
+        if "redis.call('pexpire'" in script:
+            lease_key, value, _ttl = args
+            return int(self._lease_values.get(lease_key) == value)
+        if "redis.call('del'" in script:
+            lease_key, value = args
+            if self._lease_values.get(lease_key) == value:
+                del self._lease_values[lease_key]
+                return 1
+            return 0
+        if "return 1 end" in script:
+            lease_key, value = args
+            return int(self._lease_values.get(lease_key) == value)
+        raise AssertionError(f"unrecognized Redis Lua script: {script}")
+
+    async def xreadgroup(self, *, streams, block=None, **_kwargs):
         stream_key = next(iter(streams))
         batch = self.batches[stream_key]
         if batch:
             return [(stream_key, batch.pop(0))]
-        await asyncio.sleep(0)
+        # Model Redis BLOCK semantics: an empty response arrives only after
+        # the requested blocking interval, not as a busy-looping fake read.
+        if block:
+            await asyncio.sleep(block / 1000)
+        else:
+            await asyncio.sleep(0)
         return []
 
 
@@ -232,3 +262,67 @@ async def test_live_only_consumer_periodically_cleans_abandoned_consumers(monkey
         await asyncio.gather(task, return_exceptions=True)
 
     assert bus.cleanup_calls >= 2
+
+
+@pytest.mark.asyncio
+async def test_empty_blocking_read_does_not_add_a_second_poll_delay(monkeypatch):
+    import aitos.eventbus.consumer_concurrency as concurrency
+
+    monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "1")
+    monkeypatch.setattr(concurrency, "CONSUMER_BLOCK_MS", 10)
+    monkeypatch.setattr(concurrency, "POLL_INTERVAL_SECONDS", 0.5, raising=False)
+
+    class _BlockingReadRedis(_FakeRedis):
+        def __init__(self):
+            super().__init__({"stream:market.trade.BTCUSDT": []})
+            self.read_calls = 0
+
+        async def xreadgroup(self, *, streams, block=None, **kwargs):
+            self.read_calls += 1
+            return await super().xreadgroup(streams=streams, block=block, **kwargs)
+
+    class _BlockingReadBus(_FakeBus):
+        _ordered_concurrency_installed = False
+
+        def __init__(self):
+            self._redis = _BlockingReadRedis()
+            self._known_topics = {"market.trade.BTCUSDT"}
+            self._pending_reclaim_cursors = {}
+
+    install_eventbus_consumer_concurrency(_BlockingReadBus)
+    bus = _BlockingReadBus()
+    task = asyncio.create_task(
+        bus._consume_loop(
+            "market.trade.BTCUSDT",
+            "group",
+            "consumer",
+            lambda _event: None,
+        )
+    )
+    try:
+        await asyncio.sleep(0.08)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    # Several 10ms Redis BLOCK reads should fit in 80ms. The former extra
+    # 500ms application sleep would leave only one read in this interval.
+    assert bus._redis.read_calls >= 3
+
+
+@pytest.mark.asyncio
+async def test_critical_consumer_budget_is_reserved_from_bulk_consumers(monkeypatch):
+    from aitos.eventbus.consumer_concurrency import _process_consumer_semaphores
+
+    monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "8")
+    default_budget, global_budget = _process_consumer_semaphores("default")
+    critical_budget, same_global_budget = _process_consumer_semaphores("critical")
+
+    assert default_budget is not critical_budget
+    assert default_budget._value == 6
+    assert critical_budget._value == 2
+    assert global_budget is same_global_budget
+    assert global_budget._value == 8
+
+    with pytest.raises(ValueError, match="concurrency_class"):
+        _process_consumer_semaphores("unknown")

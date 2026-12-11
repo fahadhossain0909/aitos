@@ -65,3 +65,15 @@ def test_compose_policy_rejects_paper_source_mount_and_image_drift():
     errors = validate(model)
     assert any("same runtime image" in error for error in errors)
     assert any("bind-mount" in error for error in errors)
+
+
+def test_compose_policy_requires_all_runtime_workers_to_share_paper_image():
+    model = valid_model()
+    paper_image = model["services"]["aitos-paper"]["image"]
+    model["services"]["aitos-learning"] = {"image": paper_image}
+    model["services"]["redis-stream-archive"] = {"image": paper_image}
+    assert validate(model) == []
+
+    model["services"]["aitos-learning"]["image"] = "ghcr.io/example/aitos:mutable"
+    errors = validate(model)
+    assert any("aitos-learning" in error for error in errors)

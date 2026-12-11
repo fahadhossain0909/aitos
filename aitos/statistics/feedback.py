@@ -6,6 +6,7 @@ import asyncio
 import math
 import sqlite3
 from collections.abc import AsyncIterator, Mapping
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -39,7 +40,7 @@ class AStatFeedbackStore:
 
     def initialize(self) -> None:
         Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS a_stat_feedback (
@@ -73,7 +74,7 @@ class AStatFeedbackStore:
             raise ValueError("predicted_up must be finite and within [0, 1]")
         if not math.isfinite(result):
             raise ValueError("realised_return must be finite")
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             cursor = connection.execute(
                 """
                 INSERT OR IGNORE INTO a_stat_feedback
@@ -85,7 +86,7 @@ class AStatFeedbackStore:
             return cursor.rowcount == 1
 
     def load_recent(self, limit: int) -> tuple[dict[str, Any], ...]:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             rows = connection.execute(
                 """
                 SELECT trade_id, symbol, predicted_up, realised_return, resolved_at
@@ -98,7 +99,7 @@ class AStatFeedbackStore:
         return tuple(dict(row) for row in reversed(rows))
 
     def count(self) -> int:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             row = connection.execute(
                 "SELECT COUNT(*) AS total FROM a_stat_feedback"
             ).fetchone()
@@ -234,9 +235,26 @@ class AStatFeedbackLoop(AITOSModule):
         )
 
     async def shutdown(self, grace_period_seconds: float = 30.0) -> None:
-        for subscription in self._subscriptions:
+        subscriptions, self._subscriptions = self._subscriptions, []
+        unsubscribe = getattr(self._event_bus, "unsubscribe", None)
+        for subscription in subscriptions:
+            if callable(unsubscribe):
+                await unsubscribe(
+                    subscription,
+                    grace_period_seconds=min(max(0.0, grace_period_seconds), 2.0),
+                )
+                continue
             subscription.cancel()
-        self._subscriptions.clear()
+            task = getattr(subscription, "_task", None)
+            if isinstance(task, asyncio.Task):
+                _, pending = await asyncio.wait(
+                    {task}, timeout=min(max(0.0, grace_period_seconds), 2.0)
+                )
+                if pending:
+                    raise RuntimeError(
+                        "event-bus subscription did not stop during feedback shutdown"
+                    )
+                await asyncio.gather(task, return_exceptions=True)
         self._initialized = False
 
     async def emit_events(self) -> AsyncIterator[Event]:

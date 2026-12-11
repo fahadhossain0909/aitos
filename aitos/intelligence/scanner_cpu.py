@@ -37,6 +37,7 @@ def _scanner_cpu_worker_count() -> int:
 
 _SCANNER_CPU_WORKERS = _scanner_cpu_worker_count()
 _EXECUTOR: ProcessPoolExecutor | None = None
+_WORKER_PROFILE_SEQUENCE = 0
 
 
 def _cpu_slot_for_loop() -> asyncio.Semaphore:
@@ -59,8 +60,10 @@ def compute_amt_footprint_features(
     ib_minutes: int,
     imbalance_threshold: float,
     min_level_volume: float,
+    session_start: Any | None = None,
 ) -> tuple[Any, Any]:
     """Compute AMT and footprint features in an isolated CPU process."""
+
     from aitos.intelligence.amt.engine import AMTEngine
     from aitos.intelligence.footprint import FootprintEngine
     from aitos.intelligence.footprint_signals import FootprintSignalEngine
@@ -72,6 +75,7 @@ def compute_amt_footprint_features(
         klines=klines,
         book=order_book,
         previous_profile=previous_profile,
+        session_start=session_start,
     )
     footprint = FootprintEngine(tick_size).build(trades)
     signals = FootprintSignalEngine(
@@ -102,9 +106,9 @@ def compute_scanner_market_features(
     market_structure = indicators.analyze_market_structure(klines)
     flow_features = flow_features_override
     if flow_features is None and trades:
-        flow_features = OrderFlowEngine(
-            max_trades=max(100, int(max_trades))
-        ).ingest_many(trades)
+        flow_features = OrderFlowEngine(max_trades=max(100, int(max_trades))).replay(
+            trades
+        )
     candle_cvd = indicators.cvd_trend_score(klines)
     return (
         atr,
@@ -128,6 +132,7 @@ def compute_scanner_feature_bundle(
     imbalance_threshold: float,
     min_level_volume: float,
     flow_features_override: Any | None = None,
+    session_start: Any | None = None,
 ) -> tuple[Any, Any, Any, Any, Any, float, Any, Any]:
     """Compute all per-symbol CPU features in one process-pool round-trip.
 
@@ -151,15 +156,79 @@ def compute_scanner_feature_bundle(
         ib_minutes,
         imbalance_threshold,
         min_level_volume,
+        session_start,
     )
     return (*core, amt_context, footprint_signals)
 
 
+def _next_worker_profile_path() -> str | None:
+    """Return a bounded per-worker profile path when staging profiling is enabled."""
+    global _WORKER_PROFILE_SEQUENCE
+    profile_dir = os.getenv("AITOS_SCANNER_CPU_PROFILE_DIR", "").strip()
+    if not profile_dir:
+        return None
+    try:
+        profile_limit = max(0, int(os.getenv("AITOS_SCANNER_CPU_PROFILE_LIMIT", "3")))
+    except ValueError:
+        profile_limit = 3
+    if profile_limit == 0 or _WORKER_PROFILE_SEQUENCE >= profile_limit:
+        return None
+    _WORKER_PROFILE_SEQUENCE += 1
+    try:
+        os.makedirs(profile_dir, exist_ok=True)
+    except OSError:
+        return None
+    return os.path.join(
+        profile_dir,
+        f"scanner-worker-{os.getpid()}-{_WORKER_PROFILE_SEQUENCE:03d}.pstats",
+    )
+
+
 def _execute_timed(function, args):
-    """Measure worker execution separately from parent round-trip time."""
+    """Measure worker compute and optionally capture bounded function-level CPU profiles."""
     started = time.perf_counter()
-    result = function(*args)
+    profile_path = _next_worker_profile_path()
+    profiler = None
+    if profile_path is not None:
+        import cProfile
+
+        profiler = cProfile.Profile()
+        profiler.enable()
+    try:
+        result = function(*args)
+    finally:
+        if profiler is not None:
+            profiler.disable()
+            try:
+                profiler.dump_stats(profile_path)
+            except OSError:
+                # Profiling is observational; a disk error must not fail trading work.
+                pass
     return result, (time.perf_counter() - started) * 1000.0
+
+
+def _warm_scanner_cpu_worker() -> int:
+    """Import feature modules in the worker before market streams are activated."""
+    from aitos.intelligence import indicators
+    from aitos.intelligence.amt.engine import AMTEngine
+    from aitos.intelligence.footprint import FootprintEngine
+    from aitos.intelligence.footprint_signals import FootprintSignalEngine
+    from aitos.intelligence.order_flow_engine import OrderFlowEngine
+
+    # Keep references live through the import warmup and return the worker PID.
+    _ = indicators, AMTEngine, FootprintEngine, FootprintSignalEngine, OrderFlowEngine
+    return os.getpid()
+
+
+async def warm_scanner_cpu_executor() -> list[int]:
+    """Start the bounded spawned pool and import the scanner hot-path modules."""
+    executor = get_scanner_cpu_executor()
+    loop = asyncio.get_running_loop()
+    warmups = [
+        loop.run_in_executor(executor, _warm_scanner_cpu_worker)
+        for _ in range(_SCANNER_CPU_WORKERS)
+    ]
+    return sorted(set(await asyncio.gather(*warmups)))
 
 
 def get_scanner_cpu_executor() -> ProcessPoolExecutor:

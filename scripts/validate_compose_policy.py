@@ -76,6 +76,27 @@ def validate(config: dict[str, Any]) -> list[str]:
                 errors.append(
                     "Production Paper/Live runtime image must be pinned by sha256 digest."
                 )
+
+        # Every AITOS Python service in the deployment must use the same
+        # immutable artifact. A tag-only worker can otherwise drift from the
+        # Paper image even when the primary runtime is digest-pinned.
+        runtime_services = (
+            "redis-stream-archive",
+            "aitos-learning",
+            "aitos-world-intelligence",
+            "aitos-capital-intelligence",
+            "aitos-backtest",
+            "aitos-storage-maintenance",
+        )
+        for service_name in runtime_services:
+            service = services.get(service_name)
+            if not isinstance(service, dict):
+                continue
+            image = service.get("image")
+            if not image or image != paper_image:
+                errors.append(
+                    f"{service_name} must use the same immutable runtime image as Paper."
+                )
         paper_mounts = paper.get("volumes", [])
         if any(
             isinstance(mount, dict)

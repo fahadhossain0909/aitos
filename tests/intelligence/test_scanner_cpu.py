@@ -15,6 +15,8 @@ from aitos.intelligence.scanner_cpu import (
     compute_scanner_market_features,
     get_scanner_cpu_executor,
     run_scanner_cpu,
+    shutdown_scanner_cpu_executor,
+    warm_scanner_cpu_executor,
 )
 from aitos.models.market import Kline, TradeSide, TradeTick
 
@@ -87,6 +89,16 @@ def test_scanner_market_feature_bundle_matches_inline_calculation():
     assert compute_scanner_market_features(klines, trades, 500) == expected
 
 
+def test_scanner_market_features_are_order_independent_for_replayed_trades():
+    klines, trades = _klines(), _trades()
+    expected = compute_scanner_market_features(klines, trades, 500)
+    replayed = compute_scanner_market_features(
+        klines, [trades[2], trades[0], trades[1], *trades[3:], trades[1]], 500
+    )
+
+    assert replayed == expected
+
+
 @pytest.mark.asyncio
 async def test_spawned_worker_matches_inline_scanner_market_features():
     args = (_klines(), _trades(), 500)
@@ -114,6 +126,57 @@ def test_isolated_feature_function_preserves_amt_and_footprint_outputs():
     assert actual == (expected_amt, expected_signals)
     assert actual[0] is not None
     assert actual[1] is not None
+
+
+def test_amt_replay_uses_explicit_capture_session_start():
+    trades = _trades()
+    session_start = trades[0].timestamp
+
+    expected = AMTEngine(0.1, value_area_pct=0.70, ib_minutes=60).analyze(
+        trades,
+        klines=_klines(),
+        book=None,
+        previous_profile=None,
+        session_start=session_start,
+    )
+    actual = compute_amt_footprint_features(
+        trades,
+        _klines(),
+        None,
+        None,
+        0.1,
+        0.70,
+        60,
+        0.60,
+        0.0,
+        session_start,
+    )
+
+    assert actual[0] == expected
+    assert actual[0].ib_high == max(trade.price for trade in trades)
+    assert actual[0].ib_low == min(trade.price for trade in trades)
+
+
+def test_consolidated_bundle_propagates_capture_session_start_to_amt():
+    klines, trades = _klines(), _trades()
+    session_start = trades[0].timestamp
+    result = compute_scanner_feature_bundle(
+        klines,
+        trades,
+        500,
+        None,
+        None,
+        0.1,
+        0.70,
+        60,
+        0.60,
+        0.0,
+        None,
+        session_start,
+    )
+
+    assert result[6].ib_high == max(trade.price for trade in trades)
+    assert result[6].ib_low == min(trade.price for trade in trades)
 
 
 @pytest.mark.asyncio
@@ -310,6 +373,42 @@ async def test_cpu_slot_is_released_when_executor_setup_fails(monkeypatch):
     assert slot._value == available_before
 
 
+@pytest.mark.asyncio
+async def test_spawned_worker_writes_bounded_function_level_cpu_profile(
+    tmp_path, monkeypatch
+):
+    import asyncio
+    import pstats
+
+    import aitos.intelligence.scanner_cpu as scanner_cpu
+
+    await asyncio.to_thread(shutdown_scanner_cpu_executor)
+    monkeypatch.setenv("AITOS_SCANNER_CPU_PROFILE_DIR", str(tmp_path))
+    monkeypatch.setenv("AITOS_SCANNER_CPU_PROFILE_LIMIT", "1")
+    try:
+        await run_scanner_cpu(_busy_cpu_kernel, 0.02)
+    finally:
+        await asyncio.to_thread(scanner_cpu.shutdown_scanner_cpu_executor)
+
+    profiles = list(tmp_path.glob("scanner-worker-*.pstats"))
+    assert len(profiles) == 1
+    stats = pstats.Stats(str(profiles[0]))
+    assert any(function == "_busy_cpu_kernel" for _, _, function in stats.stats)
+
+
+@pytest.mark.asyncio
+async def test_warm_scanner_cpu_executor_starts_spawned_workers():
+    import asyncio
+
+    await asyncio.to_thread(shutdown_scanner_cpu_executor)
+    try:
+        worker_pids = await warm_scanner_cpu_executor()
+        assert worker_pids
+        assert all(isinstance(pid, int) and pid > 0 for pid in worker_pids)
+    finally:
+        await asyncio.to_thread(shutdown_scanner_cpu_executor)
+
+
 def test_scanner_cpu_worker_budget_honors_staging_environment_override(monkeypatch):
     import os
 
@@ -329,3 +428,58 @@ def test_scanner_cpu_worker_budget_honors_staging_environment_override(monkeypat
     monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "0")
     with pytest.raises(ValueError, match="between 1 and 4"):
         _scanner_cpu_worker_count()
+
+
+@pytest.mark.asyncio
+async def test_scanner_feature_cache_matches_reference_bundle(monkeypatch):
+    from aitos.intelligence import scanner as scanner_module
+    from aitos.intelligence.scanner import OpportunityScanner
+
+    async def inline_cpu(function, *args):
+        return function(*args)
+
+    monkeypatch.setattr(scanner_module, "run_scanner_cpu", inline_cpu)
+    scanner = OpportunityScanner(
+        event_bus=None,
+        exchange=None,
+        symbols=["BTCUSDT"],
+        footprint_tick_sizes={"BTCUSDT": 0.1},
+    )
+    klines, trades = _klines(), _trades()
+    max_trades = max(100, scanner._trade_lookback)
+    expected = compute_scanner_feature_bundle(
+        klines,
+        trades,
+        max_trades,
+        None,
+        None,
+        0.1,
+        scanner._amt_value_area_pct,
+        scanner._amt_ib_minutes,
+        scanner._footprint_signal_engine.imbalance_threshold,
+        scanner._footprint_signal_engine.min_level_volume,
+        None,
+    )
+
+    actual = await scanner._compute_feature_bundle(
+        "BTCUSDT",
+        klines,
+        trades,
+        None,
+        0.1,
+        None,
+        "websocket_live_state",
+    )
+    cached = await scanner._compute_feature_bundle(
+        "BTCUSDT",
+        klines,
+        trades,
+        None,
+        0.1,
+        None,
+        "websocket_live_state",
+    )
+
+    assert actual == expected
+    assert cached == expected
+    assert scanner._scan_runtime_snapshot()["feature_bundle_cache"]["hits"] == 1

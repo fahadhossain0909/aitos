@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from aitos.core.contracts import Event
@@ -23,7 +24,9 @@ from aitos.intelligence.order_flow_engine import OrderFlowFeatures
 from aitos.logging_setup import get_logger
 
 logger = get_logger("aitos.trading.market_context")
+POSITION_CONTEXT_MAX_SOURCE_AGE_SECONDS = 5.0
 _BRIDGE_DELIVERIES = 0
+_BRIDGE_SNAPSHOT_MISMATCHES = 0
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,15 @@ class MarketContext:
     extra_features: dict[str, float] = field(default_factory=dict)
     source: str = "none"
     liquidity_levels: tuple[LiquidityLevel, ...] = ()
+    snapshot_version: int | None = None
+    snapshot_symbol: str | None = None
+    snapshot_trade_event_id: str | None = None
+    snapshot_book_event_id: str | None = None
+    snapshot_trade_trace_id: str | None = None
+    snapshot_book_trace_id: str | None = None
+    snapshot_trade_source_at: datetime | str | None = None
+    snapshot_book_source_at: datetime | str | None = None
+    source_time_complete: bool = False
 
     def as_kwargs(self) -> dict[str, Any]:
         return {
@@ -73,11 +85,25 @@ class LiveStateContextProvider:
         except Exception as exc:  # noqa: BLE001
             logger.debug("live state context unavailable: %s", exc)
             return MarketContext(source="live_state_error")
+        if snap is None:
+            return MarketContext(source="live_state_missing")
         return MarketContext(
             order_flow=snap.order_flow,
             liquidity_events=snap.liquidity_events,
             liquidity_levels=tuple(getattr(snap, "liquidity_levels", ()) or ()),
             source="live_state",
+            snapshot_version=getattr(snap, "version", None),
+            snapshot_symbol=getattr(snap, "symbol", symbol.upper()),
+            snapshot_trade_event_id=getattr(snap, "last_trade_event_id", None),
+            snapshot_book_event_id=getattr(snap, "last_book_event_id", None),
+            snapshot_trade_trace_id=getattr(snap, "last_trade_trace_id", None),
+            snapshot_book_trace_id=getattr(snap, "last_book_trace_id", None),
+            snapshot_trade_source_at=getattr(snap, "last_trade_source_at", None),
+            snapshot_book_source_at=getattr(snap, "last_book_source_at", None),
+            source_time_complete=bool(
+                getattr(snap, "last_trade_source_at", None)
+                and getattr(snap, "last_book_source_at", None)
+            ),
         )
 
 
@@ -99,6 +125,8 @@ class CompositeContextProvider:
         vp = None
         extra: dict[str, float] = {}
         sources: list[str] = []
+        snapshot_metadata: dict[str, Any] = {}
+        source_time_complete = True
 
         for p in self._providers:
             try:
@@ -106,6 +134,8 @@ class CompositeContextProvider:
             except Exception:  # noqa: BLE001
                 continue
             sources.append(ctx.source)
+            if _has_context_features(ctx) and not ctx.source_time_complete:
+                source_time_complete = False
             if ctx.order_flow is not None:
                 of = ctx.order_flow
             if ctx.liquidity_events:
@@ -129,6 +159,17 @@ class CompositeContextProvider:
             if ctx.volume_profile is not None:
                 vp = ctx.volume_profile
             extra.update(ctx.extra_features)
+            if ctx.snapshot_version is not None:
+                snapshot_metadata = {
+                    "snapshot_version": ctx.snapshot_version,
+                    "snapshot_symbol": ctx.snapshot_symbol,
+                    "snapshot_trade_event_id": ctx.snapshot_trade_event_id,
+                    "snapshot_book_event_id": ctx.snapshot_book_event_id,
+                    "snapshot_trade_trace_id": ctx.snapshot_trade_trace_id,
+                    "snapshot_book_trace_id": ctx.snapshot_book_trace_id,
+                    "snapshot_trade_source_at": ctx.snapshot_trade_source_at,
+                    "snapshot_book_source_at": ctx.snapshot_book_source_at,
+                }
 
         return MarketContext(
             order_flow=of,
@@ -144,7 +185,78 @@ class CompositeContextProvider:
             volume_profile=vp,
             extra_features=extra,
             source="+".join(sources) if sources else "empty",
+            source_time_complete=source_time_complete,
+            **snapshot_metadata,
         )
+
+
+def _has_context_features(context: MarketContext) -> bool:
+    return bool(
+        context.order_flow is not None
+        or context.liquidity_events
+        or context.liquidity_levels
+        or context.prior_highs
+        or context.prior_lows
+        or context.swing_highs
+        or context.swing_lows
+        or context.structure_break_level is not None
+        or context.atr is not None
+        or context.trend_strength is not None
+        or context.volume_profile is not None
+        or context.extra_features
+    )
+
+
+def _parse_source_time(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        seconds = float(value) / 1000.0 if abs(float(value)) >= 1e11 else float(value)
+        try:
+            parsed = datetime.fromtimestamp(seconds, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    elif isinstance(value, str) and value.strip():
+        raw = value.strip()
+        try:
+            numeric = float(raw)
+        except ValueError:
+            try:
+                parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+        else:
+            seconds = numeric / 1000.0 if abs(numeric) >= 1e11 else numeric
+            try:
+                parsed = datetime.fromtimestamp(seconds, tz=timezone.utc)
+            except (OverflowError, OSError, ValueError):
+                return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _event_source_time(event: Event) -> datetime | None:
+    payload = event.payload if isinstance(event.payload, dict) else {}
+    nested = payload.get("payload") if isinstance(payload.get("payload"), dict) else {}
+    for candidate in (
+        payload.get("event_time"),
+        payload.get("source_ts"),
+        payload.get("timestamp"),
+        payload.get("T"),
+        payload.get("close_time"),
+        nested.get("event_time"),
+        nested.get("source_ts"),
+        nested.get("timestamp"),
+        nested.get("T"),
+        nested.get("close_time"),
+    ):
+        parsed = _parse_source_time(candidate)
+        if parsed is not None:
+            return parsed
+    return None
 
 
 class CallableContextProvider:
@@ -166,7 +278,7 @@ async def handle_position_market_event(
     canonical position bridge. This prevents a second native price path from
     racing the canonical ``update_price`` call.
     """
-    global _BRIDGE_DELIVERIES
+    global _BRIDGE_DELIVERIES, _BRIDGE_SNAPSHOT_MISMATCHES
 
     if not (
         event.topic.startswith("market.kline.")
@@ -191,10 +303,73 @@ async def handle_position_market_event(
     if not matching_trades:
         return True
 
+    ctx = MarketContext(source="none")
     try:
-        ctx_kwargs = provider.get_context(symbol).as_kwargs() if provider else {}
+        if provider is not None:
+            ctx = provider.get_context(symbol)
+        trade_event = event.topic.startswith("market.trade.")
+        kline_event = event.topic.startswith("market.kline.")
+        source_time_mismatch = False
+        if kline_event and _has_context_features(ctx):
+            event_source_time = _event_source_time(event)
+            snapshot_source_times = (
+                _parse_source_time(ctx.snapshot_trade_source_at),
+                _parse_source_time(ctx.snapshot_book_source_at),
+            )
+            source_time_mismatch = (
+                not ctx.source_time_complete
+                or event_source_time is None
+                or any(value is None for value in snapshot_source_times)
+                or any(
+                    value is not None
+                    and (
+                        value > event_source_time
+                        or (event_source_time - value).total_seconds()
+                        > POSITION_CONTEXT_MAX_SOURCE_AGE_SECONDS
+                    )
+                    for value in snapshot_source_times
+                )
+            )
+        if (
+            trade_event
+            and ctx.snapshot_version is not None
+            and (
+                ctx.snapshot_symbol != symbol
+                or ctx.snapshot_trade_event_id != event.event_id
+            )
+        ) or source_time_mismatch:
+            # Never combine a triggering event with newer or unprovenanced
+            # context. Keep the price update itself, but fail closed on
+            # contextual features whose source-time alignment is unknown.
+            _BRIDGE_SNAPSHOT_MISMATCHES += 1
+            if (
+                _BRIDGE_SNAPSHOT_MISMATCHES == 1
+                or _BRIDGE_SNAPSHOT_MISMATCHES % 100 == 0
+            ):
+                logger.warning(
+                    "position market context skipped due to snapshot event mismatch",
+                    extra={
+                        "aitos_extra": {
+                            "symbol": symbol,
+                            "trigger_event_id": event.event_id,
+                            "snapshot_version": ctx.snapshot_version,
+                            "snapshot_symbol": ctx.snapshot_symbol,
+                            "snapshot_trade_event_id": ctx.snapshot_trade_event_id,
+                            "event_source_time": (
+                                _event_source_time(event).isoformat()
+                                if kline_event and _event_source_time(event)
+                                else None
+                            ),
+                            "source_time_complete": ctx.source_time_complete,
+                            "mismatch_count": _BRIDGE_SNAPSHOT_MISMATCHES,
+                        }
+                    },
+                )
+            ctx = MarketContext(source="snapshot_event_mismatch")
+        ctx_kwargs = ctx.as_kwargs()
     except Exception as exc:  # noqa: BLE001
         logger.debug("position market context unavailable: %s", exc)
+        ctx = MarketContext(source="context_error")
         ctx_kwargs = {}
 
     for trade in matching_trades:
@@ -210,6 +385,16 @@ async def handle_position_market_event(
                         "symbol": symbol,
                         "price": current_price,
                         "topic": event.topic,
+                        "market_event_id": event.event_id,
+                        "context_source": ctx.source if provider else "none",
+                        "snapshot_version": ctx.snapshot_version if provider else None,
+                        "snapshot_symbol": ctx.snapshot_symbol if provider else None,
+                        "snapshot_trade_event_id": (
+                            ctx.snapshot_trade_event_id if provider else None
+                        ),
+                        "snapshot_book_event_id": (
+                            ctx.snapshot_book_event_id if provider else None
+                        ),
                         "matched_positions": len(matching_trades),
                     }
                 },
@@ -258,6 +443,9 @@ def install_trade_lifecycle_market_bridge() -> None:
         start_id: str = "0",
         live_only: bool | None = None,
         max_in_flight: int = 1,
+        recover_pending: bool = False,
+        concurrency_class: str = "default",
+        single_active_group: bool = False,
     ):
         """Preserve EventBus.subscribe compatibility while binding the bridge.
 
@@ -304,6 +492,9 @@ def install_trade_lifecycle_market_bridge() -> None:
             group=group,
             start_id=start_id,
             max_in_flight=max_in_flight,
+            recover_pending=recover_pending,
+            concurrency_class=concurrency_class,
+            single_active_group=single_active_group,
         )
 
     EventBus.subscribe = _canonical_subscribe  # type: ignore[method-assign]

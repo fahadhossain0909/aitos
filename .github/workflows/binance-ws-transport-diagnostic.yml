@@ -1,12 +1,6 @@
 name: Binance WebSocket Transport Diagnostic
 
 on:
-  push:
-    branches:
-      - diagnostic/binance-ws-transport
-  pull_request:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
@@ -14,12 +8,12 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   transport-diagnostic:
     # This local-first review branch must not resume remote VPS diagnostics.
-    if: ${{ vars.AITOS_VPS_ENABLED == 'true' && github.ref != 'refs/heads/arena/ed127d35-aitos' && github.head_ref != 'arena/ed127d35-aitos' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && vars.AITOS_VPS_ENABLED == 'true' }}
     name: VPS Binance WebSocket transport probe
     runs-on: ubuntu-latest
     timeout-minutes: 10

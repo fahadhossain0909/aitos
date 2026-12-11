@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -13,6 +12,35 @@ def test_staging_deployment_reserves_cpu_headroom_for_scanner_runtime():
     assert "AITOS_TUNING_HARDWARE_CPU_WORKER_BUDGET=1" in script
     assert "AITOS_TUNING_ANALYSIS_TIMEOUT_SECONDS=8" in script
     assert "AITOS_SCANNER_CPU_WORKERS=1" in script
+
+
+def test_staging_runtime_audit_requires_main_and_worker_cpu_profiles():
+    deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
+    audit = (ROOT / "scripts" / "paper_runtime_audit.sh").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+        encoding="utf-8"
+    )
+
+    assert "AITOS_CPU_PROFILE_WINDOW_SECONDS=30" in deploy
+    assert "AITOS_RUNTIME_CALLGRAPH_PATH=/tmp/aitos-runtime-callgraph.json" in deploy
+    assert "AITOS_CPU_PROFILE_DELAY_SECONDS=180" in deploy
+    assert "AITOS_SCANNER_CPU_PROFILE_DIR=/tmp/aitos-scanner-cpu-profiles" in deploy
+    assert "AITOS_SCANNER_CPU_PROFILE_LIMIT=3" in deploy
+    assert "AITOS_CLICKHOUSE_SERVER_LATENCY_DIAGNOSTICS=true" in deploy
+    assert "docker cp aitos-paper:/tmp/aitos-cpu-profile.pstats" in audit
+    assert "aitos-cpu-profile.pstats.json" in audit
+    assert "aitos-runtime-callgraph.json" in audit
+    assert "--require-runtime-callgraph" in audit
+    assert "{{.BlockIO}}" in audit
+    assert "{{.NetIO}}" in audit
+    assert "--require-cpu-profile" in audit
+    assert "--require-scanner-worker-profile" in audit
+    assert "--require-clickhouse-server-latency" in audit
+    assert "--require-ws-receive-telemetry" in audit
+    assert "timedatectl show -p NTPSynchronized" in audit
+    assert "--require-ntp-sync" in audit
+    assert "scp -r" in workflow
+    assert "aitos-staging-audit/cpu-profile" in workflow
 
 
 def test_staging_rollback_preflight_requires_immutable_image_and_explicit_degraded_override():
@@ -58,8 +86,8 @@ def test_rollback_verifies_immutable_image_before_health_wait():
 def test_paper_compose_liveness_probe_is_independent_of_market_data_readiness():
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
 
-    assert "b'run_paper_trading.py' in cmd" in compose
-    assert "os.kill(1,0)" in compose
+    assert "http://127.0.0.1:8092/live" in compose
+    assert "/proc/1/cmdline" not in compose
 
 
 def test_staging_paper_startup_waits_for_strict_readiness_after_process_liveness():
@@ -96,3 +124,50 @@ def test_rollback_preflight_uses_process_liveness_and_legacy_readiness_fallback(
     assert "for port in 8092 8090" in workflow
     assert "for port in 8092 8090" in rollback
     assert "process_live=true" in rollback
+
+
+def test_staging_memory_budget_is_bounded_for_the_target_vps():
+    deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+        encoding="utf-8"
+    )
+
+    assert "STAGING_MIN_MEMORY_KB:=7340032" in deploy
+    assert "STAGING_MIN_VCPUS:=2" in deploy
+    assert "REDIS_MAXMEMORY=1gb" in deploy
+    assert "REDIS_MEM_LIMIT=1280m" in deploy
+    assert "CLICKHOUSE_MEM_LIMIT=1536m" in deploy
+    assert "NEO4J_PAGECACHE_SIZE=512m" in deploy
+    assert "NEO4J_HEAP_MAX_SIZE=512m" in deploy
+    assert "NEO4J_MEM_LIMIT=1280m" in deploy
+    assert "AITOS_TRADING_MEM_LIMIT=1536m" in deploy
+    assert "LEARNING_MEM_LIMIT=384m" in deploy
+    assert "REDIS_ARCHIVE_MEM_LIMIT=192m" in deploy
+    assert "STORAGE_MAINTENANCE_MEM_LIMIT=128m" in deploy
+    assert 'mem_limit: "${REDIS_MEM_LIMIT:-2.5g}"' in compose
+    assert 'mem_limit: "${REDIS_ARCHIVE_MEM_LIMIT:-256m}"' in compose
+    assert '"${NEO4J_PAGECACHE_SIZE:-1G}"' in compose
+    assert '"${NEO4J_HEAP_MAX_SIZE:-1G}"' in compose
+    assert "STAGING_MIN_MEMORY_KB: ${{ env.STAGING_MIN_MEMORY_KB }}" in workflow
+    assert "STAGING_MIN_VCPUS: ${{ env.STAGING_MIN_VCPUS }}" in workflow
+    assert "STAGING_MIN_MEMORY_KB,STAGING_MIN_VCPUS" in workflow
+
+
+def test_staging_deployment_is_paper_only_and_uses_simulated_execution():
+    deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
+    runner = (ROOT / "run_paper_trading.py").read_text(encoding="utf-8")
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+
+    assert "AITOS_MODE=paper" in deploy
+    assert "LIVE_TRADING_ENABLED=false" in deploy
+    assert "AITOS_LIVE_EXECUTION_ENABLED=false" in deploy
+    assert "BINANCE_API_KEY=" in deploy
+    assert "BINANCE_API_SECRET=" in deploy
+    assert "AITOS_BINANCE_FUTURES_ENVIRONMENT=mainnet" in deploy
+    assert "order_executor=SimulatedOrderExecutor()" in runner
+    assert "profiles: [live]" in compose
+    assert (
+        "docker compose up -d aitos-paper aitos-learning aitos-storage-maintenance"
+        in deploy
+    )

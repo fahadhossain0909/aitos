@@ -115,6 +115,7 @@ def test_rejected_candidate_markout_has_separate_horizon_entity():
     candidate = SimpleNamespace(
         candidate_id="candidate-1",
         trace_id="trace-1",
+        market_snapshot_version="snapshot-1",
         symbol="BTCUSDT",
         direction=TradeSide.LONG,
         composite_score=75.0,

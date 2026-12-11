@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Any
 
 from aitos.core.contracts import Event
+from aitos.core.immutable import freeze_value
+from aitos.eventbus.consumer_fencing import assert_current_consumer_fence
 from aitos.eventbus.redis_bus import EventBus, Subscription
 from aitos.intelligence.order_flow_engine import OrderFlowEngine
 from aitos.intelligence.trade_depth_matcher import TradeDepthMatcher
@@ -56,8 +60,29 @@ def _record_live_state_latency(
         pass
 
 
+@dataclass(frozen=True, slots=True)
+class LiveMarketSnapshot:
+    """Immutable, versioned view of one symbol's canonical live state."""
+
+    symbol: str
+    version: int
+    trades: tuple[TradeTick, ...]
+    order_book: OrderBookSnapshot | None
+    last_trade_at: datetime | None
+    last_book_at: datetime | None
+    last_trade_source_at: datetime | None
+    last_book_source_at: datetime | None
+    order_flow: object | None
+    last_trade_trace_id: str | None
+    last_book_trace_id: str | None
+    last_trade_event_id: str | None
+    last_book_event_id: str | None
+    depth_event_history: tuple[Any, ...]
+
+
 @dataclass
 class LiveSymbolCache:
+    version: int = 0
     trades: deque = field(default_factory=deque)
     last_trade_at: datetime | None = None
     last_book_at: datetime | None = None
@@ -140,6 +165,48 @@ class LiveScannerCache:
     def snapshot(self, symbol: str) -> LiveSymbolCache | None:
         return self._state.get(symbol.upper())
 
+    def snapshot_immutable(self, symbol: str) -> LiveMarketSnapshot | None:
+        """Capture one non-mutable, versioned view without yielding the loop."""
+        normalized = symbol.upper()
+        state = self._state.get(normalized)
+        if state is None:
+            return None
+        flow = (
+            state.order_flow.snapshot()
+            if getattr(state, "order_flow", None) is not None
+            else None
+        )
+        order_book = state.order_book
+        if order_book is not None and order_book.depth_event is not None:
+            # The dataclass is frozen, but its nested event mapping is not.
+            # Freeze a detached copy so consumers cannot mutate canonical state.
+            order_book = OrderBookSnapshot(
+                symbol=order_book.symbol,
+                bids=order_book.bids,
+                asks=order_book.asks,
+                last_update_id=order_book.last_update_id,
+                timestamp=order_book.timestamp,
+                depth_event=freeze_value(order_book.depth_event),
+            )
+        return LiveMarketSnapshot(
+            symbol=normalized,
+            version=state.version,
+            trades=tuple(state.trades),
+            order_book=order_book,
+            last_trade_at=state.last_trade_at,
+            last_book_at=state.last_book_at,
+            last_trade_source_at=state.last_trade_source_at,
+            last_book_source_at=state.last_book_source_at,
+            order_flow=flow,
+            last_trade_trace_id=state.last_trade_trace_id,
+            last_book_trace_id=state.last_book_trace_id,
+            last_trade_event_id=state.last_trade_event_id,
+            last_book_event_id=state.last_book_event_id,
+            depth_event_history=tuple(
+                freeze_value(event) for event in state.depth_event_history
+            ),
+        )
+
     def _source_age_seconds(
         self, timestamp: datetime | None, now: datetime | None = None
     ) -> float | None:
@@ -185,12 +252,16 @@ class LiveScannerCache:
                         trade_handler,
                         group=LIVE_SCANNER_GROUP,
                         live_only=True,
+                        concurrency_class="critical",
+                        single_active_group=True,
                     ),
                     await self._event_bus.subscribe(
                         "market.book.snapshot",
                         book_handler,
                         group=LIVE_SCANNER_GROUP,
                         live_only=True,
+                        concurrency_class="critical",
+                        single_active_group=True,
                     ),
                 ]
             except TypeError:
@@ -200,12 +271,14 @@ class LiveScannerCache:
                         trade_handler,
                         group=LIVE_SCANNER_GROUP,
                         start_id="$",
+                        single_active_group=True,
                     ),
                     await self._event_bus.subscribe(
                         "market.book.snapshot",
                         book_handler,
                         group=LIVE_SCANNER_GROUP,
                         start_id="$",
+                        single_active_group=True,
                     ),
                 ]
         else:
@@ -216,19 +289,31 @@ class LiveScannerCache:
                     self._on_trade_event,
                     group=LIVE_SCANNER_GROUP,
                     live_only=True,
+                    concurrency_class="critical",
+                    single_active_group=True,
                 ),
                 await self._bus.subscribe(
                     MarketEventType.BOOK_SNAPSHOT,
                     self._on_book_event,
                     group=LIVE_SCANNER_GROUP,
                     live_only=True,
+                    concurrency_class="critical",
+                    single_active_group=True,
                 ),
             ]
         self._initialized = True
 
     async def shutdown(self) -> None:
-        for sub in self._subscriptions:
+        subscriptions = list(self._subscriptions)
+        for sub in subscriptions:
             sub.cancel()
+        tasks = [
+            task
+            for sub in subscriptions
+            if asyncio.isfuture((task := getattr(sub, "_task", None)))
+        ]
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         self._subscriptions.clear()
         self._initialized = False
 
@@ -313,6 +398,7 @@ class LiveScannerCache:
             except Exception:
                 pass
             return
+        await assert_current_consumer_fence()
         state.trades.append(trade)
         state.order_flow.ingest(trade)
         state.trade_depth_matcher.add_trade(trade)
@@ -320,6 +406,7 @@ class LiveScannerCache:
         state.last_trade_at = received_at
         state.last_trade_source_at = trade.timestamp
         state.last_trade_received_at = received_at
+        state.version += 1
         try:
             from aitos.forensics.data_flow_hooks import record_input, record_output
             from aitos.forensics.data_flow_schema import PipelineStage
@@ -383,6 +470,7 @@ class LiveScannerCache:
                 != state.order_book.last_update_id
             )
         )
+        await assert_current_consumer_fence()
         if depth_sequence_gap:
             state.depth_event_history.clear()
             state.trade_depth_matcher.reset()
@@ -397,6 +485,7 @@ class LiveScannerCache:
         state.last_book_at = received_at
         state.last_book_source_at = book.timestamp
         state.last_book_received_at = received_at
+        state.version += 1
         try:
             from aitos.forensics.data_flow_hooks import record_input, record_output
             from aitos.forensics.data_flow_schema import PipelineStage
@@ -469,6 +558,7 @@ class LiveScannerCache:
         if state.trades and trade.trade_id <= state.trades[-1].trade_id:
             state.duplicate_trade_rejections += 1
             return
+        await assert_current_consumer_fence()
         state.trades.append(trade)
         state.order_flow.ingest(trade)
         state.trade_depth_matcher.add_trade(trade)
@@ -479,6 +569,7 @@ class LiveScannerCache:
         state.last_trade_trace_id = getattr(event, "trace_id", None)
         state.last_trade_event_id = getattr(event, "event_id", None)
         state.remember_event(event_id)
+        state.version += 1
         try:
             from aitos.forensics.data_flow_hooks import (
                 note_trace,
@@ -577,6 +668,7 @@ class LiveScannerCache:
                 != state.order_book.last_update_id
             )
         )
+        await assert_current_consumer_fence()
         if depth_sequence_gap:
             state.depth_event_history.clear()
             state.trade_depth_matcher.reset()
@@ -594,6 +686,7 @@ class LiveScannerCache:
         state.last_book_trace_id = getattr(event, "trace_id", None)
         state.last_book_event_id = getattr(event, "event_id", None)
         state.remember_event(event_id)
+        state.version += 1
         try:
             from aitos.forensics.data_flow_hooks import (
                 note_trace,
@@ -626,6 +719,7 @@ class LiveScannerCache:
         if state is None:
             return {
                 "cache_has_state": False,
+                "snapshot_version": None,
                 "trade_source_age_ms": None,
                 "book_source_age_ms": None,
                 "trade_receive_lag_ms": None,
@@ -675,6 +769,7 @@ class LiveScannerCache:
         ages = [v for v in (trade_age, book_age) if v is not None]
         return {
             "cache_has_state": True,
+            "snapshot_version": state.version,
             "trade_source_age_ms": trade_age,
             "book_source_age_ms": book_age,
             "trade_receive_lag_ms": trade_lag,

@@ -45,6 +45,7 @@ class FakeClient:
         # Match clickhouse-connect AsyncClient.insert(): no query_id keyword.
         self.inserts.append((table, rows, column_names))
         self.insert_settings.append(settings)
+        return SimpleNamespace(query_id=lambda: f"query-{len(self.inserts)}")
 
 
 @pytest.mark.asyncio
@@ -247,8 +248,101 @@ async def test_insert_rows_records_client_round_trip_latency():
     assert metrics["trade_ticks"]["count"] == 1
     assert metrics["trade_ticks"]["p50_ms"] >= 0
     assert metrics["trade_ticks"]["p95_ms"] >= 0
+    assert metrics["trade_ticks"]["p99_ms"] >= 0
     correlation_id = metrics["trade_ticks"]["last_correlation_id"]
     assert correlation_id.startswith("aitos:trade_ticks:")
     assert metrics["trade_ticks"]["recent_correlation_ids"] == [correlation_id]
+    assert metrics["trade_ticks"]["last_query_id"] == "query-1"
+    assert metrics["trade_ticks"]["recent_query_ids"] == ["query-1"]
+    insert_correlation = metrics["trade_ticks"]["recent_insert_correlations"][0]
+    assert insert_correlation["correlation_id"] == correlation_id
+    assert insert_correlation["query_id"] == "query-1"
+    assert insert_correlation["client_round_trip_ms"] >= 0
     assert repo._client.insert_settings[0]["log_comment"] == correlation_id
     assert "query_id" not in repo._client.insert_settings[0]
+
+@pytest.mark.asyncio
+async def test_insert_rows_records_query_id_property_summaries():
+    class PropertyQueryIdClient(FakeClient):
+        async def insert(self, table, rows, column_names, settings=None):
+            self.inserts.append((table, rows, column_names))
+            self.insert_settings.append(settings)
+            return SimpleNamespace(query_id="property-query-42")
+
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = PropertyQueryIdClient()
+    repo._initialized = True
+    repo._batch_size = 1000
+
+    await repo._insert_rows("trade_ticks", [[datetime.now(timezone.utc)]], ["time"])
+
+    metrics = repo.insert_latency_snapshot()
+    assert metrics["trade_ticks"]["last_query_id"] == "property-query-42"
+    assert metrics["trade_ticks"]["recent_insert_correlations"][0]["query_id"] == "property-query-42"
+
+
+
+@pytest.mark.asyncio
+async def test_server_insert_latency_snapshot_correlates_query_and_flush_logs():
+    class ServerLogClient:
+        def __init__(self):
+            self.calls = []
+
+        async def query(self, sql, parameters):
+            self.calls.append((sql, parameters))
+            if "FROM system.asynchronous_insert_log" in sql:
+                return SimpleNamespace(
+                    result_rows=[("query-1", "flush-1", "Ok", 2, "")]
+                )
+            if "flush_ids:Array(String)" in sql:
+                return SimpleNamespace(result_rows=[("flush-1", 1.25, 0)])
+            return SimpleNamespace(result_rows=[("query-1", 4.5, 2, 0)])
+
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = ServerLogClient()
+    repo._conn_params = {"database": "aitos"}
+    repo._insert_query_ids = {"trade_ticks": ["query-1"]}
+
+    metrics = await repo.insert_server_latency_snapshot()
+
+    assert len(repo._client.calls) == 3
+    assert metrics["trade_ticks"]["status"] == "correlated"
+    assert metrics["trade_ticks"]["client_query_ids"] == ["query-1"]
+    assert metrics["trade_ticks"]["source_query_rows"] == [
+        {
+            "query_id": "query-1",
+            "query_duration_ms": 4.5,
+            "written_rows": 2,
+            "exception_code": 0,
+        }
+    ]
+    assert metrics["trade_ticks"]["async_insert_rows"] == [
+        {
+            "query_id": "query-1",
+            "flush_query_id": "flush-1",
+            "status": "Ok",
+            "rows": 2,
+            "exception": "",
+        }
+    ]
+    assert metrics["trade_ticks"]["flush_query_rows"] == [
+        {
+            "query_id": "flush-1",
+            "query_duration_ms": 1.25,
+            "exception_code": 0,
+        }
+    ]
+    assert metrics["trade_ticks"]["source_query_latency"] == {
+        "count": 1,
+        "p50_ms": 4.5,
+        "p95_ms": 4.5,
+        "p99_ms": 4.5,
+        "max_ms": 4.5,
+    }
+    assert metrics["trade_ticks"]["flush_query_latency"] == {
+        "count": 1,
+        "p50_ms": 1.25,
+        "p95_ms": 1.25,
+        "p99_ms": 1.25,
+        "max_ms": 1.25,
+    }

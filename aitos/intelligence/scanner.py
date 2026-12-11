@@ -50,7 +50,7 @@ from aitos.intelligence.liquidity import (
 )
 from aitos.intelligence.liquidity_tracker import LiquidityTracker
 from aitos.intelligence.live_auction import live_auction_score
-from aitos.intelligence.live_scanner import LiveScannerCache
+from aitos.intelligence.live_scanner import LiveMarketSnapshot, LiveScannerCache
 from aitos.intelligence.open_interest import oi_trend_score
 from aitos.intelligence.opportunity_outcomes import (
     CandidateOutcomeStore,
@@ -61,17 +61,22 @@ from aitos.intelligence.orderflow_liquidity_interaction import (
     FlowLiquidityInteractionEngine,
 )
 from aitos.intelligence.rest_fallback import RestFallbackCooldown
+from aitos.intelligence.rest_recovery import get_shared_rest_recovery_coordinator
 from aitos.intelligence.rl_policy import NeutralRLScorer, RLPolicyScorer
 from aitos.intelligence.scanner_cpu import (
     compute_scanner_feature_bundle,
     run_scanner_cpu,
 )
 from aitos.logging_setup import get_logger
+from aitos.market_data.bus import MarketDataBus
+from aitos.market_data.contracts import MarketEventType, MarketSource
+from aitos.models.market import TradeTick
 from aitos.models.trade import Opportunity, TradeSide
 from aitos.statistics.decision_ledger import DecisionOutcomeLedger
 from aitos.statistics.financial_ml_pipeline import FinancialMLPipeline
 
 logger = get_logger("aitos.intelligence.scanner")
+FINANCIAL_ML_CONSUMER_GROUP = "scanner-financial-ml-v1"
 
 
 async def _measure_event_loop_lag(
@@ -439,6 +444,47 @@ def _timestamp_iso(value: Any, fallback: str) -> str:
         return fallback
 
 
+def _source_time_alignment(
+    latest_kline: Any, snapshot: LiveMarketSnapshot | None
+) -> dict[str, Any]:
+    """Report source-clock skew without conflating context freshness domains."""
+    kline_time = getattr(latest_kline, "close_time", None)
+    if not isinstance(kline_time, datetime):
+        return {
+            "kline_source_at": None,
+            "kline_trade_source_skew_ms": None,
+            "kline_book_source_skew_ms": None,
+            "alignment_status": "missing_kline_source_time",
+        }
+    if kline_time.tzinfo is None:
+        kline_time = kline_time.replace(tzinfo=timezone.utc)
+    kline_time = kline_time.astimezone(timezone.utc)
+
+    def skew_ms(other: datetime | None) -> float | None:
+        if other is None:
+            return None
+        if other.tzinfo is None:
+            other = other.replace(tzinfo=timezone.utc)
+        return round(
+            abs((kline_time - other.astimezone(timezone.utc)).total_seconds()) * 1000, 3
+        )
+
+    trade_time = snapshot.last_trade_source_at if snapshot is not None else None
+    book_time = snapshot.last_book_source_at if snapshot is not None else None
+    return {
+        "kline_source_at": kline_time.isoformat(),
+        "trade_source_at": trade_time.isoformat() if trade_time else None,
+        "book_source_at": book_time.isoformat() if book_time else None,
+        "kline_trade_source_skew_ms": skew_ms(trade_time),
+        "kline_book_source_skew_ms": skew_ms(book_time),
+        "alignment_status": (
+            "source_times_available"
+            if trade_time is not None and book_time is not None
+            else "partial_live_source_timestamps"
+        ),
+    }
+
+
 @dataclass(frozen=True)
 class ScanCandidate:
     symbol: str
@@ -461,6 +507,7 @@ class ScanCandidate:
     meta_accepted: bool | None = None
     meta_reason: str | None = None
     world_intelligence_shadow: dict[str, Any] = field(default_factory=dict)
+    market_snapshot_version: int | None = None
 
 
 def _volatility_fitness(
@@ -556,6 +603,7 @@ class OpportunityScanner(AITOSModule):
                 symbol for symbol in configured_symbols if symbol.upper() in allowed
             ]
         self._symbols = configured_symbols[: scanner_tuning.universe_limit]
+        self._symbol_set = {symbol.upper() for symbol in self._symbols}
         self._timeframe = timeframe
         self._reference_symbol = reference_symbol
         self._rl_scorer = rl_scorer or NeutralRLScorer()
@@ -593,6 +641,7 @@ class OpportunityScanner(AITOSModule):
         # was just attempted, suppress the repeat scan instead of re-fetching or
         # making a stale REST result look current.
         self._rest_fallback_cooldown = RestFallbackCooldown(cooldown_seconds=1.0)
+        self._rest_recovery = None
         self._htf_cache = HigherTimeframeCandleCache(
             max_requests=self._tuning.scanner.htf_request_budget_per_minute,
             window_seconds=60.0,
@@ -602,6 +651,14 @@ class OpportunityScanner(AITOSModule):
         self._last_order_book_sources = {}
         self._last_amt_profile = {}
         self._last_amt_context = {}
+        # Cache only immutable, coherent WebSocket snapshots. REST fallback
+        # inputs are deliberately never cached as live market state.
+        self._feature_bundle_cache: dict[
+            str, tuple[tuple[Any, ...], tuple[Any, ...]]
+        ] = {}
+        self._feature_bundle_locks: dict[str, asyncio.Lock] = {}
+        self._feature_bundle_cache_hits = 0
+        self._feature_bundle_cache_misses = 0
         self._liquidity_trackers = {}
         self._footprint_engines = {}
         self._amt_engines = {}
@@ -639,6 +696,26 @@ class OpportunityScanner(AITOSModule):
         self._ranking_hysteresis = RankingHysteresis(
             margin_points=self._tuning.analysis.ranking_hysteresis_points
         )
+        # Research ingestion consumes the durable market.trade stream in its
+        # own consumer group; it never blocks the local trading fast path.
+        self._financial_ml_bus = (
+            MarketDataBus(event_bus) if event_bus is not None else None
+        )
+        self._financial_ml_subscription = None
+        self._financial_ml_events_processed = 0
+        self._financial_ml_event_errors = 0
+        # Decision diagnostics are durable secondary work, not synchronous
+        # scanner-stage dependencies. A separate ordered queue prevents a
+        # slow SQLite ledger from serializing feature calculation.
+        self._funnel_queue: asyncio.Queue[tuple[dict[str, Any], float]] = asyncio.Queue(
+            maxsize=4096
+        )
+        self._funnel_worker_task: asyncio.Task | None = None
+        self._funnel_enqueued = 0
+        self._funnel_persisted = 0
+        self._funnel_errors = 0
+        self._funnel_queue_wait_ms: deque[float] = deque(maxlen=2048)
+        self._funnel_processing_ms: deque[float] = deque(maxlen=2048)
 
     def apply_tuning_settings(self, settings: TuningSettings) -> None:
         """Apply runtime-safe scanner budgets; universe changes require restart."""
@@ -676,8 +753,22 @@ class OpportunityScanner(AITOSModule):
     async def initialize(self, config: dict[str, Any]) -> None:
         if self._initialized:
             return
+        self._rest_recovery = get_shared_rest_recovery_coordinator()
         await self._exchange.connect()
         await self._live_cache.initialize(direct_market_data=True)
+        if self._financial_ml_bus is not None:
+            self._financial_ml_subscription = await self._financial_ml_bus.subscribe(
+                MarketEventType.TRADE,
+                self._handle_financial_ml_market_event,
+                group=FINANCIAL_ML_CONSUMER_GROUP,
+                live_only=True,
+                recover_pending=True,
+                market_type="futures",
+            )
+        self._funnel_worker_task = asyncio.create_task(
+            self._run_funnel_persistence(),
+            name="scanner-funnel-persistence",
+        )
         missing = [s for s in self._symbols if s not in self._footprint_tick_sizes]
         if missing:
             try:
@@ -711,7 +802,13 @@ class OpportunityScanner(AITOSModule):
     ) -> dict[str, float | int | None]:
         ordered = sorted(samples)
         if not ordered:
-            return {"count": 0, "p50_ms": None, "p95_ms": None, "max_ms": None}
+            return {
+                "count": 0,
+                "p50_ms": None,
+                "p95_ms": None,
+                "p99_ms": None,
+                "max_ms": None,
+            }
 
         def percentile(fraction: float) -> float:
             index = min(
@@ -724,6 +821,7 @@ class OpportunityScanner(AITOSModule):
             "count": len(ordered),
             "p50_ms": percentile(0.50),
             "p95_ms": percentile(0.95),
+            "p99_ms": percentile(0.99),
             "max_ms": round(ordered[-1], 3),
         }
 
@@ -748,6 +846,11 @@ class OpportunityScanner(AITOSModule):
             "batch_execution": self._scan_latency_summary(
                 self._scan_batch_latency_samples_ms
             ),
+            "feature_bundle_cache": {
+                "entries": len(self._feature_bundle_cache),
+                "hits": self._feature_bundle_cache_hits,
+                "misses": self._feature_bundle_cache_misses,
+            },
         }
 
     async def health_check(self) -> HealthStatus:
@@ -768,6 +871,7 @@ class OpportunityScanner(AITOSModule):
                 "last_candidate_count": self._last_candidate_count,
                 "last_candidate_symbols": list(self._last_candidate_symbols),
                 "scan_runtime": self._scan_runtime_snapshot(),
+                "background_work": self.background_work_snapshot(),
                 "symbols_tracked": len(self._symbols),
                 "footprint_tick_sizes_loaded": len(self._footprint_tick_sizes),
                 "amt_symbols": len(self._amt_engines),
@@ -830,6 +934,31 @@ class OpportunityScanner(AITOSModule):
 
     async def shutdown(self, grace_period_seconds: float = 30.0) -> None:
         await self._live_cache.shutdown()
+        financial_ml_subscription = self._financial_ml_subscription
+        if financial_ml_subscription is not None:
+            financial_ml_subscription.cancel()
+            consumer_task = getattr(financial_ml_subscription, "_task", None)
+            if consumer_task is not None:
+                await asyncio.gather(consumer_task, return_exceptions=True)
+            self._financial_ml_subscription = None
+
+        funnel_task = self._funnel_worker_task
+        if funnel_task is not None:
+            try:
+                await asyncio.wait_for(
+                    self._funnel_queue.join(),
+                    timeout=max(0.0, grace_period_seconds),
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "scanner funnel persistence exceeded shutdown grace; "
+                    "waiting for accepted diagnostics before closing its store",
+                    extra={"aitos_extra": self.background_work_snapshot()},
+                )
+                await self._funnel_queue.join()
+            funnel_task.cancel()
+            await asyncio.gather(funnel_task, return_exceptions=True)
+            self._funnel_worker_task = None
         while self._reconcile_financial_ml_labels():
             pass
         self._candidate_outcomes.close()
@@ -844,13 +973,62 @@ class OpportunityScanner(AITOSModule):
     async def handle_event(self, event: Event) -> EventResponse | None:
         return None
 
+    def _process_live_trade_analytics(self, work_item: tuple[Any, ...]) -> None:
+        """Run secondary learning and rejected-candidate markouts off-loop."""
+        symbol, event, price, timestamp = work_item
+        self._financial_ml.ingest_market_event(symbol, event)
+        self._financial_ml.observe_price(symbol, price, timestamp)
+        self._reconcile_financial_ml_labels()
+        self._candidate_outcomes.update_price(symbol, price, timestamp)
+        self._reconcile_candidate_markouts()
+
+    async def _handle_financial_ml_market_event(self, event: Any) -> None:
+        """Persist research features from the durable trade stream before ACK."""
+        if (
+            event.market_type.lower() == "spot"
+            or event.source != MarketSource.WEBSOCKET
+            or event.symbol.upper() not in self._symbol_set
+        ):
+            return
+        payload = dict(event.payload)
+        payload["symbol"] = event.symbol
+        payload["timestamp"] = event.event_time.isoformat()
+        trade = TradeTick.from_dict(payload)
+        quantity = float(trade.quantity)
+        trade_side = str(getattr(trade.side, "value", trade.side)).upper()
+        signed_volume = quantity if trade_side == "BUY" else -quantity
+        from aitos.statistics.financial_ml import MarketEvent as FinancialMLMarketEvent
+
+        research_event = FinancialMLMarketEvent(
+            timestamp=_timestamp_iso(event.event_time, _utc_now_iso()),
+            price=float(trade.price),
+            volume=quantity,
+            signed_volume=signed_volume,
+            event_id=str(event.event_id or f"{trade.symbol.upper()}:{trade.trade_id}"),
+        )
+        work_item = (trade.symbol, research_event, float(trade.price), event.event_time)
+        worker = asyncio.create_task(
+            asyncio.to_thread(self._process_live_trade_analytics, work_item)
+        )
+        try:
+            # Shield the thread operation so cancellation leaves the Redis
+            # entry pending only after the SQLite operation has actually ended.
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            await worker
+            raise
+        except Exception:
+            self._financial_ml_event_errors += 1
+            raise
+        self._financial_ml_events_processed += 1
+
     async def accept_live_trade(self, trade):
-        state = self._live_cache.snapshot(trade.symbol)
+        state = self._live_cache.snapshot_immutable(trade.symbol)
         previous_trade_id = (
             state.trades[-1].trade_id if state is not None and state.trades else None
         )
         await self._live_cache.accept_live_trade(trade)
-        updated = self._live_cache.snapshot(trade.symbol)
+        updated = self._live_cache.snapshot_immutable(trade.symbol)
         accepted = (
             updated is not None
             and bool(updated.trades)
@@ -867,41 +1045,6 @@ class OpportunityScanner(AITOSModule):
                         "adaptive compute trade telemetry sample rejected",
                         extra={"aitos_extra": {"symbol": trade.symbol}},
                     )
-            timestamp = getattr(trade, "timestamp", None)
-            quantity = float(getattr(trade, "quantity", 0.0) or 0.0)
-            trade_side = str(
-                getattr(
-                    getattr(trade, "side", None), "value", getattr(trade, "side", "BUY")
-                )
-            ).upper()
-            signed_volume = quantity if trade_side == "BUY" else -quantity
-            try:
-                from aitos.statistics.financial_ml import MarketEvent
-
-                event = MarketEvent(
-                    timestamp=_timestamp_iso(timestamp, _utc_now_iso()),
-                    price=float(trade.price),
-                    volume=quantity,
-                    signed_volume=signed_volume,
-                    event_id=f"{trade.symbol.upper()}:{trade.trade_id}",
-                )
-                await asyncio.to_thread(
-                    self._financial_ml.ingest_market_event, trade.symbol, event
-                )
-                await asyncio.to_thread(
-                    self._financial_ml.observe_price,
-                    trade.symbol,
-                    float(trade.price),
-                    timestamp,
-                )
-                await asyncio.to_thread(self._reconcile_financial_ml_labels)
-            except Exception:
-                logger.exception(
-                    "financial ML live event ingestion failed",
-                    extra={"aitos_extra": {"symbol": trade.symbol}},
-                )
-            self._candidate_outcomes.update_price(trade.symbol, trade.price, timestamp)
-            await asyncio.to_thread(self._reconcile_candidate_markouts)
 
     async def accept_live_order_book(self, book):
         await self._live_cache.accept_live_order_book(book)
@@ -918,18 +1061,87 @@ class OpportunityScanner(AITOSModule):
                     },
                 )
 
+    def _persist_decision_attribution(self, event: dict[str, Any]) -> None:
+        """Write the authoritative decision ledger record before the scan returns."""
+        if not event.get("symbol") or not event.get("stage"):
+            return
+        details = dict(event.get("details") or {})
+        trace_id = str(details.get("trace_id") or "")
+        candidate_id = details.get("candidate_id")
+        attribution_id = str(
+            candidate_id or trace_id or f"scan:{event['symbol']}:{time.time_ns()}"
+        )
+        self._decision_outcome_ledger.record_decision(
+            (
+                f"{attribution_id}:{event.get('symbol')}:"
+                f"{event.get('side', 'UNKNOWN')}:{event['stage']}:{time.time_ns()}"
+            ),
+            entity_id=attribution_id,
+            symbol=str(event["symbol"]),
+            side=str(event.get("side") or "UNKNOWN"),
+            decision_type="GATE",
+            accepted=bool(event.get("accepted", False)),
+            reason=str(event.get("reason") or event["stage"]),
+            payload={
+                "stage": str(event["stage"]),
+                "details": details,
+                "candidate_id": candidate_id,
+            },
+            candidate_id=str(candidate_id) if candidate_id else None,
+        )
+
+    def _persist_funnel_event(self, event: dict[str, Any]) -> None:
+        """Persist optional directional diagnostics outside the decision path."""
+        self._directional_funnel.record(**event)
+
+    async def _run_funnel_persistence(self) -> None:
+        """Serialize SQLite diagnostics away from scanner decision execution."""
+        while True:
+            event, enqueued_at = await self._funnel_queue.get()
+            loop = asyncio.get_running_loop()
+            started = time.perf_counter()
+            self._funnel_queue_wait_ms.append(
+                max(0.0, loop.time() - enqueued_at) * 1000.0
+            )
+            try:
+                await asyncio.to_thread(self._persist_funnel_event, event)
+                self._funnel_persisted += 1
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self._funnel_errors += 1
+                logger.exception(
+                    "scanner funnel/decision attribution persistence failed",
+                    extra={
+                        "aitos_extra": {
+                            "symbol": event.get("symbol"),
+                            "stage": event.get("stage"),
+                            "queue_depth": self._funnel_queue.qsize(),
+                            "error_count": self._funnel_errors,
+                        }
+                    },
+                )
+            finally:
+                self._funnel_processing_ms.append(
+                    max(0.0, time.perf_counter() - started) * 1000.0
+                )
+                self._funnel_queue.task_done()
+
     async def _record_funnel(self, **event: Any) -> None:
-        """Persist diagnostics off-loop; telemetry must not change trade decisions."""
+        """Queue secondary diagnostics without awaiting SQLite in the scan path."""
         trace_id = _ACTIVE_SCAN_TRACE_ID.get()
         if trace_id:
             details = dict(event.get("details") or {})
             details.setdefault("trace_id", trace_id)
             event["details"] = details
+        # The decision-outcome ledger is authoritative and remains durable
+        # before this method returns. Only the optional funnel projection is
+        # moved to the asynchronous diagnostics worker.
         try:
-            await asyncio.to_thread(self._directional_funnel.record, **event)
+            await asyncio.to_thread(self._persist_decision_attribution, event)
         except Exception:
             logger.exception(
-                "directional funnel persistence failed",
+                "scanner decision attribution persistence failed",
                 extra={
                     "aitos_extra": {
                         "symbol": event.get("symbol"),
@@ -937,78 +1149,87 @@ class OpportunityScanner(AITOSModule):
                     }
                 },
             )
-        if event.get("symbol") and event.get("stage"):
-            details = dict(event.get("details") or {})
-            candidate_id = details.get("candidate_id")
-            attribution_id = str(
-                candidate_id or trace_id or f"scan:{event['symbol']}:{time.time_ns()}"
-            )
+        worker = getattr(self, "_funnel_worker_task", None)
+        queue = getattr(self, "_funnel_queue", None)
+        if worker is None or queue is None:
             try:
-                await asyncio.to_thread(
-                    self._decision_outcome_ledger.record_decision,
-                    (
-                        f"{attribution_id}:{event.get('symbol')}:"
-                        f"{event.get('side', 'UNKNOWN')}:{event['stage']}:{time.time_ns()}"
-                    ),
-                    entity_id=attribution_id,
-                    symbol=str(event["symbol"]),
-                    side=str(event.get("side") or "UNKNOWN"),
-                    decision_type="GATE",
-                    accepted=bool(event.get("accepted", False)),
-                    reason=str(event.get("reason") or event["stage"]),
-                    payload={
-                        "stage": str(event["stage"]),
-                        "details": details,
-                        "candidate_id": candidate_id,
-                    },
-                    candidate_id=str(candidate_id) if candidate_id else None,
-                )
+                await asyncio.to_thread(self._persist_funnel_event, event)
             except Exception:
                 logger.exception(
-                    "scanner decision attribution persistence failed",
+                    "directional funnel persistence failed",
                     extra={
                         "aitos_extra": {
                             "symbol": event.get("symbol"),
                             "stage": event.get("stage"),
-                            "trace_id": attribution_id,
                         }
                     },
                 )
+            return
+        await queue.put((dict(event), asyncio.get_running_loop().time()))
+        self._funnel_enqueued += 1
+
+    def background_work_snapshot(self) -> dict[str, Any]:
+        """Expose durable research-consumer state and diagnostic queue pressure."""
+        consumer_task = getattr(self._financial_ml_subscription, "_task", None)
+        return {
+            "financial_ml_consumer": {
+                "active": bool(consumer_task is not None and not consumer_task.done()),
+                "group": FINANCIAL_ML_CONSUMER_GROUP,
+                "events_processed": self._financial_ml_events_processed,
+                "errors": self._financial_ml_event_errors,
+                "delivery": "redis_stream_at_least_once_ack_after_sqlite_commit",
+            },
+            "rest_recovery": (
+                self._rest_recovery.snapshot()
+                if self._rest_recovery is not None
+                else {}
+            ),
+            "context_caches": {
+                "funding": self._funding_cache.snapshot(),
+                "open_interest": self._open_interest_cache.snapshot(),
+                "klines": self._klines_cache.snapshot(),
+            },
+            "funnel_persistence": {
+                "queue_depth": self._funnel_queue.qsize(),
+                "queue_capacity": self._funnel_queue.maxsize,
+                "enqueued": self._funnel_enqueued,
+                "persisted": self._funnel_persisted,
+                "errors": self._funnel_errors,
+                "queue_wait": self._scan_latency_summary(self._funnel_queue_wait_ms),
+                "processing": self._scan_latency_summary(self._funnel_processing_ms),
+            },
+        }
 
     def _footprint_tick_size(self, symbol: str) -> float | None:
         tick = self._footprint_tick_sizes.get(symbol)
         return tick if tick is not None and tick > 0 else None
 
     def _live_market_data(
-        self, symbol: str
+        self, symbol: str, state: LiveMarketSnapshot | None = None
     ) -> tuple[list, Any, bool, bool, Any | None]:
-        """Return a consistent snapshot of fresh trades, book and order flow."""
-        state = self._live_cache.snapshot(symbol)
+        """Return fresh inputs from one immutable per-symbol snapshot."""
+        state = state or self._live_cache.snapshot_immutable(symbol)
         if state is None:
             return [], None, False, False, None
         now = datetime.now(timezone.utc)
+        trade_source_at = state.last_trade_source_at or state.last_trade_at
+        book_source_at = state.last_book_source_at or state.last_book_at
         trade_fresh = (
-            state.last_trade_at is not None
-            and (now - state.last_trade_at).total_seconds()
+            trade_source_at is not None
+            and (now - trade_source_at).total_seconds()
             <= self._live_state_stale_seconds
         )
         book_fresh = (
-            state.last_book_at is not None
+            book_source_at is not None
             and state.order_book is not None
-            and (now - state.last_book_at).total_seconds()
-            <= self._live_state_stale_seconds
-        )
-        flow = (
-            state.order_flow.snapshot()
-            if trade_fresh and getattr(state, "order_flow", None) is not None
-            else None
+            and (now - book_source_at).total_seconds() <= self._live_state_stale_seconds
         )
         return (
             list(state.trades) if trade_fresh else [],
             state.order_book if book_fresh else None,
             trade_fresh,
             book_fresh,
-            flow,
+            state.order_flow if trade_fresh else None,
         )
 
     def _analyze_amt(
@@ -1159,6 +1380,136 @@ class OpportunityScanner(AITOSModule):
             pass
         return result
 
+    async def _compute_feature_bundle(
+        self,
+        symbol: str,
+        klines: list,
+        trades: list,
+        order_book: Any,
+        tick_size: float | None,
+        flow_features_override: Any | None,
+        market_source: str,
+    ) -> tuple[Any, ...]:
+        """Reuse deterministic features only for an identical live-state snapshot."""
+        args = (
+            klines,
+            trades,
+            max(100, self._trade_lookback),
+            order_book,
+            self._last_amt_profile.get(symbol),
+            tick_size,
+            self._amt_value_area_pct,
+            self._amt_ib_minutes,
+            self._footprint_signal_engine.imbalance_threshold,
+            self._footprint_signal_engine.min_level_volume,
+            flow_features_override,
+        )
+        if market_source != "websocket_live_state":
+            return await run_scanner_cpu(compute_scanner_feature_bundle, *args)
+
+        # Content signatures make cache validity independent of scan cadence.
+        # The bounded scanner inputs are small compared with rebuilding AMT,
+        # footprint and order-flow features and serializing them to a process.
+        candle_signature = tuple(
+            (
+                candle.open_time,
+                candle.close_time,
+                candle.open,
+                candle.high,
+                candle.low,
+                candle.close,
+                candle.volume,
+            )
+            for candle in klines
+        )
+        trade_signature = tuple(
+            (
+                trade.trade_id,
+                trade.timestamp,
+                trade.price,
+                trade.quantity,
+                getattr(getattr(trade, "side", None), "value", None),
+                getattr(trade, "is_buyer_maker", None),
+            )
+            for trade in trades
+        )
+        book_signature = (
+            getattr(order_book, "last_update_id", None),
+            getattr(order_book, "timestamp", None),
+            tuple(getattr(order_book, "bids", ())),
+            tuple(getattr(order_book, "asks", ())),
+        )
+        flow_signature = (
+            None
+            if flow_features_override is None
+            else tuple(
+                getattr(flow_features_override, name, None)
+                for name in (
+                    "delta",
+                    "cvd",
+                    "buy_ratio",
+                    "aggression",
+                    "vwap",
+                    "bias_score",
+                )
+            )
+        )
+        key_components = (
+            candle_signature,
+            trade_signature,
+            book_signature,
+            flow_signature,
+            tick_size,
+            self._amt_value_area_pct,
+            self._amt_ib_minutes,
+            self._footprint_signal_engine.imbalance_threshold,
+            self._footprint_signal_engine.min_level_volume,
+        )
+        lock = self._feature_bundle_locks.setdefault(symbol, asyncio.Lock())
+        async with lock:
+            # The previous session profile is a real AMT input. Read it only
+            # after acquiring the symbol lock and include its immutable content
+            # in the cache identity, otherwise an unchanged feed snapshot could
+            # reuse a bundle computed against an older value-area profile.
+            previous_profile = self._last_amt_profile.get(symbol)
+            previous_profile_signature = (
+                None
+                if previous_profile is None
+                else (
+                    previous_profile.bins,
+                    previous_profile.poc,
+                    previous_profile.vah,
+                    previous_profile.val,
+                    previous_profile.high,
+                    previous_profile.low,
+                    previous_profile.total_volume,
+                    previous_profile.value_area_volume,
+                    previous_profile.value_area_pct,
+                )
+            )
+            key = (*key_components, previous_profile_signature)
+            cached = self._feature_bundle_cache.get(symbol)
+            if cached is not None and cached[0] == key:
+                self._feature_bundle_cache_hits += 1
+                return cached[1]
+            args = (
+                klines,
+                trades,
+                max(100, self._trade_lookback),
+                order_book,
+                previous_profile,
+                tick_size,
+                self._amt_value_area_pct,
+                self._amt_ib_minutes,
+                self._footprint_signal_engine.imbalance_threshold,
+                self._footprint_signal_engine.min_level_volume,
+                flow_features_override,
+            )
+            result = await run_scanner_cpu(compute_scanner_feature_bundle, *args)
+            self._feature_bundle_cache[symbol] = (key, result)
+            self._feature_bundle_cache_misses += 1
+            return result
+
     async def _scan_symbol_impl(
         self, symbol: str, reference_klines: list | None = None
     ) -> ScanCandidate | None:
@@ -1214,13 +1565,23 @@ class OpportunityScanner(AITOSModule):
                 },
             )
             return None
+        live_snapshot = self._live_cache.snapshot_immutable(symbol)
+        _record_scanner_stage(
+            "scanner_source_time_alignment",
+            symbol,
+            0.0,
+            extra=_source_time_alignment(klines[-1], live_snapshot),
+        )
+        live_snapshot_version = (
+            live_snapshot.version if live_snapshot is not None else None
+        )
         (
             live_trades,
             live_book,
             live_trade_fresh,
             live_book_fresh,
             live_order_flow_features,
-        ) = self._live_market_data(symbol)
+        ) = self._live_market_data(symbol, live_snapshot)
         live_inputs_fresh = (
             live_trade_fresh
             and live_book_fresh
@@ -1251,7 +1612,11 @@ class OpportunityScanner(AITOSModule):
             or not live_book_fresh
             or live_book is None
         )
-        if needs_rest_fallback and not self._rest_fallback_cooldown.allow(symbol):
+        if (
+            needs_rest_fallback
+            and not self._rest_fallback_cooldown.allow(symbol)
+            and not self._rest_recovery.has_inflight(symbol)
+        ):
             _record_scanner_stage(
                 "scanner_rest_fallback_suppressed",
                 symbol,
@@ -1268,30 +1633,115 @@ class OpportunityScanner(AITOSModule):
                 order_book = live_book
                 market_source = "websocket_live_state"
             else:
-                order_book = await _timed_scanner_await(
-                    "scanner_rest_order_book",
+                order_book, recovery_status = await self._rest_recovery.fetch(
                     symbol,
-                    self._exchange.fetch_order_book(symbol, limit=20),
-                    extra={"market_source": "websocket_trades_rest_book"},
+                    "order_book",
+                    lambda: _timed_scanner_await(
+                        "scanner_rest_order_book",
+                        symbol,
+                        self._exchange.fetch_order_book(symbol, limit=20),
+                        extra={"market_source": "websocket_trades_rest_book"},
+                    ),
                 )
+                if order_book is None:
+                    _record_scanner_stage(
+                        "scanner_rest_recovery_suppressed",
+                        symbol,
+                        0.0,
+                        extra={"resource": "order_book"},
+                    )
+                    return None
+                if recovery_status == "coalesced":
+                    _record_scanner_stage(
+                        "scanner_rest_recovery_coalesced",
+                        symbol,
+                        0.0,
+                        extra={"resource": "order_book"},
+                    )
                 market_source = "websocket_trades_rest_book"
         else:
-            trades = await _timed_scanner_await(
-                "scanner_rest_trades",
-                symbol,
-                self._exchange.fetch_recent_trades(symbol, limit=self._trade_lookback),
-            )
             if live_book_fresh and live_book is not None:
+                trades, recovery_status = await self._rest_recovery.fetch(
+                    symbol,
+                    "trades",
+                    lambda: _timed_scanner_await(
+                        "scanner_rest_trades",
+                        symbol,
+                        self._exchange.fetch_recent_trades(
+                            symbol, limit=self._trade_lookback
+                        ),
+                    ),
+                )
+                if trades is None:
+                    _record_scanner_stage(
+                        "scanner_rest_recovery_suppressed",
+                        symbol,
+                        0.0,
+                        extra={"resource": "trades"},
+                    )
+                    return None
+                if recovery_status == "coalesced":
+                    _record_scanner_stage(
+                        "scanner_rest_recovery_coalesced",
+                        symbol,
+                        0.0,
+                        extra={"resource": "trades"},
+                    )
                 order_book = live_book
                 market_source = "rest_trades_websocket_book"
             else:
-                order_book = await _timed_scanner_await(
-                    "scanner_rest_order_book",
-                    symbol,
-                    self._exchange.fetch_order_book(symbol, limit=20),
-                    extra={"market_source": "rest_fallback"},
+                # The two REST fallbacks are independent. Fetch them together
+                # rather than serializing their network latency on the scan path.
+                (trades, trade_status), (order_book, book_status) = (
+                    await asyncio.gather(
+                        self._rest_recovery.fetch(
+                            symbol,
+                            "trades",
+                            lambda: _timed_scanner_await(
+                                "scanner_rest_trades",
+                                symbol,
+                                self._exchange.fetch_recent_trades(
+                                    symbol, limit=self._trade_lookback
+                                ),
+                            ),
+                        ),
+                        self._rest_recovery.fetch(
+                            symbol,
+                            "order_book",
+                            lambda: _timed_scanner_await(
+                                "scanner_rest_order_book",
+                                symbol,
+                                self._exchange.fetch_order_book(symbol, limit=20),
+                                extra={"market_source": "rest_fallback"},
+                            ),
+                        ),
+                    )
                 )
+                if trades is None or order_book is None:
+                    _record_scanner_stage(
+                        "scanner_rest_recovery_suppressed",
+                        symbol,
+                        0.0,
+                        extra={
+                            "trades_status": trade_status,
+                            "book_status": book_status,
+                        },
+                    )
+                    return None
+                if "coalesced" in {trade_status, book_status}:
+                    _record_scanner_stage(
+                        "scanner_rest_recovery_coalesced",
+                        symbol,
+                        0.0,
+                        extra={
+                            "trades_status": trade_status,
+                            "book_status": book_status,
+                        },
+                    )
                 market_source = "rest_fallback"
+        market_snapshot_version = (
+            live_snapshot_version if market_source == "websocket_live_state" else None
+        )
         # Per-symbol TTL caches coalesce concurrent scans and remove repeated REST I/O.
         funding, oi_current = await asyncio.gather(
             _timed_scanner_context(
@@ -1320,19 +1770,14 @@ class OpportunityScanner(AITOSModule):
             candle_cvd,
             amt_context,
             footprint_signals,
-        ) = await run_scanner_cpu(
-            compute_scanner_feature_bundle,
+        ) = await self._compute_feature_bundle(
+            symbol,
             klines,
             trades,
-            max(100, self._trade_lookback),
             order_book,
-            self._last_amt_profile.get(symbol),
             tick_size,
-            self._amt_value_area_pct,
-            self._amt_ib_minutes,
-            self._footprint_signal_engine.imbalance_threshold,
-            self._footprint_signal_engine.min_level_volume,
             (live_order_flow_features if live_trade_fresh and live_trades else None),
+            market_source,
         )
         if amt_context is not None:
             self._last_amt_profile[symbol] = amt_context.profile
@@ -1364,19 +1809,24 @@ class OpportunityScanner(AITOSModule):
             )
             from aitos.forensics.data_flow_schema import PipelineStage
 
-            state = self._live_cache.snapshot(symbol)
+            # Keep provenance aligned with the exact immutable snapshot
+            # used for this scan; a fresh mutable cache read could belong to a
+            # later market-data version.
             trace_id = (
                 _ACTIVE_SCAN_TRACE_ID.get()
                 or (
-                    (state.last_trade_trace_id or state.last_book_trace_id)
-                    if state is not None
+                    (
+                        live_snapshot.last_trade_trace_id
+                        or live_snapshot.last_book_trace_id
+                    )
+                    if live_snapshot is not None
                     else None
                 )
                 or f"feature:{symbol.upper()}:{time.time_ns()}"
             )
             trace_event_id = _ACTIVE_SCAN_EVENT_ID.get() or (
-                (state.last_trade_event_id or state.last_book_event_id)
-                if state is not None
+                (live_snapshot.last_trade_event_id or live_snapshot.last_book_event_id)
+                if live_snapshot is not None
                 else None
             )
             record_input(PipelineStage.FEATURE.value, symbol=symbol)
@@ -1537,6 +1987,7 @@ class OpportunityScanner(AITOSModule):
                             htf_diagnostics.get("ltf_score", structure_strength or 0.0)
                         ),
                         reason=f"mtf_rejected:{mtf_result.decision.reason}",
+                        market_snapshot_version=market_snapshot_version,
                     )
                     logger.info(
                         "entry rejected by six-timeframe adaptive policy",
@@ -1580,6 +2031,7 @@ class OpportunityScanner(AITOSModule):
                     regime=str(regime),
                     score=float(structure_strength or 0.0),
                     reason=f"mtf_analysis_error:{type(exc).__name__}",
+                    market_snapshot_version=market_snapshot_version,
                 )
                 logger.warning(
                     "entry blocked: multi-timeframe confirmation unavailable: %s",
@@ -1594,7 +2046,7 @@ class OpportunityScanner(AITOSModule):
                 )
                 return None
 
-        live_state = self._live_cache.snapshot(symbol)
+        live_state = live_snapshot
         _set_active_scan_stage("scanner_depth_and_liquidity_analysis")
         depth_events = (
             list(live_state.depth_event_history)
@@ -2213,6 +2665,7 @@ class OpportunityScanner(AITOSModule):
             trace_id=_ACTIVE_SCAN_TRACE_ID.get() or None,
             statistical_forecast=statistical_forecast,
             world_intelligence_shadow=world_intelligence_shadow,
+            market_snapshot_version=market_snapshot_version,
         )
         if amd_mtf_candles:
             object.__setattr__(candidate, "_aitos_mtf_candles", amd_mtf_candles)
@@ -2293,6 +2746,7 @@ class OpportunityScanner(AITOSModule):
                 "component_availability": candidate.component_availability,
                 "regime": candidate.regime,
                 "candidate_id": candidate.candidate_id,
+                "market_snapshot_version": candidate.market_snapshot_version,
             },
         )
         await self._evaluate_adl_shadow(candidate)
@@ -2346,7 +2800,14 @@ class OpportunityScanner(AITOSModule):
                 symbol=candidate.symbol,
                 timestamp=timestamp,
                 features=features,
-                source_versions={"scanner": self.version},
+                source_versions={
+                    "scanner": self.version,
+                    "market_state": (
+                        str(candidate.market_snapshot_version)
+                        if candidate.market_snapshot_version is not None
+                        else "unknown"
+                    ),
+                },
                 snapshot_id=candidate.candidate_id,
             )
             result = await asyncio.to_thread(
@@ -2372,6 +2833,7 @@ class OpportunityScanner(AITOSModule):
                         "model_version": result.model_version,
                         "snapshot_id": candidate.candidate_id,
                         "trace_id": candidate.trace_id,
+                        "market_snapshot_version": candidate.market_snapshot_version,
                         "shadow_mode": True,
                         "execution_eligible": False,
                     },
@@ -2765,6 +3227,7 @@ class OpportunityScanner(AITOSModule):
         regime: str,
         score: float,
         reason: str,
+        market_snapshot_version: int | None = None,
     ) -> None:
         """Persist a rejected directional setup even when no candidate is emitted.
 
@@ -2785,6 +3248,7 @@ class OpportunityScanner(AITOSModule):
             regime=str(regime),
             scanned_at=_utc_now_iso(),
             trace_id=_ACTIVE_SCAN_TRACE_ID.get() or None,
+            market_snapshot_version=market_snapshot_version,
         )
         self.record_candidate_rejection(candidate, reason)
 
@@ -2808,6 +3272,7 @@ class OpportunityScanner(AITOSModule):
                         "composite_score": candidate.composite_score,
                         "regime": candidate.regime,
                         "candidate_id": candidate.candidate_id,
+                        "market_snapshot_version": candidate.market_snapshot_version,
                         **(
                             {
                                 "world_intelligence_shadow": dict(

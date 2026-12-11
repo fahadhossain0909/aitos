@@ -3,8 +3,14 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from aitos.eventbus.consumer_fencing import (
+    ConsumerLeaseLost,
+    RedisConsumerLease,
+    bind_consumer_lease,
+    reset_consumer_lease,
+)
 from aitos.intelligence.live_scanner import LiveScannerCache
-from aitos.market_data.contracts import MarketEventType, MarketSource
+from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
 from aitos.models.market import OrderBookSnapshot, TradeSide, TradeTick
 
 
@@ -18,9 +24,18 @@ class FakeBus:
         self.subscriptions = []
 
     async def subscribe(
-        self, topic, handler, group="default", start_id="$", live_only=False
+        self,
+        topic,
+        handler,
+        group="default",
+        start_id="$",
+        live_only=False,
+        concurrency_class="default",
+        single_active_group=False,
     ):
-        self.subscriptions.append((topic, group, handler, start_id, live_only))
+        self.subscriptions.append(
+            (topic, group, handler, start_id, live_only, single_active_group)
+        )
         return FakeSubscription()
 
 
@@ -62,6 +77,7 @@ async def test_initialize_subscribes_once_to_canonical_live_channels():
     assert topics == ["market.trade", "market.book.snapshot"]
     assert all(item[1] == "live-scanner-cache-v1" for item in bus.subscriptions)
     assert all(item[4] is True for item in bus.subscriptions)
+    assert all(item[5] is True for item in bus.subscriptions)
     await cache.shutdown()
 
 
@@ -413,3 +429,236 @@ def test_scanner_stage_trace_retains_the_source_market_event_identity():
     assert traces
     assert traces[-1]["trace_id"] == "md:BTCUSDT:trade-101"
     assert traces[-1]["event_id"] == "trade-101"
+
+
+@pytest.mark.asyncio
+async def test_live_cache_publishes_immutable_versioned_snapshot():
+    from dataclasses import FrozenInstanceError
+
+    cache = LiveScannerCache(None, ["BTCUSDT"], max_trades=10)
+    ts = datetime.now(timezone.utc)
+    trade = TradeTick("BTCUSDT", 1, 100.0, 2.0, TradeSide.BUY, False, ts)
+    book = OrderBookSnapshot("BTCUSDT", ((99.0, 5.0),), ((101.0, 4.0),), 7, ts)
+
+    await cache.accept_live_trade(trade)
+    first = cache.snapshot_immutable("BTCUSDT")
+    assert first is not None
+    assert first.version == 1
+    assert first.trades == (trade,)
+
+    await cache.accept_live_order_book(book)
+    second = cache.snapshot_immutable("BTCUSDT")
+    assert second is not None
+    assert second.version == 2
+    assert second.trades == (trade,)
+    assert second.order_book == book
+
+    with pytest.raises(FrozenInstanceError):
+        second.version = 3
+
+
+@pytest.mark.asyncio
+async def test_immutable_snapshot_detaches_and_freezes_nested_depth_payloads():
+    cache = LiveScannerCache(None, ["BTCUSDT"], max_trades=10)
+    ts = datetime.now(timezone.utc)
+    event_time_ms = int(ts.timestamp() * 1000)
+    depth_event = {
+        "event_time_ms": event_time_ms,
+        "reductions": [{"side": "bid", "price": 99.0, "quantity": 1.0}],
+    }
+    book = OrderBookSnapshot(
+        "BTCUSDT",
+        ((99.0, 5.0),),
+        ((101.0, 4.0),),
+        7,
+        ts,
+        depth_event=depth_event,
+    )
+
+    await cache.accept_live_order_book(book)
+    snapshot = cache.snapshot_immutable("BTCUSDT")
+    assert snapshot is not None
+    assert snapshot.order_book is not None
+    assert snapshot.order_book.depth_event is not None
+    assert snapshot.depth_event_history
+
+    with pytest.raises(TypeError):
+        snapshot.order_book.depth_event["sequence_gap"] = True
+    with pytest.raises(TypeError):
+        snapshot.order_book.depth_event["reductions"][0]["quantity"] = 999.0
+    with pytest.raises(TypeError):
+        snapshot.depth_event_history[0]["reductions"][0]["quantity"] = 999.0
+
+    # The caller-owned source object and canonical cache remain unchanged.
+    assert book.depth_event["reductions"][0]["quantity"] == 1.0
+    state = cache.snapshot("BTCUSDT")
+    assert state is not None
+    assert state.order_book is book
+    assert state.order_book.depth_event["reductions"][0]["quantity"] == 1.0
+
+
+@pytest.mark.asyncio
+async def test_immutable_snapshot_keeps_trace_identity_at_its_market_version():
+    cache = LiveScannerCache(None, ["BTCUSDT"], max_trades=10)
+    ts = datetime.now(timezone.utc)
+
+    def trade_event(trade_id, event_id, trace_id, event_time):
+        return MarketEvent(
+            event_type=MarketEventType.TRADE,
+            exchange="binance",
+            market="usd_m_futures",
+            symbol="BTCUSDT",
+            event_time=event_time,
+            payload={
+                "trade_id": trade_id,
+                "price": 100.0 + trade_id,
+                "quantity": 1.0,
+                "side": "BUY",
+                "is_buyer_maker": False,
+            },
+            source=MarketSource.WEBSOCKET,
+            event_id=event_id,
+            trace_id=trace_id,
+        )
+
+    first_event = trade_event(1, "trade-event-1", "trace-1", ts)
+    await cache._on_trade_event(first_event)
+    first_snapshot = cache.snapshot_immutable("BTCUSDT")
+    assert first_snapshot is not None
+    assert first_snapshot.last_trade_event_id == "trade-event-1"
+    assert first_snapshot.last_trade_trace_id == "trace-1"
+
+    second_event = trade_event(
+        2, "trade-event-2", "trace-2", ts + timedelta(milliseconds=1)
+    )
+    await cache._on_trade_event(second_event)
+    second_snapshot = cache.snapshot_immutable("BTCUSDT")
+    assert second_snapshot is not None
+    assert second_snapshot.last_trade_event_id == "trade-event-2"
+    assert second_snapshot.last_trade_trace_id == "trace-2"
+
+    # A later market event cannot rewrite the provenance of an earlier scan.
+    assert first_snapshot.last_trade_event_id == "trade-event-1"
+    assert first_snapshot.last_trade_trace_id == "trace-1"
+
+
+class _LeaseRedis:
+    def __init__(self):
+        self.values = {}
+        self.counters = {}
+
+    async def eval(self, script, numkeys, *args):
+        if "redis.call('exists'" in script:
+            lease_key, fence_key, owner, _ttl = args
+            if lease_key in self.values:
+                return 0
+            token = self.counters.get(fence_key, 0) + 1
+            self.counters[fence_key] = token
+            self.values[lease_key] = f"{owner}:{token}"
+            return token
+        if "redis.call('pexpire'" in script:
+            lease_key, value, _ttl = args
+            return int(self.values.get(lease_key) == value)
+        if "redis.call('del'" in script:
+            lease_key, value = args
+            if self.values.get(lease_key) == value:
+                del self.values[lease_key]
+                return 1
+            return 0
+        if "return 1 end" in script:
+            lease_key, value = args
+            return int(self.values.get(lease_key) == value)
+        raise AssertionError(f"unrecognized Redis Lua script: {script}")
+
+
+@pytest.mark.asyncio
+async def test_live_scanner_rejects_canonical_state_mutation_after_lease_loss():
+    redis = _LeaseRedis()
+    lease = RedisConsumerLease(
+        redis, "stream:market.trade", "live-scanner-cache-v1", "paper-process"
+    )
+    assert await lease.acquire()
+    context_token = bind_consumer_lease(lease)
+    cache = LiveScannerCache(FakeBus(), ["BTCUSDT"], max_trades=10)
+    timestamp = datetime.now(timezone.utc)
+    trade = TradeTick("BTCUSDT", 1, 100.0, 2.0, TradeSide.BUY, False, timestamp)
+
+    try:
+        redis.values.pop(lease.lease_key)  # Simulate lease expiry before mutation.
+        with pytest.raises(ConsumerLeaseLost):
+            await cache._on_trade_event(trade_event(trade))
+        state = cache.snapshot("BTCUSDT")
+        assert state is not None
+        assert list(state.trades) == []
+        assert state.version == 0
+
+        book = OrderBookSnapshot(
+            "BTCUSDT", ((99.0, 5.0),), ((101.0, 4.0),), 7, timestamp
+        )
+        with pytest.raises(ConsumerLeaseLost):
+            await cache._on_book_event(book_event(book))
+        assert state.order_book is None
+        assert state.version == 0
+    finally:
+        reset_consumer_lease(context_token)
+        await lease.release()
+
+
+@pytest.mark.asyncio
+async def test_live_state_handlers_check_consumer_fence_once_per_mutation(monkeypatch):
+    import aitos.intelligence.live_scanner as live_scanner
+
+    checks = []
+
+    async def count_fence_checks():
+        checks.append("checked")
+
+    monkeypatch.setattr(
+        live_scanner, "assert_current_consumer_fence", count_fence_checks
+    )
+    cache = LiveScannerCache(None, ["BTCUSDT"])
+    now = datetime.now(timezone.utc)
+    trade = TradeTick("BTCUSDT", 9001, 90_000.0, 0.01, TradeSide.BUY, False, now)
+    book = OrderBookSnapshot(
+        "BTCUSDT", ((89_999.0, 1.0),), ((90_001.0, 1.0),), 9001, now
+    )
+
+    await cache.accept_live_trade(trade)
+    assert len(checks) == 1
+    await cache.accept_live_order_book(book)
+    assert len(checks) == 2
+
+
+@pytest.mark.asyncio
+async def test_live_scanner_shutdown_awaits_cancelled_subscription_tasks():
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def blocked_consumer():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    task = asyncio.create_task(blocked_consumer())
+    await started.wait()
+
+    class _TaskSubscription:
+        _task = task
+
+        @staticmethod
+        def cancel():
+            task.cancel()
+
+    cache = LiveScannerCache(None, ["BTCUSDT"])
+    cache._subscriptions = [_TaskSubscription()]
+    cache._initialized = True
+
+    await cache.shutdown()
+
+    assert cancelled.is_set()
+    assert task.done()
+    assert cache._subscriptions == []
+    assert cache._initialized is False

@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import cProfile
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from paper_runtime_acceptance import evaluate  # noqa: E402
+from paper_runtime_acceptance import (  # noqa: E402
+    _cpu_profile_summary,
+    _runtime_callgraph_summary,
+    _scanner_worker_cpu_profile_summary,
+    _stack_summary,
+    evaluate,
+)
 
 
 def _healthy_payload():
@@ -26,15 +33,61 @@ def _healthy_payload():
                             "abnormal_close_count": 1,
                             "successful_handshakes": 100,
                             "max_ping_rtt_ms": 100,
+                            "e2e_receive_percentiles": {
+                                "source_age_ms": {
+                                    "count": 100,
+                                    "p50": 15,
+                                    "p95": 30,
+                                    "p99": 40,
+                                    "max": 60,
+                                },
+                                "receive_wait_ms": {
+                                    "count": 100,
+                                    "p50": 1,
+                                    "p95": 3,
+                                    "p99": 5,
+                                    "max": 8,
+                                },
+                            },
                         },
                     },
                     "canonical_persistence": {
-                        "queue_wait": {"p95_ms": 20},
-                        "batch_write": {"p95_ms": 100},
+                        "queue_wait": {
+                            "count": 1,
+                            "p50_ms": 10,
+                            "p95_ms": 20,
+                            "p99_ms": 30,
+                            "max_ms": 40,
+                        },
+                        "batch_write": {
+                            "count": 1,
+                            "p50_ms": 50,
+                            "p95_ms": 100,
+                            "p99_ms": 150,
+                            "max_ms": 200,
+                        },
                         "table_write_latency": {
-                            "market_event_versions": {"p95_ms": 20},
-                            "trade_ticks": {"p95_ms": 20},
-                            "order_book_snapshots": {"p95_ms": 20},
+                            "market_event_versions": {
+                                "count": 1,
+                                "p50_ms": 10,
+                                "p95_ms": 20,
+                                "p99_ms": 30,
+                                "max_ms": 40,
+                            },
+                            "trade_ticks": {
+                                "count": 1,
+                                "p50_ms": 10,
+                                "p95_ms": 20,
+                                "p99_ms": 30,
+                                "max_ms": 40,
+                            },
+                            "order_book_snapshots": {
+                                "count": 1,
+                                "p50_ms": 10,
+                                "p95_ms": 20,
+                                "p99_ms": 30,
+                                "max_ms": 40,
+                            },
                         },
                     },
                 },
@@ -42,7 +95,15 @@ def _healthy_payload():
             {
                 "module_id": "market-os-persistence",
                 "details": {
-                    "table_write_latency": {"live_analytics_events": {"p95_ms": 20}}
+                    "table_write_latency": {
+                        "live_analytics_events": {
+                            "count": 1,
+                            "p50_ms": 10,
+                            "p95_ms": 20,
+                            "p99_ms": 30,
+                            "max_ms": 40,
+                        }
+                    }
                 },
             },
             {
@@ -51,16 +112,54 @@ def _healthy_payload():
                     "consumed_events": 1000,
                     "acked_events": 1000,
                     "consumer": {
-                        "read_latency": {"p95": 10},
-                        "handler_latency": {"p95": 20},
-                        "ack_latency": {"p95": 10},
+                        "read_latency": {
+                            "count": 1,
+                            "p50": 5,
+                            "p95": 10,
+                            "p99": 15,
+                            "max": 20,
+                        },
+                        "handler_latency": {
+                            "count": 1,
+                            "p50": 10,
+                            "p95": 20,
+                            "p99": 30,
+                            "max": 40,
+                        },
+                        "ack_latency": {
+                            "count": 1,
+                            "p50": 5,
+                            "p95": 10,
+                            "p99": 15,
+                            "max": 20,
+                        },
                         "batch_size": {"p95": 10},
                     },
                     "publisher": {
-                        "total_latency": {"p95": 20},
-                        "redis_execute_latency": {"p95": 20},
+                        "total_latency": {
+                            "count": 1,
+                            "p50": 10,
+                            "p95": 20,
+                            "p99": 30,
+                            "max": 40,
+                        },
+                        "redis_execute_latency": {
+                            "count": 1,
+                            "p50": 10,
+                            "p95": 20,
+                            "p99": 30,
+                            "max": 40,
+                        },
                     },
-                    "runtime_contention": {"event_loop": {"p95_ms": 20, "p99_ms": 50}},
+                    "runtime_contention": {
+                        "event_loop": {
+                            "count": 1,
+                            "p50_ms": 10,
+                            "p95_ms": 20,
+                            "p99_ms": 50,
+                            "max_ms": 60,
+                        }
+                    },
                     "market_data_e2e": {
                         "event_loop": {"max_lag_ms": 50},
                         "recent_traces": [
@@ -108,6 +207,108 @@ def test_acceptance_gate_passes_with_fresh_stable_market_data(monkeypatch):
         _redis_groups(),
     )
     assert blockers == []
+
+
+def test_acceptance_blocks_missing_p99_in_latency_distribution():
+    health = _healthy_payload()
+    queue_wait = health["modules"][0]["details"]["canonical_persistence"]["queue_wait"]
+    del queue_wait["p99_ms"]
+
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+    )
+
+    assert any(
+        "canonical persistence queue latency distribution is missing p99_ms" in item
+        for item in blockers
+    )
+
+
+def test_acceptance_requires_synchronized_host_clock_for_exchange_age():
+    blockers, _ = evaluate(
+        _healthy_payload(),
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        require_ntp_sync=True,
+        ntp_synchronized="no",
+    )
+
+    assert any("host NTP synchronization is not confirmed" in item for item in blockers)
+
+
+def test_acceptance_requires_exchange_websocket_receive_percentiles():
+    health = _healthy_payload()
+    del health["modules"][0]["details"]["canonical_market_data"]["transport"][
+        "e2e_receive_percentiles"
+    ]
+
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        require_ws_receive_telemetry=True,
+    )
+
+    assert any(
+        "missing Binance websocket receive-stage telemetry" in item for item in blockers
+    )
+
+
+def test_acceptance_blocks_missing_clickhouse_server_query_log_correlation():
+    blockers, _ = evaluate(
+        _healthy_payload(),
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        require_clickhouse_server_latency=True,
+    )
+
+    assert any("missing ClickHouse server-side" in item for item in blockers)
+
+
+def test_acceptance_requires_query_id_async_insert_and_flush_latency_distributions():
+    health = _healthy_payload()
+    persistence = health["modules"][0]["details"]["canonical_persistence"]
+    latency = {
+        "count": 1,
+        "p50_ms": 4.5,
+        "p95_ms": 4.5,
+        "p99_ms": 4.5,
+        "max_ms": 4.5,
+    }
+    persistence["server_latency_snapshot"] = {
+        "trade_ticks": {
+            "status": "correlated",
+            "async_insert_rows": [{"query_id": "query-1", "flush_query_id": "flush-1"}],
+            "flush_query_rows": [{"query_id": "flush-1", "query_duration_ms": 1.25}],
+            "source_query_latency": latency,
+            "flush_query_latency": {
+                "count": 1,
+                "p50_ms": 1.25,
+                "p95_ms": 1.25,
+                "p99_ms": 1.25,
+                "max_ms": 1.25,
+            },
+        }
+    }
+
+    blockers, notes = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        require_clickhouse_server_latency=True,
+    )
+
+    assert blockers == []
+    assert any(
+        "ClickHouse server query/async-insert/flush latency" in item for item in notes
+    )
 
 
 def test_acceptance_gate_fails_when_scanner_uses_rest_and_is_stale(monkeypatch):
@@ -264,3 +465,120 @@ def test_acceptance_gate_rejects_slow_consumer_ack_and_unacked_backlog(monkeypat
     )
     assert any("EventBus durable ACK p95" in item for item in blockers)
     assert any("consumed-but-unacked events 20" in item for item in blockers)
+
+
+def test_acceptance_requires_stall_stack_when_event_loop_lag_is_high(monkeypatch):
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
+    health = _healthy_payload()
+    health["modules"][2]["details"]["market_data_e2e"]["event_loop"][
+        "max_lag_ms"
+    ] = 2500
+
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        stack_summary={"sample_count": 0, "current_thread_top_frames": []},
+    )
+
+    assert any("no faulthandler stall-stack samples" in item for item in blockers)
+
+
+def test_scanner_worker_cpu_profile_summary_merges_process_samples(tmp_path):
+    def profiled_worker_work():
+        return sum(range(10_000))
+
+    for sequence in (1, 2):
+        profiler = cProfile.Profile()
+        profiler.runcall(profiled_worker_work)
+        profiler.dump_stats(
+            str(tmp_path / f"scanner-worker-1234-{sequence:03d}.pstats")
+        )
+
+    report = _scanner_worker_cpu_profile_summary(tmp_path, limit=5)
+
+    assert report["sample_count"] == 2
+    assert report["worker_process_count"] == 1
+    assert any(
+        item["function"] == "profiled_worker_work" for item in report["top_functions"]
+    )
+
+
+def test_runtime_callgraph_summary_reports_dynamic_edges_and_capture_window(tmp_path):
+    path = tmp_path / "runtime-callgraph.json"
+    path.write_text(
+        json.dumps(
+            {
+                "snapshot": True,
+                "unique_edge_count": 2,
+                "call_count": 12,
+                "capture_duration_seconds": 30.0,
+                "dropped_edge_count": 0,
+                "edges": [
+                    {
+                        "caller": "scanner.scan",
+                        "callee": "features.compute",
+                        "calls": 8,
+                    },
+                    {"caller": "features.compute", "callee": "amt.analyze", "calls": 4},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    report = _runtime_callgraph_summary(path)
+
+    assert report["snapshot"] is True
+    assert report["unique_edge_count"] == 2
+    assert report["call_count"] == 12
+    assert report["capture_duration_seconds"] == 30.0
+    assert report["top_edges"][0]["calls"] == 8
+
+
+def test_stack_summary_extracts_current_event_loop_frames(tmp_path):
+    runtime_log = tmp_path / "paper-runtime.log"
+    runtime_log.write_text(
+        "Timeout (0:00:05)!\n"
+        "Thread 0x0000000000000001 (most recent call first):\n"
+        '  File "/app/aitos/eventbus/consumer.py", line 41, in wait_for_event\n'
+        "Current thread 0x0000000000000002 (most recent call first):\n"
+        '  File "/app/aitos/intelligence/scanner.py", line 177, in _scan_symbol_impl\n'
+        '  File "/app/aitos/intelligence/scanner.py", line 220, in build_features\n',
+        encoding="utf-8",
+    )
+
+    summary = _stack_summary(runtime_log)
+
+    assert summary["sample_count"] == 1
+    assert summary["current_thread_top_frames"] == [
+        {
+            "frame": "/app/aitos/intelligence/scanner.py:177:_scan_symbol_impl",
+            "count": 1,
+        },
+        {
+            "frame": "/app/aitos/intelligence/scanner.py:220:build_features",
+            "count": 1,
+        },
+    ]
+
+
+def test_cpu_profile_summary_reports_function_level_cpu_cost(tmp_path):
+    profile_path = tmp_path / "runtime.prof"
+
+    def profiled_work():
+        return sum(range(10_000))
+
+    profiler = cProfile.Profile()
+    profiler.runcall(profiled_work)
+    profiler.dump_stats(str(profile_path))
+
+    report = _cpu_profile_summary(profile_path, limit=5)
+
+    assert report["total_calls"] > 0
+    assert report["primitive_calls"] > 0
+    assert report["total_cpu_seconds"] >= 0
+    assert report["scope"].startswith("main runtime thread")
+    assert report["top_functions"]
+    assert any(item["function"] == "profiled_work" for item in report["top_functions"])

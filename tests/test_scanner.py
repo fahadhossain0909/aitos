@@ -1,7 +1,8 @@
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,11 +12,18 @@ from aitos.intelligence.htf_cache import timeframe_delta
 from aitos.intelligence.scanner import (
     OpportunityScanner,
     ScanCandidate,
+    _source_time_alignment,
     determine_direction,
     higher_timeframe_alignment,
     resolve_higher_timeframe,
 )
-from aitos.models.market import FundingRate, Kline, OpenInterest, OrderBookSnapshot
+from aitos.models.market import (
+    FundingRate,
+    Kline,
+    OpenInterest,
+    OrderBookSnapshot,
+    TradeTick,
+)
 from aitos.models.trade import TradeSide
 from aitos.risk.models import PortfolioState
 from aitos.trading.lifecycle import TradeLifecycle
@@ -680,3 +688,482 @@ async def test_iter_candidate_batches_records_timeout_and_queue_latency(event_bu
     assert runtime["semaphore_wait"]["count"] == 1
     assert runtime["batch_execution"]["count"] == 1
     await scanner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_financial_ml_consumer_waits_for_durable_work_before_return():
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from aitos.market_data.contracts import MarketSource
+
+    scanner = object.__new__(OpportunityScanner)
+    scanner._symbols = {"BTCUSDT"}
+    scanner._financial_ml_events_processed = 0
+    scanner._financial_ml_event_errors = 0
+    processed = threading.Event()
+
+    def slow_analytics(_work_item):
+        time.sleep(0.1)
+        processed.set()
+
+    scanner._process_live_trade_analytics = slow_analytics
+    event = SimpleNamespace(
+        market_type="futures",
+        source=MarketSource.WEBSOCKET,
+        symbol="BTCUSDT",
+        event_time=NOW,
+        event_id="BTCUSDT:1",
+        payload={
+            "trade_id": 1,
+            "price": 100.0,
+            "quantity": 0.5,
+            "side": "BUY",
+            "is_buyer_maker": False,
+        },
+    )
+
+    started = time.perf_counter()
+    await scanner._handle_financial_ml_market_event(event)
+    elapsed = time.perf_counter() - started
+
+    assert elapsed >= 0.09
+    assert processed.is_set()
+    assert scanner._financial_ml_events_processed == 1
+    assert scanner._financial_ml_event_errors == 0
+
+
+@pytest.mark.asyncio
+async def test_direct_live_trade_callback_does_not_run_research_persistence():
+    from aitos.models.market import TradeTick
+
+    scanner = OpportunityScanner(
+        event_bus=None,
+        exchange=FakeScannerExchange(),
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+        footprint_tick_sizes={"BTCUSDT": 0.01},
+    )
+
+    def forbidden_analytics(_work_item):
+        raise AssertionError("research persistence must use the durable consumer")
+
+    scanner._process_live_trade_analytics = forbidden_analytics
+    trade = TradeTick(
+        symbol="BTCUSDT",
+        trade_id=1,
+        price=100.0,
+        quantity=0.5,
+        side=TradeSide.BUY,
+        is_buyer_maker=False,
+        timestamp=datetime.now(timezone.utc),
+    )
+    await scanner.accept_live_trade(trade)
+
+    state = scanner._live_cache.snapshot("BTCUSDT")
+    assert state is not None
+    assert state.trades[-1] == trade
+
+
+@pytest.mark.asyncio
+async def test_scanner_fetches_independent_rest_fallbacks_concurrently(event_bus):
+    class ConcurrentFallbackExchange(FakeScannerExchange):
+        def __init__(self):
+            super().__init__()
+            self.active_fallbacks = 0
+            self.max_active_fallbacks = 0
+
+        async def _fallback_wait(self):
+            self.active_fallbacks += 1
+            self.max_active_fallbacks = max(
+                self.max_active_fallbacks, self.active_fallbacks
+            )
+            try:
+                await asyncio.sleep(0.05)
+            finally:
+                self.active_fallbacks -= 1
+
+        async def fetch_recent_trades(self, symbol, limit=500):
+            await self._fallback_wait()
+            return []
+
+        async def fetch_order_book(self, symbol, limit=50):
+            await self._fallback_wait()
+            return await super().fetch_order_book(symbol, limit)
+
+    exchange = ConcurrentFallbackExchange()
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=exchange,
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+        footprint_tick_sizes={"BTCUSDT": 0.01},
+    )
+    await scanner.initialize({})
+    await scanner.scan_symbol("BTCUSDT")
+
+    assert exchange.max_active_fallbacks == 2
+    await scanner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from aitos.intelligence import scanner as scanner_module
+
+    scanner = OpportunityScanner(
+        event_bus=None,
+        exchange=None,
+        symbols=[],
+    )
+    calls = []
+
+    async def fake_run_scanner_cpu(function, *args):
+        calls.append((function, args))
+        return (f"bundle-{len(calls)}",)
+
+    monkeypatch.setattr(scanner_module, "run_scanner_cpu", fake_run_scanner_cpu)
+    candle = SimpleNamespace(
+        open_time=1,
+        close_time=2,
+        open=100.0,
+        high=102.0,
+        low=99.0,
+        close=101.0,
+        volume=10.0,
+    )
+    trade = SimpleNamespace(
+        trade_id=1,
+        timestamp=NOW,
+        price=101.0,
+        quantity=0.5,
+        side=TradeSide.BUY,
+        is_buyer_maker=False,
+    )
+    book = SimpleNamespace(
+        last_update_id=10,
+        timestamp=NOW,
+        bids=((100.0, 2.0),),
+        asks=((101.0, 1.0),),
+    )
+    flow = SimpleNamespace(
+        delta=0.5,
+        cvd=0.5,
+        buy_ratio=1.0,
+        aggression=1.0,
+        vwap=101.0,
+        bias_score=10.0,
+    )
+
+    first = await scanner._compute_feature_bundle(
+        "BTCUSDT", [candle], [trade], book, 0.01, flow, "websocket_live_state"
+    )
+    second = await scanner._compute_feature_bundle(
+        "BTCUSDT", [candle], [trade], book, 0.01, flow, "websocket_live_state"
+    )
+    assert first == second
+    assert len(calls) == 1
+
+    changed_trade = SimpleNamespace(
+        trade_id=2,
+        timestamp=NOW,
+        price=101.1,
+        quantity=0.25,
+        side=TradeSide.BUY,
+        is_buyer_maker=False,
+    )
+    await scanner._compute_feature_bundle(
+        "BTCUSDT",
+        [candle],
+        [trade, changed_trade],
+        book,
+        0.01,
+        flow,
+        "websocket_live_state",
+    )
+    assert len(calls) == 2
+
+    changed_book = SimpleNamespace(
+        last_update_id=11,
+        timestamp=NOW,
+        bids=((100.0, 3.0),),
+        asks=((101.0, 1.0),),
+    )
+    await scanner._compute_feature_bundle(
+        "BTCUSDT",
+        [candle],
+        [trade, changed_trade],
+        changed_book,
+        0.01,
+        flow,
+        "websocket_live_state",
+    )
+    changed_candle = SimpleNamespace(
+        open_time=1,
+        close_time=2,
+        open=100.0,
+        high=102.0,
+        low=99.0,
+        close=101.2,
+        volume=10.0,
+    )
+    await scanner._compute_feature_bundle(
+        "BTCUSDT",
+        [changed_candle],
+        [trade, changed_trade],
+        changed_book,
+        0.01,
+        flow,
+        "websocket_live_state",
+    )
+    assert len(calls) == 4
+
+    # AMT's previous session profile is also a calculation input. Changing it
+    # must invalidate an otherwise identical live market snapshot.
+    from aitos.intelligence.amt.volume_profile import VolumeProfile
+
+    scanner._last_amt_profile["BTCUSDT"] = VolumeProfile(
+        bins=((100.0, 1.0),),
+        poc=100.0,
+        vah=100.0,
+        val=100.0,
+        high=100.0,
+        low=100.0,
+        total_volume=1.0,
+        value_area_volume=1.0,
+        value_area_pct=0.7,
+    )
+    await scanner._compute_feature_bundle(
+        "BTCUSDT",
+        [changed_candle],
+        [trade, changed_trade],
+        changed_book,
+        0.01,
+        flow,
+        "websocket_live_state",
+    )
+    scanner._last_amt_profile["BTCUSDT"] = VolumeProfile(
+        bins=((101.0, 2.0),),
+        poc=101.0,
+        vah=101.0,
+        val=101.0,
+        high=101.0,
+        low=101.0,
+        total_volume=2.0,
+        value_area_volume=2.0,
+        value_area_pct=0.7,
+    )
+    await scanner._compute_feature_bundle(
+        "BTCUSDT",
+        [changed_candle],
+        [trade, changed_trade],
+        changed_book,
+        0.01,
+        flow,
+        "websocket_live_state",
+    )
+    assert len(calls) == 6
+
+    # REST recovery data is never promoted into the live snapshot cache.
+    await scanner._compute_feature_bundle(
+        "BTCUSDT", [candle], [trade], book, 0.01, flow, "rest_fallback"
+    )
+    await scanner._compute_feature_bundle(
+        "BTCUSDT", [candle], [trade], book, 0.01, flow, "rest_fallback"
+    )
+    assert len(calls) == 8
+    assert scanner._scan_runtime_snapshot()["feature_bundle_cache"] == {
+        "entries": 1,
+        "hits": 1,
+        "misses": 6,
+    }
+
+
+@pytest.mark.asyncio
+async def test_scanner_initializes_durable_financial_ml_consumer(event_bus):
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+        footprint_tick_sizes={"BTCUSDT": 0.01},
+    )
+    await scanner.initialize({})
+
+    subscription = scanner._financial_ml_subscription
+    assert subscription is not None
+    assert subscription.group == "scanner-financial-ml-v1"
+    assert scanner.background_work_snapshot()["financial_ml_consumer"]["active"]
+
+    await scanner.shutdown()
+    assert scanner._financial_ml_subscription is None
+
+
+def test_live_market_data_uses_exchange_source_age_not_receive_time():
+    scanner = OpportunityScanner(
+        event_bus=None,
+        exchange=None,
+        symbols=["BTCUSDT"],
+        live_state_stale_seconds=1.0,
+    )
+    state = scanner._live_cache._cache("BTCUSDT")
+    received_at = datetime.now(timezone.utc)
+    stale_source_at = received_at - timedelta(seconds=5)
+    trade = TradeTick(
+        "BTCUSDT",
+        1,
+        100.0,
+        1.0,
+        TradeSide.BUY,
+        False,
+        stale_source_at,
+    )
+    book = OrderBookSnapshot(
+        "BTCUSDT",
+        ((99.0, 2.0),),
+        ((101.0, 2.0),),
+        7,
+        stale_source_at,
+    )
+    state.trades.append(trade)
+    state.order_book = book
+    state.last_trade_at = received_at
+    state.last_book_at = received_at
+    state.last_trade_source_at = stale_source_at
+    state.last_book_source_at = stale_source_at
+
+    trades, live_book, trade_fresh, book_fresh, flow = scanner._live_market_data(
+        "BTCUSDT"
+    )
+
+    assert trades == []
+    assert live_book is None
+    assert not trade_fresh
+    assert not book_fresh
+    assert flow is None
+
+
+@pytest.mark.asyncio
+async def test_scan_uses_one_immutable_snapshot_even_if_live_cache_advances():
+    scanner = OpportunityScanner(
+        event_bus=None,
+        exchange=None,
+        symbols=["BTCUSDT"],
+        live_state_stale_seconds=30.0,
+    )
+    now = datetime.now(timezone.utc)
+    first = TradeTick("BTCUSDT", 1, 100.0, 1.0, TradeSide.BUY, False, now)
+    second = TradeTick("BTCUSDT", 2, 101.0, 1.0, TradeSide.SELL, True, now)
+    await scanner._live_cache.accept_live_trade(first)
+    snapshot = scanner._live_cache.snapshot_immutable("BTCUSDT")
+    await scanner._live_cache.accept_live_trade(second)
+
+    trades, _, trade_fresh, _, _ = scanner._live_market_data("BTCUSDT", snapshot)
+
+    assert trade_fresh
+    assert trades == [first]
+    assert snapshot is not None
+    assert snapshot.version == 1
+    assert scanner._live_cache.snapshot_immutable("BTCUSDT").version == 2
+
+
+def test_scanner_reports_kline_to_live_source_time_skew():
+    kline_close = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
+    snapshot = SimpleNamespace(
+        last_trade_source_at=kline_close + timedelta(milliseconds=125),
+        last_book_source_at=kline_close - timedelta(milliseconds=250),
+    )
+
+    alignment = _source_time_alignment(
+        SimpleNamespace(close_time=kline_close), snapshot
+    )
+
+    assert alignment["kline_source_at"] == kline_close.isoformat()
+    assert alignment["kline_trade_source_skew_ms"] == 125.0
+    assert alignment["kline_book_source_skew_ms"] == 250.0
+    assert alignment["alignment_status"] == "source_times_available"
+
+
+def test_scanner_marks_missing_kline_source_time():
+    alignment = _source_time_alignment(SimpleNamespace(), None)
+
+    assert alignment == {
+        "kline_source_at": None,
+        "kline_trade_source_skew_ms": None,
+        "kline_book_source_skew_ms": None,
+        "alignment_status": "missing_kline_source_time",
+    }
+
+
+@pytest.mark.parametrize(
+    ("structure", "flow", "bias", "event", "expected"),
+    [
+        ("bullish_bos", 6.5, None, None, TradeSide.LONG),
+        ("bullish_bos", 6.499, None, None, None),
+        ("bearish_bos", 3.5, None, None, TradeSide.SHORT),
+        ("bearish_bos", 3.501, None, None, None),
+        ("none", 6.5, "bearish", None, None),
+        ("none", 6.5, "bullish", None, TradeSide.LONG),
+        ("bullish_bos", 6.5, "bearish", "choch", TradeSide.LONG),
+        ("bearish_bos", 3.5, "bullish", "choch", TradeSide.SHORT),
+        ("bullish_bos", 6.499, "bearish", "choch", None),
+    ],
+)
+def test_direction_gate_discrete_replay_matches_golden(
+    structure, flow, bias, event, expected
+):
+    assert (
+        determine_direction(
+            structure,
+            flow,
+            structure_bias=bias,
+            structure_event=event,
+        )
+        is expected
+    )
+
+
+def test_liquidity_depth_gate_exact_threshold_and_reason_replay():
+    from aitos.intelligence.scanner import entry_liquidity_depth_rejection
+
+    below_floor = entry_liquidity_depth_rejection(
+        direction=TradeSide.LONG,
+        liquidity_quality=4.999,
+        depth_analysis={"ofi_available": False},
+        min_liquidity_quality=5.0,
+    )
+    assert below_floor is not None
+    assert below_floor[0] == "liquidity_quality_below_floor"
+
+    exact_cancel_limit = entry_liquidity_depth_rejection(
+        direction=TradeSide.LONG,
+        liquidity_quality=5.0,
+        depth_analysis={
+            "ofi_available": True,
+            "bid_inferred_cancel_pressure": 0.6,
+            "ofi_confidence": 1.0,
+            "freshness_ms": 100.0,
+        },
+        min_liquidity_quality=5.0,
+        max_directional_cancel_pressure=0.6,
+    )
+    assert exact_cancel_limit is None
+
+    above_cancel_limit = entry_liquidity_depth_rejection(
+        direction=TradeSide.LONG,
+        liquidity_quality=5.0,
+        depth_analysis={
+            "ofi_available": True,
+            "bid_inferred_cancel_pressure": 0.600001,
+            "ofi_confidence": 1.0,
+            "freshness_ms": 100.0,
+        },
+        min_liquidity_quality=5.0,
+        max_directional_cancel_pressure=0.6,
+    )
+    assert above_cancel_limit is not None
+    assert above_cancel_limit[0] == "directional_cancel_pressure_too_high"

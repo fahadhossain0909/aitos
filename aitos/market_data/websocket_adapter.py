@@ -8,6 +8,7 @@ import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timezone
+from math import ceil
 from typing import Any
 
 import websockets
@@ -18,6 +19,7 @@ from .adapter import CanonicalMarketDataAdapter
 from .contracts import MarketEvent
 
 logger = get_logger("aitos.market_data.websocket")
+RECONNECT_STABLE_SECONDS = 30.0
 Connect = Callable[[str], Awaitable[Any]]
 ParserResult = MarketEvent | list[MarketEvent] | None
 
@@ -80,9 +82,35 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
         reconnect_attempts = 0
         decode_samples_ms: deque[float] = deque(maxlen=512)
         parser_samples_ms: deque[float] = deque(maxlen=512)
+        stream_key = getattr(parser, "__name__", "stream")
+        telemetry = getattr(self, "_canonical_stream_recovery", None)
+        if telemetry is None:
+            telemetry = {}
+            self._canonical_stream_recovery = telemetry
+        state = telemetry.setdefault(
+            stream_key,
+            {
+                "connection_attempts": 0,
+                "connection_failures_before_first_event": 0,
+                "reconnects": 0,
+                "ever_received_event": False,
+                "recovery_count": 0,
+                "last_recovery_seconds": None,
+                "recovery_samples_seconds": [],
+                "sequence_resync_successes": 0,
+                "sequence_resync_after_reconnect_successes": 0,
+                "sequence_resync_failures": 0,
+                "sequence_resync_pending": stream_key == "_parse_book",
+                "sequence_gap_reconnects": 0,
+                "sequence_duplicates": 0,
+                "last_book_sequence": None,
+                "last_disconnect_at": None,
+            },
+        )
         while True:
             heartbeat_task: asyncio.Task | None = None
             lifetime_task: asyncio.Task | None = None
+            connected_at: float | None = None
             try:
                 logger.info(
                     "opening canonical websocket",
@@ -93,8 +121,13 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                         }
                     },
                 )
+                state["connection_attempts"] = int(state["connection_attempts"]) + 1
                 async with self._connect(self.websocket_url) as ws:
+                    connected_at = time.monotonic()
                     await ws.send(json.dumps(subscribe_message))
+                    if stream_key == "_parse_book":
+                        state["sequence_resync_pending"] = True
+                        state["last_book_sequence"] = None
                     logger.info(
                         "canonical websocket subscription sent",
                         extra={
@@ -111,7 +144,6 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                         heartbeat_task = asyncio.create_task(self._heartbeat(ws))
                     if self.max_connection_lifetime_seconds is not None:
                         lifetime_task = asyncio.create_task(self._lifetime_guard(ws))
-                    backoff = 1.0
                     async for raw in ws:
                         # OKX uses text control frames such as "pong". They
                         # are transport/control messages, not market events.
@@ -158,15 +190,104 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                                 )
                         if parsed is None:
                             continue
-                        if isinstance(parsed, list):
-                            for event in parsed:
-                                yield event
-                        else:
-                            yield parsed
+                        events = parsed if isinstance(parsed, list) else [parsed]
+                        publishable = []
+                        for event in events:
+                            if stream_key == "_parse_book":
+                                event_kind = event.event_type.value
+                                if state.get("sequence_resync_pending"):
+                                    if event_kind != "book_snapshot":
+                                        state["sequence_resync_failures"] = (
+                                            int(state["sequence_resync_failures"]) + 1
+                                        )
+                                        continue
+                                    state["sequence_resync_pending"] = False
+                                    state["sequence_resync_successes"] = (
+                                        int(state["sequence_resync_successes"]) + 1
+                                    )
+                                    if state.get("ever_received_event"):
+                                        state[
+                                            "sequence_resync_after_reconnect_successes"
+                                        ] = (
+                                            int(
+                                                state[
+                                                    "sequence_resync_after_reconnect_successes"
+                                                ]
+                                            )
+                                            + 1
+                                        )
+                                    state["last_book_sequence"] = event.sequence
+                                elif event_kind == "book_snapshot":
+                                    state["last_book_sequence"] = event.sequence
+                                elif event_kind == "book_delta":
+                                    last_sequence = state.get("last_book_sequence")
+                                    previous_sequence = event.payload.get(
+                                        "previous_update_id"
+                                    )
+                                    if (
+                                        previous_sequence is not None
+                                        and last_sequence is not None
+                                        and int(previous_sequence) != int(last_sequence)
+                                    ):
+                                        state["sequence_gap_reconnects"] = (
+                                            int(state["sequence_gap_reconnects"]) + 1
+                                        )
+                                        state["sequence_resync_pending"] = True
+                                        state["last_book_sequence"] = None
+                                        raise RuntimeError(
+                                            f"order-book sequence gap: expected previous {last_sequence}, got {previous_sequence}"
+                                        )
+                                    if (
+                                        event.sequence is not None
+                                        and last_sequence is not None
+                                        and int(event.sequence) <= int(last_sequence)
+                                    ):
+                                        state["sequence_duplicates"] = (
+                                            int(state["sequence_duplicates"]) + 1
+                                        )
+                                        continue
+                                    state["last_book_sequence"] = event.sequence
+                            publishable.append(event)
+                        if not publishable:
+                            continue
+                        pending_since = state.get("last_disconnect_monotonic")
+                        if isinstance(pending_since, (int, float)):
+                            recovery_seconds = max(
+                                0.0, time.monotonic() - pending_since
+                            )
+                            samples = state.setdefault("recovery_samples_seconds", [])
+                            samples.append(recovery_seconds)
+                            del samples[:-128]
+                            state["recovery_count"] = int(state["recovery_count"]) + 1
+                            state["last_recovery_seconds"] = round(recovery_seconds, 4)
+                            state["last_recovery_at"] = time.time()
+                            state["last_disconnect_monotonic"] = None
+                        for event in publishable:
+                            state["ever_received_event"] = True
+                            yield event
+                    # A clean WebSocket close ends async iteration without an
+                    # exception. Treat it as a disconnect so reconnects cannot
+                    # spin in a tight loop without backoff.
+                    raise ConnectionError("canonical websocket stream closed")
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 reconnect_attempts += 1
+                if state.get("ever_received_event"):
+                    state["reconnects"] = int(state["reconnects"]) + 1
+                    state["last_disconnect_monotonic"] = time.monotonic()
+                    state["last_disconnect_at"] = time.time()
+                else:
+                    state["connection_failures_before_first_event"] = (
+                        int(state["connection_failures_before_first_event"]) + 1
+                    )
+                if stream_key == "_parse_book":
+                    state["sequence_resync_pending"] = True
+                if (
+                    connected_at is not None
+                    and time.monotonic() - connected_at >= RECONNECT_STABLE_SECONDS
+                ):
+                    backoff = 1.0
                 logger.warning(
                     "canonical websocket disconnected; reconnecting",
                     extra={
@@ -196,15 +317,68 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                 if tasks:
                     await asyncio.gather(*tasks, return_exceptions=True)
 
+    def forensics_snapshot(self) -> dict[str, Any]:
+        """Return bounded per-stream reconnect and sequence-resync evidence."""
+        streams = getattr(self, "_canonical_stream_recovery", {})
+        snapshots = {}
+        for name, state in streams.items():
+            values = sorted(
+                float(value) for value in state.get("recovery_samples_seconds", [])
+            )
+
+            def percentile(fraction: float) -> float | None:
+                if not values:
+                    return None
+                index = min(len(values) - 1, max(0, ceil(len(values) * fraction) - 1))
+                return round(values[index], 4)
+
+            snapshot = {
+                key: (list(value) if isinstance(value, list) else value)
+                for key, value in state.items()
+                if key != "last_disconnect_monotonic"
+            }
+            snapshot["recovery_latency"] = {
+                "count": len(values),
+                "p50_seconds": percentile(0.50),
+                "p95_seconds": percentile(0.95),
+                "p99_seconds": percentile(0.99),
+                "max_seconds": round(values[-1], 4) if values else None,
+            }
+            snapshots[name] = snapshot
+        return {
+            "venue": str(
+                getattr(
+                    getattr(self, "venue", None),
+                    "value",
+                    getattr(self, "venue", "unknown"),
+                )
+            ),
+            "market_type": str(
+                getattr(
+                    getattr(self, "market_type", None),
+                    "value",
+                    getattr(self, "market_type", "unknown"),
+                )
+            ),
+            "streams": snapshots,
+        }
+
     @staticmethod
     def _latency_summary(samples: deque[float]) -> dict[str, float | int | None]:
         if not samples:
-            return {"count": 0, "p50_ms": None, "p95_ms": None, "max_ms": None}
+            return {
+                "count": 0,
+                "p50_ms": None,
+                "p95_ms": None,
+                "p99_ms": None,
+                "max_ms": None,
+            }
         ordered = sorted(samples)
         return {
             "count": len(ordered),
-            "p50_ms": round(ordered[int((len(ordered) - 1) * 0.50)], 3),
-            "p95_ms": round(ordered[int((len(ordered) - 1) * 0.95)], 3),
+            "p50_ms": round(ordered[max(0, ceil(len(ordered) * 0.50) - 1)], 3),
+            "p95_ms": round(ordered[max(0, ceil(len(ordered) * 0.95) - 1)], 3),
+            "p99_ms": round(ordered[max(0, ceil(len(ordered) * 0.99) - 1)], 3),
             "max_ms": round(ordered[-1], 3),
         }
 

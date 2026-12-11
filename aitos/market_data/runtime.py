@@ -5,6 +5,7 @@ from __future__ import annotations
 # Keep the runtime coordinator in the canonical market-data module; ingestion
 # and scanner reconfiguration depend on this public class and its lifecycle API.
 import asyncio
+import random
 import time
 from collections.abc import AsyncIterator, Callable
 
@@ -19,6 +20,7 @@ logger = get_logger("aitos.market_data.runtime")
 _RECONNECT_INITIAL_DELAY_SECONDS = 1.0
 _RECONNECT_MAX_DELAY_SECONDS = 30.0
 RECONNECT_STABLE_SECONDS = 10.0
+RECONNECT_JITTER_FRACTION = 0.20
 PUBLISH_RETRY_DELAY_SECONDS = 0.05
 DEFAULT_STREAM_IDLE_TIMEOUT_SECONDS = 30.0
 GATEWAY_DRAIN_WORKERS = 1
@@ -100,6 +102,12 @@ class CanonicalMarketDataRuntime:
         snapshot["runtime_streams"] = {
             name: dict(value) for name, value in self._stream_telemetry.items()
         }
+        adapter_forensics = getattr(self.adapter, "forensics_snapshot", None)
+        if callable(adapter_forensics):
+            try:
+                snapshot["adapter_recovery"] = adapter_forensics()
+            except Exception as exc:
+                snapshot["adapter_recovery"] = {"diagnostics_error": type(exc).__name__}
         orderbook_forensics = getattr(
             self._orderbook_stream, "forensics_snapshot", None
         )
@@ -146,6 +154,36 @@ class CanonicalMarketDataRuntime:
                 "last_failure_kind": None,
                 "last_failure_elapsed_seconds": 0.0,
                 "consecutive_failures": 0,
+                "last_reconnect_delay_seconds": None,
+                "recovery_pending_since_monotonic": None,
+                "recovery_count": 0,
+                "last_recovery_seconds": None,
+                "last_recovery_at": None,
+                "recovery_samples_seconds": [],
+                "recovery_latency": {
+                    "count": 0,
+                    "p50_seconds": None,
+                    "p95_seconds": None,
+                    "max_seconds": None,
+                },
+                "venue": str(
+                    getattr(
+                        getattr(getattr(self, "adapter", None), "venue", None),
+                        "value",
+                        getattr(getattr(self, "adapter", None), "venue", "unknown"),
+                    )
+                ),
+                "market_type": str(
+                    getattr(
+                        getattr(getattr(self, "adapter", None), "market_type", None),
+                        "value",
+                        getattr(
+                            getattr(self, "adapter", None),
+                            "market_type",
+                            "unknown",
+                        ),
+                    )
+                ),
             },
         )
 
@@ -448,6 +486,38 @@ class CanonicalMarketDataRuntime:
                         state["accepted"] = int(state["accepted"]) + 1
                     state["last_event_at"] = time.time()
                     if accepted and event.source == MarketSource.WEBSOCKET:
+                        recovery_started = state.get("recovery_pending_since_monotonic")
+                        if isinstance(recovery_started, (int, float)):
+                            recovery_seconds = max(
+                                0.0, time.monotonic() - recovery_started
+                            )
+                            samples = state.setdefault("recovery_samples_seconds", [])
+                            if not isinstance(samples, list):
+                                samples = []
+                                state["recovery_samples_seconds"] = samples
+                            samples.append(recovery_seconds)
+                            del samples[:-128]
+                            ordered = sorted(float(value) for value in samples)
+
+                            def _recovery_percentile(fraction: float) -> float:
+                                index = min(
+                                    len(ordered) - 1,
+                                    int((len(ordered) - 1) * fraction + 0.5),
+                                )
+                                return round(ordered[index], 4)
+
+                            state["recovery_count"] = (
+                                int(state.get("recovery_count", 0)) + 1
+                            )
+                            state["last_recovery_seconds"] = round(recovery_seconds, 4)
+                            state["last_recovery_at"] = time.time()
+                            state["recovery_latency"] = {
+                                "count": len(ordered),
+                                "p50_seconds": _recovery_percentile(0.50),
+                                "p95_seconds": _recovery_percentile(0.95),
+                                "max_seconds": round(ordered[-1], 4),
+                            }
+                            state["recovery_pending_since_monotonic"] = None
                         self._first_canonical_event_seen = True
                         self.gateway.mark_connected()
                 if self._stopped:
@@ -479,6 +549,12 @@ class CanonicalMarketDataRuntime:
                 return
             state["last_failure_kind"] = failure_kind
             state["last_failure_elapsed_seconds"] = round(elapsed, 3)
+            state["last_failure_at"] = time.time()
+            if (
+                int(state.get("accepted", 0)) > 0
+                and state.get("recovery_pending_since_monotonic") is None
+            ):
+                state["recovery_pending_since_monotonic"] = time.monotonic()
             logger.warning(
                 "canonical market-data stream restarting",
                 extra={
@@ -498,7 +574,17 @@ class CanonicalMarketDataRuntime:
                 },
             )
             state["restarts"] = int(state["restarts"]) + 1
-            sleep_delay = delay
+            # Jitter prevents a fleet of stream tasks/instances from
+            # reconnecting in lockstep after a shared exchange/network outage.
+            jitter = random.uniform(
+                1.0 - RECONNECT_JITTER_FRACTION,
+                1.0 + RECONNECT_JITTER_FRACTION,
+            )
+            sleep_delay = min(
+                _RECONNECT_MAX_DELAY_SECONDS,
+                max(0.0, delay * jitter),
+            )
+            state["last_reconnect_delay_seconds"] = round(sleep_delay, 3)
             if elapsed >= RECONNECT_STABLE_SECONDS and saw_event:
                 state["consecutive_failures"] = 0
                 delay = _RECONNECT_INITIAL_DELAY_SECONDS

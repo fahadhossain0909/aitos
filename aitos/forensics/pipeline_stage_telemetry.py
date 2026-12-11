@@ -8,8 +8,7 @@ processing, and Redis backpressure.
 
 from __future__ import annotations
 
-import asyncio
-import json
+import re
 import time
 from collections import defaultdict, deque
 from functools import wraps
@@ -26,15 +25,28 @@ def _logger():
 
 
 def _trace_id(envelope: Any, stream: str = "") -> str | None:
+    """Build a canonical trace ID from an already-decoded exchange envelope."""
     if not isinstance(envelope, dict):
         return None
     data = envelope.get("data", envelope)
     if not isinstance(data, dict):
         return None
     symbol = str(data.get("s") or data.get("symbol") or stream.split("@", 1)[0]).upper()
-    # AITOS TradeTick uses Binance's last raw trade id (l), not aggregate id a.
+    # AITOS TradeTick uses Binance's last raw trade ID (l), not aggregate ID a.
     event_id = data.get("l") or data.get("t") or data.get("u") or data.get("E")
     return f"md:{symbol}:{event_id}" if symbol and event_id is not None else None
+
+
+_STREAM_RE = re.compile(r'"stream"\s*:\s*"([^"]+)"')
+_SYMBOL_RE = re.compile(r'"(?:s|symbol)"\s*:\s*"([^"]+)"')
+_TRADE_ID_PATTERNS = (
+    re.compile(r'"l"\s*:\s*(\d+)'),
+    re.compile(r'"t"\s*:\s*(\d+)'),
+    re.compile(r'"u"\s*:\s*(\d+)'),
+    re.compile(r'"E"\s*:\s*(\d+)'),
+)
+_EVENT_TIME_RE = re.compile(r'"T"\s*:\s*(\d+(?:\.\d+)?)')
+_EVENT_TIME_FALLBACK_RE = re.compile(r'"E"\s*:\s*(\d+(?:\.\d+)?)')
 
 
 def _numeric(value: Any) -> float | None:
@@ -118,49 +130,58 @@ class _WSReceiveProxy:
     def __aiter__(self):
         return self
 
-    async def __anext__(self):
-        started = time.perf_counter()
-        # IMPORTANT: this timestamp is taken after __anext__ returns, i.e. at the
-        # first point at which application code actually received the message.
-        message = await self._websocket.__anext__()
+    def _record_message(self, message: Any, started: float) -> Any:
         received_at_ms = time.time() * 1000
         wait_ms = (time.perf_counter() - started) * 1000
-
-        stats = getattr(
-            self._adapter,
-            "_e2e_ws_stats",
-            {
+        stats = getattr(self._adapter, "_e2e_ws_stats", None)
+        if stats is None:
+            stats = {
                 "messages": 0,
                 "bytes": 0,
                 "source_age_total_ms": 0.0,
                 "source_age_max_ms": 0.0,
-            },
-        )
-        self._adapter._e2e_ws_stats = stats
+                "receive_wait_total_ms": 0.0,
+                "receive_wait_max_ms": 0.0,
+            }
+            self._adapter._e2e_ws_stats = stats
         stats["messages"] += 1
         size = len(message) if isinstance(message, (str, bytes)) else 0
         stats["bytes"] += size
+        stats["receive_wait_total_ms"] += wait_ms
+        stats["receive_wait_max_ms"] = max(stats["receive_wait_max_ms"], wait_ms)
 
         stream = ""
         event_ms = None
         trace_id = None
         if isinstance(message, bytes):
-            try:
-                message_text = message.decode("utf-8")
-            except UnicodeDecodeError:
-                message_text = ""
+            message_text = message.decode("utf-8", errors="replace")
         else:
             message_text = message if isinstance(message, str) else ""
         if message_text:
-            try:
-                envelope = json.loads(message_text)
-                stream = str(envelope.get("stream", ""))
-                data = envelope.get("data", envelope)
-                if isinstance(data, dict):
-                    event_ms = data.get("T", data.get("E"))
-                trace_id = _trace_id(envelope, stream)
-            except (TypeError, ValueError):
-                pass
+            # This is the receive hot path. The exchange adapter will decode
+            # the full JSON frame immediately afterward; avoid a second full
+            # json.loads() just to extract a few forensic fields.
+            stream_match = _STREAM_RE.search(message_text)
+            symbol_match = _SYMBOL_RE.search(message_text)
+            event_time_match = _EVENT_TIME_RE.search(message_text)
+            if event_time_match is None:
+                event_time_match = _EVENT_TIME_FALLBACK_RE.search(message_text)
+            event_id_match = None
+            for pattern in _TRADE_ID_PATTERNS:
+                event_id_match = pattern.search(message_text)
+                if event_id_match is not None:
+                    break
+            if stream_match is not None:
+                stream = stream_match.group(1)
+            if event_time_match is not None:
+                event_ms = event_time_match.group(1)
+            symbol = (
+                symbol_match.group(1).upper()
+                if symbol_match is not None
+                else stream.split("@", 1)[0].upper()
+            )
+            if symbol and event_id_match is not None:
+                trace_id = f"md:{symbol}:{event_id_match.group(1)}"
 
         source_age_ms = None
         event_number = _numeric(event_ms)
@@ -168,6 +189,16 @@ class _WSReceiveProxy:
             source_age_ms = max(0.0, received_at_ms - event_number)
             stats["source_age_total_ms"] += source_age_ms
             stats["source_age_max_ms"] = max(stats["source_age_max_ms"], source_age_ms)
+            samples = getattr(self._adapter, "_e2e_source_age_samples_ms", None)
+            if samples is None:
+                samples = deque(maxlen=512)
+                self._adapter._e2e_source_age_samples_ms = samples
+            samples.append(source_age_ms)
+        wait_samples = getattr(self._adapter, "_e2e_receive_wait_samples_ms", None)
+        if wait_samples is None:
+            wait_samples = deque(maxlen=512)
+            self._adapter._e2e_receive_wait_samples_ms = wait_samples
+        wait_samples.append(wait_ms)
 
         sample = {
             "trace_id": trace_id,
@@ -185,15 +216,22 @@ class _WSReceiveProxy:
             recent = deque(maxlen=50)
             self._adapter._e2e_ws_recent = recent
         recent.append(sample)
-
-        # DEBUG is emitted for every message when debug logging is enabled. WARN
-        # is reserved for actionable lag so telemetry itself does not flood logs.
         _logger().debug("market-data websocket receive", extra={"aitos_extra": sample})
         if source_age_ms is not None and source_age_ms >= 1000:
             _logger().warning(
                 "market-data websocket receive lag", extra={"aitos_extra": sample}
             )
         return message
+
+    async def recv(self, *args: Any, **kwargs: Any) -> Any:
+        started = time.perf_counter()
+        message = await self._websocket.recv(*args, **kwargs)
+        return self._record_message(message, started)
+
+    async def __anext__(self):
+        started = time.perf_counter()
+        message = await self._websocket.__anext__()
+        return self._record_message(message, started)
 
 
 class _WSContextProxy:
@@ -214,40 +252,55 @@ class _WSContextProxy:
         return await self._context.__aexit__(exc_type, exc, tb)
 
 
-def _install_pipeline() -> None:
-    global _INSTALLED
-    if _INSTALLED:
-        return
-    _INSTALLED = True
-    _install_binance()
-    _install_eventbus()
-    _install_live_state()
-
-
 def _install_binance() -> None:
-    # Deferred: called after all import cycles are resolved by
-    # aitos.trading.__init__ (see eventbus/__init__.py).
-    return
+    """Wrap the adapter's actual recv() path, not only async iteration."""
+    from aitos.exchange.binance import BinanceFuturesAdapter
+
+    cls = BinanceFuturesAdapter
+    if getattr(cls, "_pipeline_stage_ws_telemetry_installed", False):
+        return
+    cls._pipeline_stage_ws_telemetry_installed = True
+    original_init = cls.__init__
+
+    @wraps(original_init)
+    def init_wrapper(self: Any, *args: Any, **kwargs: Any) -> None:
+        original_init(self, *args, **kwargs)
+        connector = getattr(self, "_ws_connector", None)
+        if not callable(connector) or getattr(
+            self, "_pipeline_stage_ws_connector_wrapped", False
+        ):
+            return
+
+        @wraps(connector)
+        def observed_connector(*connector_args: Any, **connector_kwargs: Any):
+            return _WSContextProxy(connector(*connector_args, **connector_kwargs), self)
+
+        self._ws_connector = observed_connector
+        self._pipeline_stage_ws_connector_wrapped = True
+
+    cls.__init__ = init_wrapper
 
 
 def _install_eventbus() -> None:
-    # Deferred: called after all import cycles are resolved.
-    return
+    """Ensure public EventBus latency and watchdog telemetry is installed."""
+    from aitos.eventbus.redis_bus import EventBus
+    from aitos.forensics.safe_market_data_telemetry import install
+
+    install(EventBus)
 
 
 def _install_live_state() -> None:
-    # Deferred: called after all import cycles are resolved.
-    return
+    _install_live_state_real()
 
 
 def install() -> None:
     global _INSTALLED
     if _INSTALLED:
         return
-    _INSTALLED = True
     _install_binance()
     _install_eventbus()
     _install_live_state()
+    _INSTALLED = True
 
 
 def _install_live_state_real() -> None:
@@ -292,32 +345,3 @@ def _install_live_state_real() -> None:
         return result
 
     cls.on_trade = on_trade
-
-
-async def _watchdog(eventbus: Any) -> None:
-    """Record scheduler stalls; a large value means application code did not yield."""
-    loop = asyncio.get_running_loop()
-    interval = 1.0
-    while True:
-        expected = loop.time() + interval
-        await asyncio.sleep(interval)
-        lag = max(0.0, (loop.time() - expected) * 1000)
-        eventbus._e2e_loop_samples = getattr(eventbus, "_e2e_loop_samples", 0) + 1
-        eventbus._e2e_loop_lag_ms = lag
-        eventbus._e2e_loop_lag_max_ms = max(
-            getattr(eventbus, "_e2e_loop_lag_max_ms", 0.0), lag
-        )
-        if lag >= 100:
-            _logger().warning(
-                "event-loop scheduling lag",
-                extra={
-                    "aitos_extra": {
-                        "stage": "event_loop",
-                        "lag_ms": round(lag, 3),
-                        "cgroup_cpu": _cgroup_stats(),
-                    }
-                },
-            )
-
-
-__all__ = ["install"]
