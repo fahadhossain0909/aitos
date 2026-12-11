@@ -6,6 +6,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 VALIDATION_WORKFLOWS = (
+    ".github/workflows/auto-fix.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/console-quality.yml",
     ".github/workflows/isolated-redis-recovery.yml",
