@@ -152,3 +152,19 @@ def test_staging_memory_budget_is_bounded_for_the_target_vps():
     assert "STAGING_MIN_MEMORY_KB: ${{ env.STAGING_MIN_MEMORY_KB }}" in workflow
     assert "STAGING_MIN_VCPUS: ${{ env.STAGING_MIN_VCPUS }}" in workflow
     assert "STAGING_MIN_MEMORY_KB,STAGING_MIN_VCPUS" in workflow
+
+
+def test_staging_deployment_is_paper_only_and_uses_simulated_execution():
+    deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
+    runner = (ROOT / "run_paper_trading.py").read_text(encoding="utf-8")
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+
+    assert "AITOS_MODE=paper" in deploy
+    assert "LIVE_TRADING_ENABLED=false" in deploy
+    assert "AITOS_LIVE_EXECUTION_ENABLED=false" in deploy
+    assert "BINANCE_API_KEY=" in deploy
+    assert "BINANCE_API_SECRET=" in deploy
+    assert "AITOS_BINANCE_FUTURES_ENVIRONMENT=mainnet" in deploy
+    assert "order_executor=SimulatedOrderExecutor()" in runner
+    assert "profiles: [live]" in compose
+    assert "docker compose up -d aitos-paper aitos-learning aitos-storage-maintenance" in deploy
