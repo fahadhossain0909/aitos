@@ -191,6 +191,18 @@ jobs:
             *.core
             /var/lib/apport/coredump/*
           if-no-files-found: ignore
+      - name: Isolate application initialize/shutdown regression (Python 3.12)
+        if: matrix.python-version == '3.12'
+        env:
+          PYTHONPATH: .
+          PYTHONFAULTHANDLER: '1'
+          PYTHONMALLOC: debug
+        run: |
+          ulimit -c unlimited
+          python -X faulthandler -m pytest -vv --tb=long --timeout=60 \
+            tests/test_app_wiring.py::test_initialize_all_and_shutdown_all_completes_cleanly \
+            tests/test_app_subscription_ownership.py::test_shutdown_waits_for_application_owned_inprocess_subscriptions
+
       - name: Run unit and integration tests with coverage
         env:
           PYTHONPATH: .
