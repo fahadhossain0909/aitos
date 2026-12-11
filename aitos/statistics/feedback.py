@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from contextlib import closing
 import sqlite3
 from collections.abc import AsyncIterator, Mapping
 from datetime import datetime, timezone
@@ -39,7 +40,7 @@ class AStatFeedbackStore:
 
     def initialize(self) -> None:
         Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS a_stat_feedback (
@@ -73,7 +74,7 @@ class AStatFeedbackStore:
             raise ValueError("predicted_up must be finite and within [0, 1]")
         if not math.isfinite(result):
             raise ValueError("realised_return must be finite")
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             cursor = connection.execute(
                 """
                 INSERT OR IGNORE INTO a_stat_feedback
@@ -85,7 +86,7 @@ class AStatFeedbackStore:
             return cursor.rowcount == 1
 
     def load_recent(self, limit: int) -> tuple[dict[str, Any], ...]:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             rows = connection.execute(
                 """
                 SELECT trade_id, symbol, predicted_up, realised_return, resolved_at
@@ -98,7 +99,7 @@ class AStatFeedbackStore:
         return tuple(dict(row) for row in reversed(rows))
 
     def count(self) -> int:
-        with self._connect() as connection:
+        with closing(self._connect()) as connection, connection:
             row = connection.execute(
                 "SELECT COUNT(*) AS total FROM a_stat_feedback"
             ).fetchone()
