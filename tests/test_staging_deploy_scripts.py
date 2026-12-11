@@ -167,4 +167,7 @@ def test_staging_deployment_is_paper_only_and_uses_simulated_execution():
     assert "AITOS_BINANCE_FUTURES_ENVIRONMENT=mainnet" in deploy
     assert "order_executor=SimulatedOrderExecutor()" in runner
     assert "profiles: [live]" in compose
-    assert (\n        "docker compose up -d aitos-paper aitos-learning aitos-storage-maintenance"\n        in deploy\n    )
+    assert (
+        "docker compose up -d aitos-paper aitos-learning aitos-storage-maintenance"
+        in deploy
+    )
