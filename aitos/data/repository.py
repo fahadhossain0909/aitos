@@ -188,6 +188,15 @@ class MarketDataRepository(AITOSModule):
         self._insert_correlation_ids: dict[str, deque[str]] = defaultdict(
             lambda: deque(maxlen=16)
         )
+        self._insert_contexts: dict[tuple[str, tuple[str, ...]], Any] = {}
+        self._insert_context_locks: dict[
+            tuple[str, tuple[str, ...]], asyncio.Lock
+        ] = {}
+        self._insert_context_cache_hits: dict[str, int] = defaultdict(int)
+        self._insert_context_cache_misses: dict[str, int] = defaultdict(int)
+        self._insert_context_creation_samples_ms: dict[
+            str, deque[float]
+        ] = defaultdict(lambda: deque(maxlen=512))
 
     @property
     def module_id(self) -> str:
@@ -270,6 +279,9 @@ class MarketDataRepository(AITOSModule):
     async def shutdown(self, grace_period_seconds: float = 30.0) -> None:
         # Fail closed immediately, including when close raises or is cancelled.
         self._initialized = False
+        # Insert contexts are bound to one AsyncClient and must never survive
+        # a client close/reconnect.
+        getattr(self, "_insert_contexts", {}).clear()
         if self._client is not None:
             await self._client.close()
             self._client = None
@@ -767,65 +779,146 @@ class MarketDataRepository(AITOSModule):
     async def _insert_rows(
         self, table: str, rows: list[list[Any]], column_names: list[str]
     ) -> None:
-        """Insert bounded batches and measure the ClickHouse client round-trip."""
+        """Insert bounded batches with a reusable, serialized table context."""
         self._require_initialized()
         samples_by_table = getattr(self, "_insert_latency_samples_ms", None)
         if samples_by_table is None:
             samples_by_table = defaultdict(lambda: deque(maxlen=512))
             self._insert_latency_samples_ms = samples_by_table
-        for offset in range(0, len(rows), self._batch_size):
-            batch = rows[offset : offset + self._batch_size]
-            # Canonical persistence ACKs are issued only after ClickHouse has
-            # flushed the async insert. Never fall back to fire-and-forget.
-            # clickhouse-connect AsyncClient.insert() does not accept the
-            # query_id keyword (unlike some synchronous/query APIs). Keep a
-            # per-insert correlation token in ClickHouse's query log comment
-            # instead of passing an unsupported keyword and failing every batch.
-            correlation_id = f"aitos:{table}:{uuid.uuid4().hex}"
-            correlation_ids = getattr(self, "_insert_correlation_ids", None)
-            if correlation_ids is None:
-                correlation_ids = defaultdict(lambda: deque(maxlen=16))
-                self._insert_correlation_ids = correlation_ids
-            correlation_ids[table].append(correlation_id)
-            query_ids = getattr(self, "_insert_query_ids", None)
-            if query_ids is None:
-                query_ids = defaultdict(lambda: deque(maxlen=16))
-                self._insert_query_ids = query_ids
-            correlation_records = getattr(self, "_insert_correlation_records", None)
-            if correlation_records is None:
-                correlation_records = defaultdict(lambda: deque(maxlen=16))
-                self._insert_correlation_records = correlation_records
-            started = time.perf_counter()
-            query_id = None
-            try:
-                summary = await self._client.insert(
-                    table,
-                    batch,
-                    column_names=column_names,
-                    settings={
-                        "async_insert": 1,
-                        "wait_for_async_insert": 1,
-                        "async_insert_use_adaptive_busy_timeout": 1,
-                        "async_insert_busy_timeout_ms": CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
-                        "log_comment": correlation_id,
-                    },
+
+        context_key = (table, tuple(column_names))
+        contexts = getattr(self, "_insert_contexts", None)
+        if contexts is None:
+            contexts = {}
+            self._insert_contexts = contexts
+        locks = getattr(self, "_insert_context_locks", None)
+        if locks is None:
+            locks = {}
+            self._insert_context_locks = locks
+        context_lock = locks.get(context_key)
+        if context_lock is None:
+            context_lock = asyncio.Lock()
+            locks[context_key] = context_lock
+
+        async with context_lock:
+            context = contexts.get(context_key)
+            context_creation_ms = 0.0
+            create_context = getattr(self._client, "create_insert_context", None)
+            if context is not None:
+                getattr(self, "_insert_context_cache_hits", {}).setdefault(table, 0)
+                self._insert_context_cache_hits[table] += 1
+            elif callable(create_context):
+                misses = getattr(self, "_insert_context_cache_misses", None)
+                if misses is None:
+                    misses = defaultdict(int)
+                    self._insert_context_cache_misses = misses
+                misses[table] += 1
+                context_started = time.perf_counter()
+                try:
+                    context = await create_context(table, column_names=column_names)
+                finally:
+                    context_creation_ms = (
+                        time.perf_counter() - context_started
+                    ) * 1000.0
+                    creation_samples = getattr(
+                        self, "_insert_context_creation_samples_ms", None
+                    )
+                    if creation_samples is None:
+                        creation_samples = defaultdict(
+                            lambda: deque(maxlen=512)
+                        )
+                        self._insert_context_creation_samples_ms = creation_samples
+                    creation_samples[table].append(context_creation_ms)
+                contexts[context_key] = context
+
+            for offset in range(0, len(rows), self._batch_size):
+                batch = rows[offset : offset + self._batch_size]
+                # Canonical persistence ACKs are issued only after ClickHouse
+                # has flushed the async insert. Never fall back to fire-and-forget.
+                # A fresh comment identifies each insert without passing the
+                # unsupported query_id keyword to clickhouse-connect.
+                correlation_id = f"aitos:{table}:{uuid.uuid4().hex}"
+                correlation_ids = getattr(self, "_insert_correlation_ids", None)
+                if correlation_ids is None:
+                    correlation_ids = defaultdict(lambda: deque(maxlen=16))
+                    self._insert_correlation_ids = correlation_ids
+                correlation_ids[table].append(correlation_id)
+                query_ids = getattr(self, "_insert_query_ids", None)
+                if query_ids is None:
+                    query_ids = defaultdict(lambda: deque(maxlen=16))
+                    self._insert_query_ids = query_ids
+                correlation_records = getattr(
+                    self, "_insert_correlation_records", None
                 )
-                query_id_value = getattr(summary, "query_id", None)
-                if callable(query_id_value):
-                    query_id_value = query_id_value()
-                query_id = str(query_id_value) if query_id_value else None
-                if query_id:
-                    query_ids[table].append(query_id)
-            finally:
-                round_trip_ms = (time.perf_counter() - started) * 1000.0
-                samples_by_table[table].append(round_trip_ms)
-                correlation_records[table].append(
-                    {
-                        "correlation_id": correlation_id,
-                        "query_id": query_id,
-                        "client_round_trip_ms": round(round_trip_ms, 3),
-                    }
-                )
+                if correlation_records is None:
+                    correlation_records = defaultdict(lambda: deque(maxlen=16))
+                    self._insert_correlation_records = correlation_records
+
+                settings = {
+                    "async_insert": 1,
+                    "wait_for_async_insert": 1,
+                    "async_insert_use_adaptive_busy_timeout": 1,
+                    "async_insert_busy_timeout_ms": CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
+                    "log_comment": correlation_id,
+                }
+                started = time.perf_counter()
+                query_id = None
+                try:
+                    if context is not None:
+                        # AsyncClient.data_insert clears context.data in its
+                        # finally block. The table lock prevents concurrent
+                        # batches from overwriting this mutable insert buffer.
+                        context.data = batch
+                        context.settings = settings
+                        summary = await self._client.insert(context=context)
+                    else:
+                        # Compatibility path for older clients and lightweight
+                        # test doubles without reusable insert-context support.
+                        summary = await self._client.insert(
+                            table,
+                            batch,
+                            column_names=column_names,
+                            settings=settings,
+                        )
+                    query_id_value = getattr(summary, "query_id", None)
+                    if callable(query_id_value):
+                        query_id_value = query_id_value()
+                    query_id = str(query_id_value) if query_id_value else None
+                    if query_id:
+                        query_ids[table].append(query_id)
+                finally:
+                    round_trip_ms = (time.perf_counter() - started) * 1000.0
+                    if offset == 0:
+                        round_trip_ms += context_creation_ms
+                    samples_by_table[table].append(round_trip_ms)
+                    correlation_records[table].append(
+                        {
+                            "correlation_id": correlation_id,
+                            "query_id": query_id,
+                            "client_round_trip_ms": round(round_trip_ms, 3),
+                        }
+                    )
+
+    def _context_creation_latency_snapshot(self, table: str) -> dict[str, Any]:
+        samples = sorted(
+            getattr(self, "_insert_context_creation_samples_ms", {}).get(table, ())
+        )
+        if not samples:
+            return {"count": 0, "p50_ms": None, "p95_ms": None, "max_ms": None}
+
+        def percentile(fraction: float) -> float:
+            index = min(
+                len(samples) - 1,
+                max(0, math.ceil(len(samples) * fraction) - 1),
+            )
+            return round(samples[index], 3)
+
+        return {
+            "count": len(samples),
+            "p50_ms": percentile(0.50),
+            "p95_ms": percentile(0.95),
+            "max_ms": round(samples[-1], 3),
+        }
 
     def insert_latency_snapshot(self) -> dict[str, dict[str, Any]]:
         """Client round-trip latency to compare with server-side system.query_log."""
@@ -862,6 +955,15 @@ class MarketDataRepository(AITOSModule):
                 "last_query_id": query_ids[-1] if query_ids else None,
                 "recent_query_ids": list(query_ids),
                 "recent_insert_correlations": list(correlation_records),
+                "insert_context_cache_hits": getattr(
+                    self, "_insert_context_cache_hits", {}
+                ).get(table, 0),
+                "insert_context_cache_misses": getattr(
+                    self, "_insert_context_cache_misses", {}
+                ).get(table, 0),
+                "insert_context_creation": self._context_creation_latency_snapshot(
+                    table
+                ),
             }
         return result
 
