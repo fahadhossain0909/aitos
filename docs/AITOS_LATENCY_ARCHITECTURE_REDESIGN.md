@@ -375,3 +375,11 @@ The remaining unchecked P0–P6 items below stay open until their code, regressi
 - **PR validation no longer self-cancels.** Backtest and three-store recovery CI now preserve active runs across branch updates; both were added to the concurrency regression matrix. The two remote VPS diagnostic workflows (Binance transport and order-book forensics) are now manual-dispatch-only, so enabling the staging VPS does not silently start remote probes on every PR update.
 
 - **Staging runtime liveness gap found and guarded.** The currently deployed staging image (`staging-sha-5ca825…`) exposes no independent probe listener: port 8092 refuses connections, while the main 8090 health handler can stall. Its Docker healthcheck only inspected `/proc/1/cmdline`, so it reported `healthy` despite the HTTP endpoints being unresponsive. The current branch already implements the independent thread-backed probe; Compose now checks `http://127.0.0.1:8092/live` for Paper and Live, and regression coverage rejects the old process-only check. The old staging image remains unverified until the new branch is deployed.
+
+
+### F-41 — Managed trade queue saturation preserves FIFO
+
+- Trade/funding/kline managed streams no longer clear their bounded queue when it fills. They apply producer-side backpressure, preserve event order, and expose overflow count plus backpressure wait count/total/max/p95 telemetry. Queue wait remains measured from original frame admission time, so time spent blocked at the producer boundary remains visible in end-to-end queue age.
+- Order-book overflow remains a distinct recovery policy: buffered depth diffs are discarded only with an ordered reconnect/resnapshot marker before the newest diff, because the incremental sequence is no longer trustworthy.
+- Regression coverage now asserts that a saturated trade queue delivers every event in FIFO order with zero drops, while order-book saturation emits a resnapshot marker and retains only the newest diff.
+- This closes the intentional local trade-queue discard path. It does not prove zero trade loss across a WebSocket disconnect or kernel/library receive-buffer overflow; exchange trade-ID gap detection and recovery remain separate runtime acceptance requirements.
