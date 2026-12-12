@@ -246,9 +246,9 @@ class ManagedStreamSet:
                             0.0, (time.monotonic() - backpressure_started) * 1000.0
                         )
                         self._backpressure_wait_samples_ms.append(backpressure_ms)
-                        self._queue_stats["backpressure_wait_total_ms"] += (
-                            backpressure_ms
-                        )
+                        self._queue_stats[
+                            "backpressure_wait_total_ms"
+                        ] += backpressure_ms
                         self._queue_stats["backpressure_wait_max_ms"] = max(
                             float(self._queue_stats["backpressure_wait_max_ms"]),
                             backpressure_ms,
