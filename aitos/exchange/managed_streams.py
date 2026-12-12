@@ -57,6 +57,9 @@ class ManagedStreamSet:
             "dequeued": 0,
             "overflow_events": 0,
             "dropped_events": 0,
+            "backpressure_events": 0,
+            "backpressure_wait_total_ms": 0.0,
+            "backpressure_wait_max_ms": 0.0,
             "max_depth": 0,
             "queue_wait_total_ms": 0.0,
             "queue_wait_max_ms": 0.0,
@@ -64,6 +67,7 @@ class ManagedStreamSet:
         }
         self._closed = False
         self._queue_wait_samples_ms: deque[float] = deque(maxlen=2048)
+        self._backpressure_wait_samples_ms: deque[float] = deque(maxlen=2048)
         self._queue_wait_percentiles_updated_at = 0
         self._queue_wait_percentiles: dict[str, float | None] = {
             "queue_wait_p50_ms": None,
@@ -132,6 +136,19 @@ class ManagedStreamSet:
                 }
             self._queue_wait_percentiles_updated_at = count
         stats.update(self._queue_wait_percentiles)
+        stats["backpressure_wait_sample_count"] = len(
+            self._backpressure_wait_samples_ms
+        )
+        if self._backpressure_wait_samples_ms:
+            ordered_backpressure = sorted(self._backpressure_wait_samples_ms)
+            stats["backpressure_wait_p95_ms"] = round(
+                ordered_backpressure[
+                    max(0, ceil(len(ordered_backpressure) * 0.95) - 1)
+                ],
+                3,
+            )
+        else:
+            stats["backpressure_wait_p95_ms"] = None
         queues[self._kind] = stats
         transport["managed_queue_overflow_total"] = sum(
             int(item.get("overflow_events", 0)) for item in queues.values()
@@ -215,11 +232,37 @@ class ManagedStreamSet:
                     )
                     self._publish_queue_stats()
                 except asyncio.QueueFull:
-                    # Keep the newest event, but account for every discarded
-                    # event. Order-book sequence gaps are detected downstream
-                    # by LocalOrderBook and trigger snapshot recovery.
                     self._queue_stats["overflow_events"] += 1
                     self._queue_stats["last_overflow_at"] = time.time()
+
+                    if self._kind != "orderbook":
+                        # Trades and other non-book events cannot be freshness-
+                        # drained: doing so silently changes rolling features.
+                        # Apply bounded backpressure and preserve FIFO instead.
+                        self._queue_stats["backpressure_events"] += 1
+                        backpressure_started = time.monotonic()
+                        await self._queue.put((data, stream_name, queued_at))
+                        backpressure_ms = max(
+                            0.0, (time.monotonic() - backpressure_started) * 1000.0
+                        )
+                        self._backpressure_wait_samples_ms.append(backpressure_ms)
+                        self._queue_stats["backpressure_wait_total_ms"] += (
+                            backpressure_ms
+                        )
+                        self._queue_stats["backpressure_wait_max_ms"] = max(
+                            float(self._queue_stats["backpressure_wait_max_ms"]),
+                            backpressure_ms,
+                        )
+                        self._queue_stats["enqueued"] += 1
+                        self._queue_stats["max_depth"] = max(
+                            int(self._queue_stats["max_depth"]), self._queue.qsize()
+                        )
+                        self._publish_queue_stats()
+                        continue
+
+                    # An order-book overflow invalidates its incremental sequence.
+                    # Drop the buffered diffs, put an ordered recovery marker first,
+                    # then retain the newest diff for snapshot/resync processing.
                     while not self._queue.empty():
                         try:
                             self._queue.get_nowait()
@@ -227,36 +270,15 @@ class ManagedStreamSet:
                             self._queue_stats["dropped_events"] += 1
                         except asyncio.QueueEmpty:
                             break
-                    # Depth overflow breaks sequence continuity. Signal the
-                    # consumer to discard its old book before processing the
-                    # newest diff and REST-bootstrapping a fresh snapshot.
-                    if self._kind == "orderbook" and self._queue.maxsize >= 2:
+                    if self._queue.maxsize >= 2:
                         self._queue.put_nowait(
                             (None, "__reconnect__", time.monotonic())
                         )
-                    # Retry once after the explicit freshness-first drain.
-                    try:
-                        self._queue.put_nowait((data, stream_name, queued_at))
-                        self._queue_stats["enqueued"] += 1
-                        self._queue_stats["max_depth"] = max(
-                            int(self._queue_stats["max_depth"]), self._queue.qsize()
-                        )
-                    except asyncio.QueueFull:
-                        self._queue_stats["dropped_events"] += 1
-                        logger.warning(
-                            "ManagedStreamSet queue full after drain, dropping event",
-                            extra={
-                                "aitos_extra": {
-                                    "kind": self._kind,
-                                    "overflow_events": self._queue_stats[
-                                        "overflow_events"
-                                    ],
-                                    "dropped_events": self._queue_stats[
-                                        "dropped_events"
-                                    ],
-                                }
-                            },
-                        )
+                    self._queue.put_nowait((data, stream_name, queued_at))
+                    self._queue_stats["enqueued"] += 1
+                    self._queue_stats["max_depth"] = max(
+                        int(self._queue_stats["max_depth"]), self._queue.qsize()
+                    )
                     self._publish_queue_stats()
         except asyncio.CancelledError:
             raise
