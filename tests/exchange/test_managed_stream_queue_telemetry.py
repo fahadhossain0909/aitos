@@ -28,9 +28,9 @@ async def test_managed_trade_queue_applies_backpressure_without_dropping_events(
     )
     stream = managed_streams.ManagedStreamSet(adapter, "trades", ["btcusdt@aggTrade"])
 
-    stats = adapter._ws_transport["managed_queues"]["trades"]
     for _ in range(3):
         await asyncio.sleep(0)
+        stats = adapter._ws_transport["managed_queues"]["trades"]
         if stats["overflow_events"]:
             break
 
