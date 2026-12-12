@@ -19,7 +19,9 @@ class _FakeAdapter:
 
 
 @pytest.mark.asyncio
-async def test_managed_queue_reports_overflow_and_every_discard(monkeypatch):
+async def test_managed_trade_queue_applies_backpressure_without_dropping_events(
+    monkeypatch,
+):
     monkeypatch.setattr(managed_streams, "MANAGED_STREAM_QUEUE_SIZE", 2)
     adapter = _FakeAdapter(
         [({"event": index}, "btcusdt@aggTrade") for index in range(5)]
@@ -30,29 +32,67 @@ async def test_managed_queue_reports_overflow_and_every_discard(monkeypatch):
 
     stats = adapter._ws_transport["managed_queues"]["trades"]
     assert stats["capacity"] == 2
-    assert stats["depth"] == 1
+    assert stats["depth"] == 2
     assert stats["max_depth"] == 2
-    assert stats["overflow_events"] == 2
-    assert stats["dropped_events"] == 4
-    assert stats["enqueued"] == 5
-    assert adapter._ws_transport["managed_queue_overflow_total"] == 2
-    assert adapter._ws_transport["managed_queue_dropped_total"] == 4
-    assert adapter._ws_transport["managed_queue_overflow_detected"] is True
+    assert stats["overflow_events"] == 1
+    assert stats["backpressure_events"] == 1
+    assert stats["dropped_events"] == 0
+    assert stats["enqueued"] == 2
 
-    data, stream_name = await stream.__anext__()
-    assert data == {"event": 4}
-    assert stream_name == "btcusdt@aggTrade"
+    received = []
+    for _ in range(5):
+        data, stream_name = await stream.__anext__()
+        received.append(data["event"])
+        assert stream_name == "btcusdt@aggTrade"
+        await asyncio.sleep(0)
+
+    await stream._task
+    assert received == [0, 1, 2, 3, 4]
 
     stats = adapter._ws_transport["managed_queues"]["trades"]
-    assert stats["dequeued"] == 1
+    assert stats["dequeued"] == 5
     assert stats["depth"] == 0
+    assert stats["overflow_events"] >= 1
+    assert stats["backpressure_events"] == stats["overflow_events"]
+    assert stats["dropped_events"] == 0
+    assert stats["enqueued"] == 5
+    assert stats["backpressure_wait_sample_count"] >= 1
+    assert stats["backpressure_wait_p95_ms"] is not None
     assert stats["queue_wait_max_ms"] >= 0
     assert stats["queue_wait_p50_ms"] >= 0
     assert stats["queue_wait_p95_ms"] >= 0
     assert stats["queue_wait_p99_ms"] >= 0
-    assert stats["queue_wait_sample_count"] == 1
+    assert stats["queue_wait_sample_count"] == 5
+    assert adapter._ws_transport["managed_queue_dropped_total"] == 0
+    assert adapter._ws_transport["managed_queue_overflow_detected"] is True
     await stream._queue.join()
 
+    await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_managed_orderbook_overflow_marks_sequence_for_resnapshot(monkeypatch):
+    monkeypatch.setattr(managed_streams, "MANAGED_STREAM_QUEUE_SIZE", 2)
+    adapter = _FakeAdapter(
+        [({"event": index}, "btcusdt@depth@100ms") for index in range(3)]
+    )
+    stream = managed_streams.ManagedStreamSet(
+        adapter, "orderbook", ["btcusdt@depth@100ms"]
+    )
+
+    await stream._task
+
+    stats = adapter._ws_transport["managed_queues"]["orderbook"]
+    assert stats["overflow_events"] == 1
+    assert stats["dropped_events"] == 2
+    assert stats["depth"] == 2
+
+    marker, marker_stream = await stream.__anext__()
+    newest, newest_stream = await stream.__anext__()
+    assert marker is None
+    assert marker_stream == "__reconnect__"
+    assert newest == {"event": 2}
+    assert newest_stream == "btcusdt@depth@100ms"
     await stream.aclose()
 
 
