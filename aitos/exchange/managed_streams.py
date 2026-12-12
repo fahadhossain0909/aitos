@@ -240,6 +240,9 @@ class ManagedStreamSet:
                         # drained: doing so silently changes rolling features.
                         # Apply bounded backpressure and preserve FIFO instead.
                         self._queue_stats["backpressure_events"] += 1
+                        # Publish the saturation signal before awaiting capacity;
+                        # otherwise observers cannot see a producer blocked here.
+                        self._publish_queue_stats()
                         backpressure_started = time.monotonic()
                         await self._queue.put((data, stream_name, queued_at))
                         backpressure_ms = max(
