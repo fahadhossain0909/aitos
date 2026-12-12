@@ -781,6 +781,8 @@ class MarketDataRepository(AITOSModule):
     ) -> None:
         """Insert bounded batches with a reusable, serialized table context."""
         self._require_initialized()
+        if not rows:
+            return
         samples_by_table = getattr(self, "_insert_latency_samples_ms", None)
         if samples_by_table is None:
             samples_by_table = defaultdict(lambda: deque(maxlen=512))
@@ -805,8 +807,11 @@ class MarketDataRepository(AITOSModule):
             context_creation_ms = 0.0
             create_context = getattr(self._client, "create_insert_context", None)
             if context is not None:
-                getattr(self, "_insert_context_cache_hits", {}).setdefault(table, 0)
-                self._insert_context_cache_hits[table] += 1
+                hits = getattr(self, "_insert_context_cache_hits", None)
+                if hits is None:
+                    hits = defaultdict(int)
+                    self._insert_context_cache_hits = hits
+                hits[table] += 1
             elif callable(create_context):
                 misses = getattr(self, "_insert_context_cache_misses", None)
                 if misses is None:
