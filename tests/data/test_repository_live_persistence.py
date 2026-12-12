@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -46,6 +47,45 @@ class FakeClient:
         self.inserts.append((table, rows, column_names))
         self.insert_settings.append(settings)
         return SimpleNamespace(query_id=lambda: f"query-{len(self.inserts)}")
+
+class ReusableContextClient:
+    def __init__(self):
+        self.context_creations = 0
+        self.inserts = []
+        self.insert_settings = []
+        self.active_inserts = 0
+        self.max_active_inserts = 0
+
+    async def create_insert_context(self, table, column_names=None):
+        self.context_creations += 1
+        await asyncio.sleep(0)
+        return SimpleNamespace(
+            table=table,
+            column_names=tuple(column_names or ()),
+            data=None,
+            settings={},
+        )
+
+    async def insert(self, *, context):
+        self.active_inserts += 1
+        self.max_active_inserts = max(
+            self.max_active_inserts, self.active_inserts
+        )
+        try:
+            rows = [list(row) for row in context.data]
+            settings = dict(context.settings)
+            await asyncio.sleep(0.01)
+            self.inserts.append((context.table, rows, context.column_names))
+            self.insert_settings.append(settings)
+            return SimpleNamespace(
+                query_id=lambda: f"query-{len(self.inserts)}"
+            )
+        finally:
+            # Match clickhouse-connect AsyncClient.data_insert() cleanup.
+            context.data = None
+
+    async def close(self):
+        return None
 
 
 @pytest.mark.asyncio
@@ -280,6 +320,51 @@ async def test_insert_rows_records_query_id_property_summaries():
     assert metrics["trade_ticks"]["last_query_id"] == "property-query-42"
     assert metrics["trade_ticks"]["recent_insert_correlations"][0]["query_id"] == "property-query-42"
 
+
+
+@pytest.mark.asyncio
+async def test_insert_rows_reuses_context_and_serializes_concurrent_batches():
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = ReusableContextClient()
+    repo._initialized = True
+    repo._batch_size = 1
+
+    await repo._insert_rows("trade_ticks", [[1], [2]], ["value"])
+    await asyncio.gather(
+        repo._insert_rows("trade_ticks", [[3]], ["value"]),
+        repo._insert_rows("trade_ticks", [[4]], ["value"]),
+    )
+
+    client = repo._client
+    assert client.context_creations == 1
+    assert client.max_active_inserts == 1
+    assert [item[1][0][0] for item in client.inserts] == [1, 2, 3, 4]
+    assert len(
+        {settings["log_comment"] for settings in client.insert_settings}
+    ) == 4
+
+    metrics = repo.insert_latency_snapshot()["trade_ticks"]
+    assert metrics["insert_context_cache_misses"] == 1
+    assert metrics["insert_context_cache_hits"] == 2
+    assert metrics["insert_context_creation"]["count"] == 1
+    assert metrics["insert_context_creation"]["p95_ms"] >= 0
+    assert len(metrics["recent_query_ids"]) == 4
+
+    await repo.shutdown()
+    assert repo._insert_contexts == {}
+
+
+@pytest.mark.asyncio
+async def test_insert_rows_does_not_create_context_for_empty_batch():
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = ReusableContextClient()
+    repo._initialized = True
+    repo._batch_size = 1
+
+    await repo._insert_rows("trade_ticks", [], ["value"])
+
+    assert repo._client.context_creations == 0
+    assert repo._client.inserts == []
 
 
 @pytest.mark.asyncio
