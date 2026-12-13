@@ -945,7 +945,11 @@ def evaluate(
                         )
                     except (AttributeError, TypeError, ValueError):
                         context_reuse = context_misses = context_creation_count = 0
-                    if context_reuse < 1 or context_misses < 1 or context_creation_count < 1:
+                    if (
+                        context_reuse < 1
+                        or context_misses < 1
+                        or context_creation_count < 1
+                    ):
                         blockers.append(
                             f"repository insert {table_name} did not demonstrate "
                             "reusable ClickHouse insert-context setup"
