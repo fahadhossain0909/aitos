@@ -473,9 +473,7 @@ def collect(paths: list[str]) -> dict[str, object]:
                         + list(node.args.kwonlyargs)
                     )
                     for argument in arguments:
-                        resolved = annotation_type(
-                            argument.annotation, imports, module
-                        )
+                        resolved = annotation_type(argument.annotation, imports, module)
                         if resolved:
                             parameter_types[argument.arg] = resolved
                     scan = FunctionScan(module, qualified, class_scope, parameter_types)
