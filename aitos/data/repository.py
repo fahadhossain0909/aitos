@@ -614,7 +614,10 @@ class MarketDataRepository(AITOSModule):
                 "features_json", "market_state_json", "risk_state_json",
                 "strategy_version", "model_version", "metadata_json",
             ],
-            settings={"insert_deduplication_token": str(record.experience_id)},
+            settings={
+                "async_insert_deduplicate": 1,
+                "insert_deduplication_token": str(record.experience_id),
+            },
         )
 
     async def load_versioned_market_events(
