@@ -303,45 +303,31 @@ class MarketDataRepository(AITOSModule):
 
     async def save_market_event(self, event: Any) -> None:
         self._require_initialized()
-        await self._client.insert(
+        await self._insert_rows(
             "market_events",
-            [
-                [
-                    event.event_time,
-                    event.ingest_time,
-                    event.event_id,
-                    event.exchange,
-                    event.market,
-                    event.venue or event.exchange,
-                    event.market_type or event.market,
-                    event.instrument_id or event.symbol,
-                    event.symbol,
-                    event.event_type.value,
-                    event.source.value,
-                    event.sequence,
-                    event.schema_version,
-                    event.correlation_id or event.event_id,
-                    event.trace_id or event.event_id,
-                    json.dumps(event.payload, sort_keys=True, default=str),
-                ]
-            ],
+            [[
+                event.event_time,
+                event.ingest_time,
+                event.event_id,
+                event.exchange,
+                event.market,
+                event.venue or event.exchange,
+                event.market_type or event.market,
+                event.instrument_id or event.symbol,
+                event.symbol,
+                event.event_type.value,
+                event.source.value,
+                event.sequence,
+                event.schema_version,
+                event.correlation_id or event.event_id,
+                event.trace_id or event.event_id,
+                json.dumps(event.payload, sort_keys=True, default=str),
+            ]],
             column_names=[
-                "event_time",
-                "ingest_time",
-                "event_id",
-                "exchange",
-                "market",
-                "venue",
-                "market_type",
-                "instrument_id",
-                "symbol",
-                "event_type",
-                "source",
-                "sequence",
-                "schema_version",
-                "correlation_id",
-                "trace_id",
-                "payload_json",
+                "event_time", "ingest_time", "event_id", "exchange", "market",
+                "venue", "market_type", "instrument_id", "symbol", "event_type",
+                "source", "sequence", "schema_version", "correlation_id",
+                "trace_id", "payload_json",
             ],
         )
         self._last_event_time = event.event_time.isoformat()
@@ -422,70 +408,33 @@ class MarketDataRepository(AITOSModule):
         self._require_initialized()
         ingest_time = ingest_time or event_time
         event_id = event_id or f"{category}:{symbol}:{event_time.isoformat()}"
-        await self._client.insert(
+        await self._insert_rows(
             "live_analytics_events",
-            [
-                [
-                    event_time,
-                    ingest_time,
-                    event_id,
-                    category,
-                    exchange,
-                    market,
-                    symbol,
-                    source_module,
-                    correlation_id or event_id,
-                    schema_version,
-                    json.dumps(payload, sort_keys=True, default=str),
-                ]
-            ],
+            [[
+                event_time, ingest_time, event_id, category, exchange, market,
+                symbol, source_module, correlation_id or event_id, schema_version,
+                json.dumps(payload, sort_keys=True, default=str),
+            ]],
             column_names=[
-                "event_time",
-                "ingest_time",
-                "event_id",
-                "category",
-                "exchange",
-                "market",
-                "symbol",
-                "source_module",
-                "correlation_id",
-                "schema_version",
-                "payload_json",
+                "event_time", "ingest_time", "event_id", "category", "exchange",
+                "market", "symbol", "source_module", "correlation_id",
+                "schema_version", "payload_json",
             ],
         )
 
     async def save_kline(self, kline: Kline) -> None:
         self._require_initialized()
-        await self._client.insert(
+        await self._insert_rows(
             "market_ohlcv",
-            [
-                [
-                    kline.open_time,
-                    kline.symbol,
-                    kline.timeframe,
-                    kline.open,
-                    kline.high,
-                    kline.low,
-                    kline.close,
-                    kline.volume,
-                    kline.quote_volume,
-                    kline.trades_count,
-                    kline.taker_buy_volume,
-                    kline.taker_buy_quote_volume,
-                ]
-            ],
+            [[
+                kline.open_time, kline.symbol, kline.timeframe, kline.open,
+                kline.high, kline.low, kline.close, kline.volume,
+                kline.quote_volume, kline.trades_count, kline.taker_buy_volume,
+                kline.taker_buy_quote_volume,
+            ]],
             column_names=[
-                "time",
-                "symbol",
-                "timeframe",
-                "open",
-                "high",
-                "low",
-                "close",
-                "volume",
-                "quote_volume",
-                "trades_count",
-                "taker_buy_volume",
+                "time", "symbol", "timeframe", "open", "high", "low", "close",
+                "volume", "quote_volume", "trades_count", "taker_buy_volume",
                 "taker_buy_quote_volume",
             ],
         )
@@ -631,22 +580,15 @@ class MarketDataRepository(AITOSModule):
 
     async def save_funding_rate(self, funding: FundingRate) -> None:
         self._require_initialized()
-        await self._client.insert(
+        await self._insert_rows(
             "funding_rates",
-            [
-                [
-                    funding.funding_time,
-                    funding.symbol,
-                    funding.funding_rate,
-                    funding.mark_price,
-                ]
-            ],
+            [[funding.funding_time, funding.symbol, funding.funding_rate, funding.mark_price]],
             column_names=["time", "symbol", "funding_rate", "mark_price"],
         )
 
     async def save_open_interest(self, oi: OpenInterest) -> None:
         self._require_initialized()
-        await self._client.insert(
+        await self._insert_rows(
             "open_interest",
             [[oi.timestamp, oi.symbol, oi.open_interest]],
             column_names=["time", "symbol", "open_interest"],
@@ -654,45 +596,23 @@ class MarketDataRepository(AITOSModule):
 
     async def save_learning_experience(self, record: ExperienceRecord) -> None:
         self._require_initialized()
-        await self._client.insert(
+        await self._insert_rows(
             "learning_experiences",
-            [
-                [
-                    record.experience_id,
-                    record.timestamp,
-                    record.source,
-                    record.symbol,
-                    record.decision,
-                    record.outcome,
-                    record.reward,
-                    record.confidence,
-                    record.quantity,
-                    record.price,
-                    json.dumps(record.features, sort_keys=True, default=str),
-                    json.dumps(record.market_state, sort_keys=True, default=str),
-                    json.dumps(record.risk_state, sort_keys=True, default=str),
-                    record.strategy_version,
-                    record.model_version,
-                    json.dumps(record.metadata, sort_keys=True, default=str),
-                ]
-            ],
+            [[
+                record.experience_id, record.timestamp, record.source, record.symbol,
+                record.decision, record.outcome, record.reward, record.confidence,
+                record.quantity, record.price,
+                json.dumps(record.features, sort_keys=True, default=str),
+                json.dumps(record.market_state, sort_keys=True, default=str),
+                json.dumps(record.risk_state, sort_keys=True, default=str),
+                record.strategy_version, record.model_version,
+                json.dumps(record.metadata, sort_keys=True, default=str),
+            ]],
             column_names=[
-                "experience_id",
-                "timestamp",
-                "source",
-                "symbol",
-                "decision",
-                "outcome",
-                "reward",
-                "confidence",
-                "quantity",
-                "price",
-                "features_json",
-                "market_state_json",
-                "risk_state_json",
-                "strategy_version",
-                "model_version",
-                "metadata_json",
+                "experience_id", "timestamp", "source", "symbol", "decision",
+                "outcome", "reward", "confidence", "quantity", "price",
+                "features_json", "market_state_json", "risk_state_json",
+                "strategy_version", "model_version", "metadata_json",
             ],
             settings={"insert_deduplication_token": str(record.experience_id)},
         )
@@ -777,7 +697,11 @@ class MarketDataRepository(AITOSModule):
         return [dict(zip(result.column_names, row)) for row in result.result_rows]
 
     async def _insert_rows(
-        self, table: str, rows: list[list[Any]], column_names: list[str]
+        self,
+        table: str,
+        rows: list[list[Any]],
+        column_names: list[str],
+        settings: dict[str, Any] | None = None,
     ) -> None:
         """Insert bounded batches with a reusable, serialized table context."""
         self._require_initialized()
@@ -836,8 +760,9 @@ class MarketDataRepository(AITOSModule):
                     creation_samples[table].append(context_creation_ms)
                 contexts[context_key] = context
 
-            for offset in range(0, len(rows), self._batch_size):
-                batch = rows[offset : offset + self._batch_size]
+            batch_size = max(1, int(getattr(self, "_batch_size", len(rows))))
+            for offset in range(0, len(rows), batch_size):
+                batch = rows[offset : offset + batch_size]
                 # Canonical persistence ACKs are issued only after ClickHouse
                 # has flushed the async insert. Never fall back to fire-and-forget.
                 # A fresh comment identifies each insert without passing the
@@ -859,11 +784,12 @@ class MarketDataRepository(AITOSModule):
                     correlation_records = defaultdict(lambda: deque(maxlen=16))
                     self._insert_correlation_records = correlation_records
 
-                settings = {
+                insert_settings = {
                     "async_insert": 1,
                     "wait_for_async_insert": 1,
                     "async_insert_use_adaptive_busy_timeout": 1,
                     "async_insert_busy_timeout_ms": CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
+                    **(settings or {}),
                     "log_comment": correlation_id,
                 }
                 started = time.perf_counter()
@@ -874,7 +800,7 @@ class MarketDataRepository(AITOSModule):
                         # finally block. The table lock prevents concurrent
                         # batches from overwriting this mutable insert buffer.
                         context.data = batch
-                        context.settings = settings
+                        context.settings = insert_settings
                         summary = await self._client.insert(context=context)
                     else:
                         # Compatibility path for older clients and lightweight
@@ -883,7 +809,7 @@ class MarketDataRepository(AITOSModule):
                             table,
                             batch,
                             column_names=column_names,
-                            settings=settings,
+                            settings=insert_settings,
                         )
                     query_id_value = getattr(summary, "query_id", None)
                     if callable(query_id_value):
