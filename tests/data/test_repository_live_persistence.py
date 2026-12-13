@@ -346,6 +346,7 @@ async def test_insert_rows_reuses_context_and_serializes_concurrent_batches():
     metrics = repo.insert_latency_snapshot()["trade_ticks"]
     assert metrics["insert_context_cache_misses"] == 1
     assert metrics["insert_context_cache_hits"] == 2
+    assert metrics["insert_context_reuse_count"] == 3
     assert metrics["insert_context_creation"]["count"] == 1
     assert metrics["insert_context_creation"]["p95_ms"] >= 0
     assert len(metrics["recent_query_ids"]) == 4
