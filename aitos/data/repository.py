@@ -33,7 +33,7 @@ from aitos.models.market import (
 )
 
 logger = get_logger("aitos.data.repository")
-CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS = 100
+CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS = 20
 
 CREATE_MARKET_OHLCV = """
 CREATE TABLE IF NOT EXISTS market_ohlcv (
