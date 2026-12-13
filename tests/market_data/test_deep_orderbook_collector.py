@@ -81,6 +81,33 @@ async def test_deep_orderbook_store_batches_by_event_type():
 
 
 @pytest.mark.asyncio
+async def test_deep_orderbook_store_uses_repository_cached_insert_path():
+    class Repository:
+        def __init__(self):
+            self._client = _Client()
+            self.cached_inserts = []
+
+        async def _insert_rows(self, table, rows, columns, settings=None):
+            self.cached_inserts.append((table, rows, columns, settings))
+
+    repository = Repository()
+    store = DeepOrderBookStore(repository)
+
+    await store.persist_many(
+        [_event(MarketEventType.BOOK_DELTA, 7), _event(MarketEventType.BOOK_DELTA, 8)]
+    )
+
+    assert len(repository.cached_inserts) == 1
+    table, rows, columns, settings = repository.cached_inserts[0]
+    assert table == DEEP_DELTA_TABLE
+    assert len(rows) == 2
+    assert columns[-1] == "event_id"
+    assert settings["async_insert"] == 1
+    assert settings["wait_for_async_insert"] == 1
+    assert repository._client.inserts == []
+
+
+@pytest.mark.asyncio
 async def test_deep_orderbook_collector_batches_and_drains_on_stop():
     events = [_event(MarketEventType.BOOK_DELTA, index) for index in range(1, 4)]
 
