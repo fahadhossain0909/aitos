@@ -232,6 +232,7 @@ def test_durable_async_insert_uses_selected_flush_window(monkeypatch):
         "log_comment": "aitos-test:async",
         "async_insert": 1,
         "wait_for_async_insert": 1,
+        "async_insert_use_adaptive_busy_timeout": 1,
         "async_insert_busy_timeout_ms": 250,
     }
 
