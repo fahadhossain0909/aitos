@@ -180,9 +180,7 @@ def annotation_type(
             "Union",
         }:
             candidates = (
-                node.slice.elts
-                if isinstance(node.slice, ast.Tuple)
-                else [node.slice]
+                node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
             )
             for candidate in candidates:
                 resolved = annotation_type(candidate, imports, module)
@@ -480,9 +478,7 @@ def collect(paths: list[str]) -> dict[str, object]:
                         )
                         if resolved:
                             parameter_types[argument.arg] = resolved
-                    scan = FunctionScan(
-                        module, qualified, class_scope, parameter_types
-                    )
+                    scan = FunctionScan(module, qualified, class_scope, parameter_types)
                     scan.module_constants = module_constants
                     scan.parameter_defaults = _parameter_defaults(
                         node, module_constants
