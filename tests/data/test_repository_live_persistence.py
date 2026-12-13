@@ -8,6 +8,7 @@ from aitos.data.repository import (
     CREATE_LIVE_ANALYTICS_EVENTS,
     CREATE_MARKET_EVENTS,
     CREATE_VERSIONED_MARKET_EVENTS,
+    CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
     MarketDataRepository,
 )
 from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
@@ -196,7 +197,7 @@ async def test_save_versioned_spot_market_event_preserves_revision_and_identity(
         "async_insert": 1,
         "wait_for_async_insert": 1,
         "async_insert_use_adaptive_busy_timeout": 1,
-        "async_insert_busy_timeout_ms": 100,
+        "async_insert_busy_timeout_ms": CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
     }
 
 
@@ -339,6 +340,11 @@ async def test_insert_rows_reuses_context_and_serializes_concurrent_batches():
     assert client.context_creations == 1
     assert client.max_active_inserts == 1
     assert [item[1][0][0] for item in client.inserts] == [1, 2, 3, 4]
+    assert all(
+        settings["async_insert_busy_timeout_ms"]
+        == CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS
+        for settings in client.insert_settings
+    )
     assert len(
         {settings["log_comment"] for settings in client.insert_settings}
     ) == 4
