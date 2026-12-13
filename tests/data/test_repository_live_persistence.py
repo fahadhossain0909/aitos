@@ -395,6 +395,7 @@ async def test_single_row_repository_writes_reuse_context_and_preserve_deduplica
     await repo.save_learning_experience(record)
 
     assert repo._client.context_creations == 2
+    assert repo._client.insert_settings[-1]["async_insert_deduplicate"] == 1
     assert (
         repo._client.insert_settings[-1]["insert_deduplication_token"]
         == "experience-42"
