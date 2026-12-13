@@ -42,6 +42,7 @@ jobs:
         env:
           CLICKHOUSE_USER: aitos_test
           CLICKHOUSE_PASSWORD: aitos_test_password
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
         ports:
           - 8123:8123
         options: >-
@@ -95,6 +96,37 @@ jobs:
           curl -fsS --user "$CLICKHOUSE_USER:$CLICKHOUSE_PASSWORD" \
             'http://127.0.0.1:8123/' \
             --data-binary 'CREATE DATABASE IF NOT EXISTS aitos'
+          python - <<'PY'
+          import os
+          import clickhouse_connect
+
+          client = clickhouse_connect.get_client(
+              host=os.environ["CLICKHOUSE_HOST"],
+              port=int(os.environ["CLICKHOUSE_PORT"]),
+              username=os.environ["CLICKHOUSE_USER"],
+              password=os.environ["CLICKHOUSE_PASSWORD"],
+              database=os.environ["CLICKHOUSE_DATABASE"],
+          )
+          try:
+              client.command(
+                  "ALTER USER aitos_test SETTINGS "
+                  "async_insert_use_adaptive_busy_timeout=1, "
+                  "async_insert_busy_timeout_ms=20, "
+                  "async_insert_busy_timeout_min_ms=10, "
+                  "async_insert_busy_timeout_max_ms=20"
+              )
+              settings = client.query(
+                  "SELECT name, value FROM system.settings "
+                  "WHERE name IN ('async_insert_busy_timeout_ms', "
+                  "'async_insert_busy_timeout_min_ms', "
+                  "'async_insert_busy_timeout_max_ms', "
+                  "'async_insert_use_adaptive_busy_timeout') "
+                  "ORDER BY name"
+              ).result_rows
+              print("ClickHouse durable insert profile:", settings)
+          finally:
+              client.close()
+          PY
       - name: Verify integration services
         run: |
           python - <<'PY'
@@ -140,7 +172,7 @@ jobs:
           mkdir -p tmp
           python scripts/benchmark_clickhouse_insert_modes.py \
             --allow-ddl --rows 2000 --batch-sizes 100,500 \
-            --flush-windows-ms 50,100 --workers 2 --timeout 10 \
+            --flush-windows-ms 10,20,50,100 --workers 2 --timeout 10 \
             > tmp/clickhouse-insert-benchmark.json
           python - <<'PY'
           import json
@@ -149,14 +181,25 @@ jobs:
           report = json.loads(
               Path("tmp/clickhouse-insert-benchmark.json").read_text()
           )
-          if len(report["results"]) != 4:
-              raise SystemExit("expected all four batch/flush configurations")
+          if len(report["results"]) != 8:
+              raise SystemExit("expected all eight batch/flush configurations")
           for result in report["results"]:
               expected = result["expected_rows_per_mode"]
               verified = result["verified_rows"]
               if any(value != expected for value in verified.values()):
                   raise SystemExit(f"row-count mismatch: {result}")
-          print("ClickHouse synthetic batch/flush benchmark: 4 configurations verified")
+              durable = next(
+                  item for item in result["results"]
+                  if item["mode"] == "durable_async_insert"
+              )
+              if durable["server"]["async_insert_log"]["failures"] != 0:
+                  raise SystemExit(f"durable async insert flush failed: {result}")
+              if durable["latency"]["p95_ms"] > 40:
+                  raise SystemExit(
+                      "durable async insert p95 exceeded 40ms under the "
+                      f"10-20ms flush profile: {result}"
+                  )
+          print("ClickHouse low-latency durable batch benchmark: 8 configurations verified")
           PY
       - name: Upload synthetic ClickHouse benchmark
         if: always()
