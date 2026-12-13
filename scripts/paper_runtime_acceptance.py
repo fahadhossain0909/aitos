@@ -929,6 +929,32 @@ def evaluate(
                     table_stats,
                     millisecond_suffix=True,
                 )
+                if int(table_stats.get("count", 0) or 0) > 1:
+                    try:
+                        context_reuse = int(
+                            table_stats.get("insert_context_reuse_count", 0) or 0
+                        )
+                        context_misses = int(
+                            table_stats.get("insert_context_cache_misses", 0) or 0
+                        )
+                        context_creation = table_stats.get(
+                            "insert_context_creation", {}
+                        )
+                        context_creation_count = int(
+                            context_creation.get("count", 0) or 0
+                        )
+                    except (AttributeError, TypeError, ValueError):
+                        context_reuse = context_misses = context_creation_count = 0
+                    if context_reuse < 1 or context_misses < 1 or context_creation_count < 1:
+                        blockers.append(
+                            f"repository insert {table_name} did not demonstrate "
+                            "reusable ClickHouse insert-context setup"
+                        )
+                    else:
+                        notes.append(
+                            f"repository insert {table_name} context_reuse={context_reuse} "
+                            f"context_creations={context_creation_count}"
+                        )
     _check_latency(
         blockers,
         notes,
