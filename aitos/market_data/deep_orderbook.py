@@ -89,6 +89,25 @@ class DeepOrderBookStore:
     def _levels(value: Any) -> list[list[float]]:
         return [[float(p), float(q)] for p, q in value]
 
+    async def _insert_rows(
+        self, table: str, rows: list[list[Any]], columns: list[str]
+    ) -> None:
+        settings = {
+            "async_insert": 1,
+            "wait_for_async_insert": 1,
+            "async_insert_use_adaptive_busy_timeout": 1,
+        }
+        repository_insert = getattr(self._repository, "_insert_rows", None)
+        if callable(repository_insert):
+            await repository_insert(table, rows, columns, settings=settings)
+            return
+        client = getattr(self._repository, "_client", None)
+        if client is None:
+            raise RuntimeError("repository ClickHouse client is not initialized")
+        await client.insert(
+            table, rows, column_names=columns, settings=settings
+        )
+
     async def persist(self, event: MarketEvent) -> None:
         """Compatibility single-event entry point using the same batch writer."""
         await self.persist_many([event])
@@ -156,10 +175,10 @@ class DeepOrderBookStore:
                 )
 
         if delta_rows:
-            await client.insert(
+            await self._insert_rows(
                 DEEP_DELTA_TABLE,
                 delta_rows,
-                column_names=[
+                [
                     "event_time",
                     "ingest_time",
                     "venue",
@@ -172,17 +191,12 @@ class DeepOrderBookStore:
                     "asks",
                     "event_id",
                 ],
-                settings={
-                    "async_insert": 1,
-                    "wait_for_async_insert": 1,
-                    "async_insert_use_adaptive_busy_timeout": 1,
-                },
             )
         if checkpoint_rows:
-            await client.insert(
+            await self._insert_rows(
                 DEEP_CHECKPOINT_TABLE,
                 checkpoint_rows,
-                column_names=[
+                [
                     "event_time",
                     "ingest_time",
                     "venue",
@@ -193,11 +207,6 @@ class DeepOrderBookStore:
                     "asks",
                     "event_id",
                 ],
-                settings={
-                    "async_insert": 1,
-                    "wait_for_async_insert": 1,
-                    "async_insert_use_adaptive_busy_timeout": 1,
-                },
             )
         self.rejected_symbols += rejected
         self.deltas_persisted += len(delta_rows)
