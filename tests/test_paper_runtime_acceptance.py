@@ -89,6 +89,19 @@ def _healthy_payload():
                                 "max_ms": 40,
                             },
                         },
+                        "repository_insert_round_trip": {
+                            "trade_ticks": {
+                                "count": 2,
+                                "p50_ms": 10,
+                                "p95_ms": 20,
+                                "p99_ms": 30,
+                                "max_ms": 40,
+                                "insert_context_cache_hits": 1,
+                                "insert_context_cache_misses": 1,
+                                "insert_context_reuse_count": 1,
+                                "insert_context_creation": {"count": 1, "p50_ms": 5, "p95_ms": 5, "max_ms": 5},
+                            }
+                        },
                     },
                 },
             },
@@ -207,6 +220,26 @@ def test_acceptance_gate_passes_with_fresh_stable_market_data(monkeypatch):
         _redis_groups(),
     )
     assert blockers == []
+
+
+def test_acceptance_requires_reusable_clickhouse_insert_context_for_repeated_writes():
+    health = _healthy_payload()
+    stats = health["modules"][0]["details"]["canonical_persistence"][
+        "repository_insert_round_trip"
+    ]["trade_ticks"]
+    stats["insert_context_reuse_count"] = 0
+
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+    )
+
+    assert any(
+        "did not demonstrate reusable ClickHouse insert-context setup" in item
+        for item in blockers
+    )
 
 
 def test_acceptance_blocks_missing_p99_in_latency_distribution():
