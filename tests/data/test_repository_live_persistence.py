@@ -5,10 +5,10 @@ from types import SimpleNamespace
 import pytest
 
 from aitos.data.repository import (
+    CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
     CREATE_LIVE_ANALYTICS_EVENTS,
     CREATE_MARKET_EVENTS,
     CREATE_VERSIONED_MARKET_EVENTS,
-    CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
     MarketDataRepository,
 )
 from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
