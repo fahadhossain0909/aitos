@@ -42,7 +42,6 @@ jobs:
         env:
           CLICKHOUSE_USER: aitos_test
           CLICKHOUSE_PASSWORD: aitos_test_password
-          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
         ports:
           - 8123:8123
         options: >-
@@ -96,31 +95,32 @@ jobs:
           curl -fsS --user "$CLICKHOUSE_USER:$CLICKHOUSE_PASSWORD" \
             'http://127.0.0.1:8123/' \
             --data-binary 'CREATE DATABASE IF NOT EXISTS aitos'
+          container="$(docker ps --filter 'ancestor=clickhouse/clickhouse-server:24.12-alpine' --format '{{.ID}}' | head -n 1)"
+          if [ -z "$container" ]; then
+            echo "ClickHouse service container was not found."
+            exit 1
+          fi
+          docker cp docker/clickhouse/users.d/aitos.xml \
+            "$container:/etc/clickhouse-server/users.d/aitos.xml"
+          docker restart "$container" >/dev/null
+          for i in {1..30}; do
+            if curl -fsS http://127.0.0.1:8123/ping >/dev/null; then break; fi
+            sleep 1
+          done
           python - <<'PY'
           import os
           import clickhouse_connect
 
-          connection = {
-              "host": os.environ["CLICKHOUSE_HOST"],
-              "port": int(os.environ["CLICKHOUSE_PORT"]),
-              "username": os.environ["CLICKHOUSE_USER"],
-              "password": os.environ["CLICKHOUSE_PASSWORD"],
-              "database": os.environ["CLICKHOUSE_DATABASE"],
-          }
-          client = clickhouse_connect.get_client(**connection)
-          client.command(
-              "ALTER USER aitos_test SETTINGS "
-              "async_insert_use_adaptive_busy_timeout=1, "
-              "async_insert_busy_timeout_ms=20, "
-              "async_insert_busy_timeout_min_ms=10, "
-              "async_insert_busy_timeout_max_ms=20"
+          client = clickhouse_connect.get_client(
+              host=os.environ["CLICKHOUSE_HOST"],
+              port=int(os.environ["CLICKHOUSE_PORT"]),
+              username=os.environ["CLICKHOUSE_USER"],
+              password=os.environ["CLICKHOUSE_PASSWORD"],
+              database=os.environ["CLICKHOUSE_DATABASE"],
           )
-          client.close()
-
-          verifier = clickhouse_connect.get_client(**connection)
           try:
               settings = dict(
-                  verifier.query(
+                  client.query(
                       "SELECT name, value FROM system.settings "
                       "WHERE name IN ('async_insert_busy_timeout_ms', "
                       "'async_insert_busy_timeout_min_ms', "
@@ -141,7 +141,7 @@ jobs:
                   )
               print("ClickHouse durable insert profile:", settings)
           finally:
-              verifier.close()
+              client.close()
           PY
       - name: Verify integration services
         run: |
