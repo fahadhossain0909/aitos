@@ -525,7 +525,7 @@ class DurableTradingStateStore:
                 "source_occurrence",
                 "payload_sha256",
             ]
-        await client.insert(table, [values], column_names=columns)
+        await self._insert_rows(table, [values], columns)
 
     async def load_income_cursor(self, account: str = "binance_usdm") -> int | None:
         client = self._client()
@@ -546,11 +546,10 @@ class DurableTradingStateStore:
     ) -> None:
         if cursor_time_ms < 0:
             raise ValueError("income cursor must be non-negative")
-        client = self._client()
-        await client.insert(
+        await self._insert_rows(
             "exchange_income_sync_cursor",
             [[account, int(cursor_time_ms), datetime.now(timezone.utc)]],
-            column_names=["account", "cursor_time_ms", "updated_at"],
+            ["account", "cursor_time_ms", "updated_at"],
         )
 
     async def load_income_retry_floor(
@@ -574,24 +573,10 @@ class DurableTradingStateStore:
     ) -> None:
         if not retry_id or event_time_ms < 0:
             raise ValueError("income retry identity and non-negative time are required")
-        await self._client().insert(
+        await self._insert_rows(
             "exchange_income_sync_retry",
-            [
-                [
-                    account,
-                    retry_id,
-                    int(event_time_ms),
-                    "pending",
-                    datetime.now(timezone.utc),
-                ]
-            ],
-            column_names=[
-                "account",
-                "retry_id",
-                "event_time_ms",
-                "state",
-                "updated_at",
-            ],
+            [[account, retry_id, int(event_time_ms), "pending", datetime.now(timezone.utc)]],
+            ["account", "retry_id", "event_time_ms", "state", "updated_at"],
         )
 
     async def resolve_income_retry(
@@ -599,16 +584,10 @@ class DurableTradingStateStore:
     ) -> None:
         if not retry_id:
             raise ValueError("income retry identity is required")
-        await self._client().insert(
+        await self._insert_rows(
             "exchange_income_sync_retry",
             [[account, retry_id, 0, "resolved", datetime.now(timezone.utc)]],
-            column_names=[
-                "account",
-                "retry_id",
-                "event_time_ms",
-                "state",
-                "updated_at",
-            ],
+            ["account", "retry_id", "event_time_ms", "state", "updated_at"],
         )
 
     async def save_order_intent(
@@ -617,37 +596,26 @@ class DurableTradingStateStore:
         """Durably record an order intent before any exchange side effect."""
         if not client_order_id:
             raise ValueError("client_order_id is required")
-        client = self._client()
         symbol = str(request.get("symbol") or "")
         if not symbol:
             raise ValueError("order intent symbol is required")
-        await client.insert(
+        await self._insert_rows(
             "order_execution_ledger",
-            [
-                [
-                    client_order_id,
-                    symbol,
-                    "SUBMITTING",
-                    json.dumps(dict(request), sort_keys=True, default=str),
-                    "",
-                    datetime.now(timezone.utc),
-                ]
-            ],
-            column_names=[
-                "client_order_id",
-                "symbol",
-                "state",
-                "request_json",
-                "result_json",
-                "updated_at",
-            ],
+            [[
+                client_order_id,
+                symbol,
+                "SUBMITTING",
+                json.dumps(dict(request), sort_keys=True, default=str),
+                "",
+                datetime.now(timezone.utc),
+            ]],
+            ["client_order_id", "symbol", "state", "request_json", "result_json", "updated_at"],
         )
 
     async def save_order_result(
         self, client_order_id: str, symbol: str, result: Mapping[str, Any]
     ) -> None:
         """Persist the authoritative acknowledgement/fill returned by the executor."""
-        client = self._client()
         payload = dict(result)
         existing = await self.load_order_record(client_order_id)
         request_json = json.dumps(
@@ -663,26 +631,17 @@ class DurableTradingStateStore:
             )
             else "REJECTED"
         )
-        await client.insert(
+        await self._insert_rows(
             "order_execution_ledger",
-            [
-                [
-                    client_order_id,
-                    symbol,
-                    state,
-                    request_json,
-                    json.dumps(payload, sort_keys=True, default=str),
-                    datetime.now(timezone.utc),
-                ]
-            ],
-            column_names=[
-                "client_order_id",
-                "symbol",
-                "state",
-                "request_json",
-                "result_json",
-                "updated_at",
-            ],
+            [[
+                client_order_id,
+                symbol,
+                state,
+                request_json,
+                json.dumps(payload, sort_keys=True, default=str),
+                datetime.now(timezone.utc),
+            ]],
+            ["client_order_id", "symbol", "state", "request_json", "result_json", "updated_at"],
         )
 
     async def load_pending_order_intents(self) -> list[dict[str, Any]]:
@@ -809,7 +768,6 @@ class DurableTradingStateStore:
         }
 
     async def save_trade(self, trade: Trade) -> None:
-        client = self._client()
         payload = trade.to_dict()
         if trade.account_scope and trade.account_scope != self.account_scope:
             raise ValueError("trade account scope does not match state-store scope")
@@ -833,24 +791,10 @@ class DurableTradingStateStore:
                     state=trade.state.value,
                 )
             else:
-                await client.insert(
+                await self._insert_rows(
                     "trade_runtime_state",
-                    [
-                        [
-                            trade.trade_id,
-                            trade.symbol,
-                            trade.state.value,
-                            payload_json,
-                            updated_at,
-                        ]
-                    ],
-                    column_names=[
-                        "trade_id",
-                        "symbol",
-                        "state",
-                        "payload_json",
-                        "updated_at",
-                    ],
+                    [[trade.trade_id, trade.symbol, trade.state.value, payload_json, updated_at]],
+                    ["trade_id", "symbol", "state", "payload_json", "updated_at"],
                 )
         except Exception:
             logger.exception(
@@ -971,7 +915,6 @@ class DurableTradingStateStore:
         """Archive a terminal paper trade before removing its open-state row."""
         if trade.state != TradeLifecycleState.POSITION_CLOSED:
             raise ValueError("only closed trades can be archived")
-        client = self._client()
         if trade.account_scope and trade.account_scope != self.account_scope:
             raise ValueError("trade account scope does not match state-store scope")
         trade.account_scope = self.account_scope
@@ -988,10 +931,10 @@ class DurableTradingStateStore:
                 updated_at,
             )
         else:
-            await client.insert(
+            await self._insert_rows(
                 "paper_closed_trade_ledger",
                 [[trade.trade_id, payload_json, updated_at]],
-                column_names=["trade_id", "payload_json", "updated_at"],
+                ["trade_id", "payload_json", "updated_at"],
             )
 
     async def query_closed_history(
@@ -1095,19 +1038,12 @@ class DurableTradingStateStore:
             ) from exc
 
     async def save_drawdown(self, asset: str, equity: float, peak: float) -> None:
-        client = self._client()
         drawdown = ((peak - equity) / peak * 100.0) if peak > 0 else 0.0
         try:
-            await client.insert(
+            await self._insert_rows(
                 "portfolio_drawdown_state",
                 [[asset, datetime.now(timezone.utc), equity, peak, drawdown]],
-                column_names=[
-                    "asset",
-                    "time",
-                    "equity_usd",
-                    "peak_equity_usd",
-                    "drawdown_pct",
-                ],
+                ["asset", "time", "equity_usd", "peak_equity_usd", "drawdown_pct"],
             )
         except Exception:
             logger.exception(
@@ -1143,6 +1079,16 @@ class DurableTradingStateStore:
         if not result.result_rows or result.result_rows[0][0] is None:
             return None
         return float(result.result_rows[0][0])
+
+    async def _insert_rows(
+        self, table: str, rows: list[list[Any]], columns: list[str]
+    ) -> None:
+        """Use the repository's cached durable insert path when available."""
+        repository_insert = getattr(self._repository, "_insert_rows", None)
+        if callable(repository_insert):
+            await repository_insert(table, rows, columns)
+            return
+        await self._client().insert(table, rows, column_names=columns)
 
     def _client(self) -> Any:
         if self._repository is None or self._repository._client is None:
