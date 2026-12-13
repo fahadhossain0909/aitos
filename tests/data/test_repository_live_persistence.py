@@ -355,6 +355,56 @@ async def test_insert_rows_reuses_context_and_serializes_concurrent_batches():
 
 
 @pytest.mark.asyncio
+async def test_single_row_repository_writes_reuse_context_and_preserve_deduplication():
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = ReusableContextClient()
+    repo._initialized = True
+    repo._batch_size = 64
+
+    await repo.save_market_event(make_event())
+    await repo.save_market_event(make_event())
+    assert repo._client.context_creations == 1
+    assert len(repo._client.inserts) == 2
+    assert all(
+        settings["wait_for_async_insert"] == 1
+        for settings in repo._client.insert_settings
+    )
+    assert all(
+        settings["log_comment"].startswith("aitos:market_events:")
+        for settings in repo._client.insert_settings
+    )
+
+    record = SimpleNamespace(
+        experience_id="experience-42",
+        timestamp=datetime.now(timezone.utc),
+        source="paper",
+        symbol="BTCUSDT",
+        decision="LONG",
+        outcome="WIN",
+        reward=1.0,
+        confidence=0.9,
+        quantity=0.01,
+        price=90000.0,
+        features={},
+        market_state={},
+        risk_state={},
+        strategy_version="v1",
+        model_version="m1",
+        metadata={},
+    )
+    await repo.save_learning_experience(record)
+
+    assert repo._client.context_creations == 2
+    assert (
+        repo._client.insert_settings[-1]["insert_deduplication_token"]
+        == "experience-42"
+    )
+    assert repo._client.insert_settings[-1]["log_comment"].startswith(
+        "aitos:learning_experiences:"
+    )
+
+
+@pytest.mark.asyncio
 async def test_insert_rows_does_not_create_context_for_empty_batch():
     repo = MarketDataRepository.__new__(MarketDataRepository)
     repo._client = ReusableContextClient()
