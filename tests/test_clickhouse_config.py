@@ -1,5 +1,5 @@
-from pathlib import Path
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 
 def test_clickhouse_profile_bounds_durable_async_insert_latency():
