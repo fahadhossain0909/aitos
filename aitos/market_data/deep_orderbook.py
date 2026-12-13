@@ -104,9 +104,7 @@ class DeepOrderBookStore:
         client = getattr(self._repository, "_client", None)
         if client is None:
             raise RuntimeError("repository ClickHouse client is not initialized")
-        await client.insert(
-            table, rows, column_names=columns, settings=settings
-        )
+        await client.insert(table, rows, column_names=columns, settings=settings)
 
     async def persist(self, event: MarketEvent) -> None:
         """Compatibility single-event entry point using the same batch writer."""
