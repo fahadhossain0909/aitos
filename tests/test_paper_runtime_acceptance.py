@@ -99,7 +99,12 @@ def _healthy_payload():
                                 "insert_context_cache_hits": 1,
                                 "insert_context_cache_misses": 1,
                                 "insert_context_reuse_count": 1,
-                                "insert_context_creation": {"count": 1, "p50_ms": 5, "p95_ms": 5, "max_ms": 5},
+                                "insert_context_creation": {
+                                    "count": 1,
+                                    "p50_ms": 5,
+                                    "p95_ms": 5,
+                                    "max_ms": 5,
+                                },
                             }
                         },
                     },
