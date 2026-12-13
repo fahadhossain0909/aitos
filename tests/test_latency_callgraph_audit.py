@@ -502,9 +502,7 @@ def test_callgraph_classifies_lifecycle_lock_filesystem_and_injected_calls(
 def test_scan_cycle_resolves_typed_injected_component_call_edges():
     report = audit.collect(["aitos"])
     root = "aitos.app.run_scan_and_trade_cycle"
-    reachable = set(
-        report["root_reachability"]["by_root"][root]["reachable_functions"]
-    )
+    reachable = set(report["root_reachability"]["by_root"][root]["reachable_functions"])
 
     assert (
         "aitos.intelligence.scanner.OpportunityScanner.iter_candidate_batches"
