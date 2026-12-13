@@ -575,7 +575,15 @@ class DurableTradingStateStore:
             raise ValueError("income retry identity and non-negative time are required")
         await self._insert_rows(
             "exchange_income_sync_retry",
-            [[account, retry_id, int(event_time_ms), "pending", datetime.now(timezone.utc)]],
+            [
+                [
+                    account,
+                    retry_id,
+                    int(event_time_ms),
+                    "pending",
+                    datetime.now(timezone.utc),
+                ]
+            ],
             ["account", "retry_id", "event_time_ms", "state", "updated_at"],
         )
 
@@ -586,7 +594,15 @@ class DurableTradingStateStore:
             raise ValueError("income retry identity is required")
         await self._insert_rows(
             "exchange_income_sync_retry",
-            [[account, retry_id, 0, "resolved", datetime.now(timezone.utc)]],
+            [
+                [
+                    account,
+                    retry_id,
+                    0,
+                    "resolved",
+                    datetime.now(timezone.utc),
+                ]
+            ],
             ["account", "retry_id", "event_time_ms", "state", "updated_at"],
         )
 
@@ -601,15 +617,24 @@ class DurableTradingStateStore:
             raise ValueError("order intent symbol is required")
         await self._insert_rows(
             "order_execution_ledger",
-            [[
-                client_order_id,
-                symbol,
-                "SUBMITTING",
-                json.dumps(dict(request), sort_keys=True, default=str),
-                "",
-                datetime.now(timezone.utc),
-            ]],
-            ["client_order_id", "symbol", "state", "request_json", "result_json", "updated_at"],
+            [
+                [
+                    client_order_id,
+                    symbol,
+                    "SUBMITTING",
+                    json.dumps(dict(request), sort_keys=True, default=str),
+                    "",
+                    datetime.now(timezone.utc),
+                ]
+            ],
+            [
+                "client_order_id",
+                "symbol",
+                "state",
+                "request_json",
+                "result_json",
+                "updated_at",
+            ],
         )
 
     async def save_order_result(
@@ -633,15 +658,24 @@ class DurableTradingStateStore:
         )
         await self._insert_rows(
             "order_execution_ledger",
-            [[
-                client_order_id,
-                symbol,
-                state,
-                request_json,
-                json.dumps(payload, sort_keys=True, default=str),
-                datetime.now(timezone.utc),
-            ]],
-            ["client_order_id", "symbol", "state", "request_json", "result_json", "updated_at"],
+            [
+                [
+                    client_order_id,
+                    symbol,
+                    state,
+                    request_json,
+                    json.dumps(payload, sort_keys=True, default=str),
+                    datetime.now(timezone.utc),
+                ]
+            ],
+            [
+                "client_order_id",
+                "symbol",
+                "state",
+                "request_json",
+                "result_json",
+                "updated_at",
+            ],
         )
 
     async def load_pending_order_intents(self) -> list[dict[str, Any]]:
