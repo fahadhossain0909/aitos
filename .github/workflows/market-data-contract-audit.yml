@@ -100,32 +100,48 @@ jobs:
           import os
           import clickhouse_connect
 
-          client = clickhouse_connect.get_client(
-              host=os.environ["CLICKHOUSE_HOST"],
-              port=int(os.environ["CLICKHOUSE_PORT"]),
-              username=os.environ["CLICKHOUSE_USER"],
-              password=os.environ["CLICKHOUSE_PASSWORD"],
-              database=os.environ["CLICKHOUSE_DATABASE"],
+          connection = {
+              "host": os.environ["CLICKHOUSE_HOST"],
+              "port": int(os.environ["CLICKHOUSE_PORT"]),
+              "username": os.environ["CLICKHOUSE_USER"],
+              "password": os.environ["CLICKHOUSE_PASSWORD"],
+              "database": os.environ["CLICKHOUSE_DATABASE"],
+          }
+          client = clickhouse_connect.get_client(**connection)
+          client.command(
+              "ALTER USER aitos_test SETTINGS "
+              "async_insert_use_adaptive_busy_timeout=1, "
+              "async_insert_busy_timeout_ms=20, "
+              "async_insert_busy_timeout_min_ms=10, "
+              "async_insert_busy_timeout_max_ms=20"
           )
+          client.close()
+
+          verifier = clickhouse_connect.get_client(**connection)
           try:
-              client.command(
-                  "ALTER USER aitos_test SETTINGS "
-                  "async_insert_use_adaptive_busy_timeout=1, "
-                  "async_insert_busy_timeout_ms=20, "
-                  "async_insert_busy_timeout_min_ms=10, "
-                  "async_insert_busy_timeout_max_ms=20"
+              settings = dict(
+                  verifier.query(
+                      "SELECT name, value FROM system.settings "
+                      "WHERE name IN ('async_insert_busy_timeout_ms', "
+                      "'async_insert_busy_timeout_min_ms', "
+                      "'async_insert_busy_timeout_max_ms', "
+                      "'async_insert_use_adaptive_busy_timeout') "
+                      "ORDER BY name"
+                  ).result_rows
               )
-              settings = client.query(
-                  "SELECT name, value FROM system.settings "
-                  "WHERE name IN ('async_insert_busy_timeout_ms', "
-                  "'async_insert_busy_timeout_min_ms', "
-                  "'async_insert_busy_timeout_max_ms', "
-                  "'async_insert_use_adaptive_busy_timeout') "
-                  "ORDER BY name"
-              ).result_rows
+              expected = {
+                  "async_insert_busy_timeout_ms": "20",
+                  "async_insert_busy_timeout_min_ms": "10",
+                  "async_insert_busy_timeout_max_ms": "20",
+                  "async_insert_use_adaptive_busy_timeout": "1",
+              }
+              if settings != expected:
+                  raise SystemExit(
+                      f"ClickHouse durable insert profile mismatch: {settings}"
+                  )
               print("ClickHouse durable insert profile:", settings)
           finally:
-              client.close()
+              verifier.close()
           PY
       - name: Verify integration services
         run: |
