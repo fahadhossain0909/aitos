@@ -827,7 +827,15 @@ class DurableTradingStateStore:
             else:
                 await self._insert_rows(
                     "trade_runtime_state",
-                    [[trade.trade_id, trade.symbol, trade.state.value, payload_json, updated_at]],
+                    [
+                        [
+                            trade.trade_id,
+                            trade.symbol,
+                            trade.state.value,
+                            payload_json,
+                            updated_at,
+                        ]
+                    ],
                     ["trade_id", "symbol", "state", "payload_json", "updated_at"],
                 )
         except Exception:
