@@ -497,3 +497,28 @@ def test_callgraph_classifies_lifecycle_lock_filesystem_and_injected_calls(
         "object_or_injected_method_requires_source_review" in calls["service.refresh"]
     )
     assert "type_constructor_or_factory_candidate" in calls["RiskLimits"]
+
+
+def test_scan_cycle_resolves_typed_injected_component_call_edges():
+    report = audit.collect(["aitos"])
+    root = "aitos.app.run_scan_and_trade_cycle"
+    reachable = set(
+        report["root_reachability"]["by_root"][root]["reachable_functions"]
+    )
+
+    assert (
+        "aitos.intelligence.scanner.OpportunityScanner.iter_candidate_batches"
+        in reachable
+    )
+    assert "aitos.risk.risk_engine.RiskEngine.assess" in reachable
+    assert "aitos.trading.lifecycle.TradeLifecycle.submit_opportunity" in reachable
+
+    dynamic_calls = {
+        (item["source"], item["call"], item["statically_resolved"])
+        for item in report["dynamic_dispatch_candidates"]
+    }
+    assert (
+        root,
+        "components.scanner.iter_candidate_batches",
+        True,
+    ) in dynamic_calls
