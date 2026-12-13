@@ -194,6 +194,7 @@ class MarketDataRepository(AITOSModule):
         ] = {}
         self._insert_context_cache_hits: dict[str, int] = defaultdict(int)
         self._insert_context_cache_misses: dict[str, int] = defaultdict(int)
+        self._insert_context_reuse_count: dict[str, int] = defaultdict(int)
         self._insert_context_creation_samples_ms: dict[
             str, deque[float]
         ] = defaultdict(lambda: deque(maxlen=512))
@@ -739,6 +740,11 @@ class MarketDataRepository(AITOSModule):
                     hits = defaultdict(int)
                     self._insert_context_cache_hits = hits
                 hits[table] += 1
+                reuse_count = getattr(self, "_insert_context_reuse_count", None)
+                if reuse_count is None:
+                    reuse_count = defaultdict(int)
+                    self._insert_context_reuse_count = reuse_count
+                reuse_count[table] += 1
             elif callable(create_context):
                 misses = getattr(self, "_insert_context_cache_misses", None)
                 if misses is None:
@@ -766,6 +772,12 @@ class MarketDataRepository(AITOSModule):
             batch_size = max(1, int(getattr(self, "_batch_size", len(rows))))
             for offset in range(0, len(rows), batch_size):
                 batch = rows[offset : offset + batch_size]
+                if context is not None and offset > 0:
+                    reuse_count = getattr(self, "_insert_context_reuse_count", None)
+                    if reuse_count is None:
+                        reuse_count = defaultdict(int)
+                        self._insert_context_reuse_count = reuse_count
+                    reuse_count[table] += 1
                 # Canonical persistence ACKs are issued only after ClickHouse
                 # has flushed the async insert. Never fall back to fire-and-forget.
                 # A fresh comment identifies each insert without passing the
@@ -894,6 +906,9 @@ class MarketDataRepository(AITOSModule):
                 ).get(table, 0),
                 "insert_context_cache_misses": getattr(
                     self, "_insert_context_cache_misses", {}
+                ).get(table, 0),
+                "insert_context_reuse_count": getattr(
+                    self, "_insert_context_reuse_count", {}
                 ).get(table, 0),
                 "insert_context_creation": self._context_creation_latency_snapshot(
                     table
