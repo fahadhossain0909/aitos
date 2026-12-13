@@ -157,6 +157,7 @@ def _insert_worker(
             {
                 "async_insert": 1,
                 "wait_for_async_insert": 1,
+                "async_insert_use_adaptive_busy_timeout": 1,
                 "async_insert_busy_timeout_ms": flush_window_ms,
             }
         )
