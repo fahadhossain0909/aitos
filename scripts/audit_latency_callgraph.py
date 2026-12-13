@@ -156,13 +156,71 @@ def dotted(node: ast.AST) -> str:
     return ""
 
 
+def annotation_type(
+    node: ast.AST | None, imports: dict[str, str], module: str
+) -> str | None:
+    """Resolve a conservative class type from a Python annotation."""
+    if node is None:
+        return None
+    if isinstance(node, ast.Name):
+        if node.id in {"None", "NoneType", "Any"}:
+            return None
+        return imports.get(node.id, f"{module}.{node.id}")
+    if isinstance(node, ast.Attribute):
+        value = dotted(node)
+        head, dot, tail = value.partition(".")
+        return f"{imports[head]}.{tail}" if dot and head in imports else value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return annotation_type(node.left, imports, module) or annotation_type(
+            node.right, imports, module
+        )
+    if isinstance(node, ast.Subscript):
+        if isinstance(node.value, ast.Name) and node.value.id in {
+            "Optional",
+            "Union",
+        }:
+            candidates = (
+                node.slice.elts
+                if isinstance(node.slice, ast.Tuple)
+                else [node.slice]
+            )
+            for candidate in candidates:
+                resolved = annotation_type(candidate, imports, module)
+                if resolved:
+                    return resolved
+        return None
+    return None
+
+
+def resolve_receiver_type(
+    receiver: str | None,
+    parameter_types: dict[str, str],
+    class_attribute_types: dict[str, dict[str, str]],
+) -> str | None:
+    """Resolve injected object chains such as components.scanner.method()."""
+    if not receiver:
+        return None
+    parts = receiver.split(".")
+    resolved = parameter_types.get(parts[0])
+    for attribute in parts[1:]:
+        if resolved is None:
+            return None
+        resolved = class_attribute_types.get(resolved, {}).get(attribute)
+    return resolved
+
+
 class FunctionScan(ast.NodeVisitor):
     def __init__(
-        self, module: str, function: str, class_scope: str | None = None
+        self,
+        module: str,
+        function: str,
+        class_scope: str | None = None,
+        parameter_types: dict[str, str] | None = None,
     ) -> None:
         self.module = module
         self.function = function
         self.class_scope = class_scope
+        self.parameter_types = parameter_types or {}
         self.calls: list[dict[str, object]] = []
         self.awaits: list[int] = []
         self.operations: list[dict[str, object]] = []
@@ -196,7 +254,10 @@ class FunctionScan(ast.NodeVisitor):
                 "line": node.lineno,
                 "class": self.class_scope,
                 "receiver": receiver,
-                "dynamic_dispatch_candidate": receiver in {"self", "cls"}
+                "dynamic_dispatch_candidate": (
+                    receiver is not None
+                    and receiver.split(".", 1)[0] in self.parameter_types
+                )
                 or isinstance(node.func, ast.Call),
             }
         )
@@ -287,6 +348,7 @@ def collect(paths: list[str]) -> dict[str, object]:
     modules: dict[str, dict[str, object]] = {}
     function_index: dict[str, str] = {}
     class_index: dict[str, str] = {}
+    class_attribute_types: dict[str, dict[str, str]] = {}
     for path in sorted(set(files)):
         try:
             source = path.read_text(encoding="utf-8")
@@ -306,6 +368,19 @@ def collect(paths: list[str]) -> dict[str, object]:
                     imports[alias.asname or alias.name] = f"{base}.{alias.name}".strip(
                         "."
                     )
+        for class_node in (
+            node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)
+        ):
+            attributes: dict[str, str] = {}
+            for member in class_node.body:
+                if isinstance(member, ast.AnnAssign) and isinstance(
+                    member.target, ast.Name
+                ):
+                    resolved = annotation_type(member.annotation, imports, module)
+                    if resolved:
+                        attributes[member.target.id] = resolved
+            class_attribute_types[f"{module}.{class_node.name}"] = attributes
+
         module_constants: dict[str, object] = {}
         for statement in tree.body:
             if isinstance(statement, ast.Assign):
@@ -390,7 +465,24 @@ def collect(paths: list[str]) -> dict[str, object]:
                     collect_definitions(node.body, class_name, class_name)
                 elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     qualified = f"{scope}.{node.name}"
-                    scan = FunctionScan(module, qualified, class_scope)
+                    parameter_types: dict[str, str] = {}
+                    if class_scope:
+                        parameter_types["self"] = class_scope
+                        parameter_types["cls"] = class_scope
+                    arguments = (
+                        list(node.args.posonlyargs)
+                        + list(node.args.args)
+                        + list(node.args.kwonlyargs)
+                    )
+                    for argument in arguments:
+                        resolved = annotation_type(
+                            argument.annotation, imports, module
+                        )
+                        if resolved:
+                            parameter_types[argument.arg] = resolved
+                    scan = FunctionScan(
+                        module, qualified, class_scope, parameter_types
+                    )
                     scan.module_constants = module_constants
                     scan.parameter_defaults = _parameter_defaults(
                         node, module_constants
@@ -411,6 +503,7 @@ def collect(paths: list[str]) -> dict[str, object]:
                             "line": node.lineno,
                             "async": isinstance(node, ast.AsyncFunctionDef),
                             "class": class_scope,
+                            "parameter_types": parameter_types,
                             "await_lines": sorted(set(scan.awaits)),
                             "calls": scan.calls,
                             "operations": scan.operations,
@@ -448,6 +541,14 @@ def collect(paths: list[str]) -> dict[str, object]:
                     candidates.append(
                         f"{imports[head]}.{tail}" if dot else imports[head]
                     )
+                receiver_type = resolve_receiver_type(
+                    call.get("receiver"),
+                    fn.get("parameter_types", {}),
+                    class_attribute_types,
+                )
+                if receiver_type:
+                    method_name = name.rsplit(".", 1)[-1]
+                    candidates.append(f"{receiver_type}.{method_name}")
                 target = next(
                     (candidate for candidate in candidates if candidate in known), None
                 )
