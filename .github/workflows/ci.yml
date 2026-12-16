@@ -208,8 +208,8 @@ jobs:
             tests/test_app_wiring.py::test_initialize_all_and_shutdown_all_completes_cleanly
           first_status=$?
           echo "initialize_shutdown_test_exit=$first_status"
-          find . /tmp -maxdepth 4 -type f \\( -name 'core' -o -name 'core.*' -o -name '*.core' \\) -print
-          for core in $(find . /tmp -maxdepth 4 -type f \\( -name 'core' -o -name 'core.*' -o -name '*.core' \\)); do
+          find . /tmp -maxdepth 4 -type f \( -name 'core' -o -name 'core.*' -o -name '*.core' \) -print
+          for core in $(find . /tmp -maxdepth 4 -type f \( -name 'core' -o -name 'core.*' -o -name '*.core' \)); do
             gdb -batch -ex 'set pagination off' -ex 'thread apply all bt full' "$(command -v python)" "$core" || true
           done
           python -X faulthandler -m pytest -vv --tb=long --timeout=60 \
