@@ -82,6 +82,8 @@ class ReusableContextClient:
                 query_id=lambda: f"query-{len(self.inserts)}"
             )
         finally:
+            # Track concurrent calls, not the cumulative number of inserts.
+            self.active_inserts -= 1
             # Match clickhouse-connect AsyncClient.data_insert() cleanup.
             context.data = None
 
