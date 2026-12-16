@@ -204,14 +204,25 @@ jobs:
           ulimit -c unlimited
           first_status=0
           second_status=0
-          python -X faulthandler -m pytest -vv --tb=long --timeout=60 \
-            tests/test_app_wiring.py::test_initialize_all_and_shutdown_all_completes_cleanly
+          echo "kernel_core_pattern=$(cat /proc/sys/kernel/core_pattern)"
+          echo "core_ulimit=$(ulimit -c)"
+          df -h /dev/shm /tmp || true
+          set -o pipefail
+          gdb -batch \
+            -ex 'set pagination off' \
+            -ex 'handle SIGBUS stop print nopass' \
+            -ex 'handle SIGSEGV stop print nopass' \
+            -ex run \
+            -ex 'echo ===== NATIVE CRASH BACKTRACE =====\\n' \
+            -ex 'thread apply all bt full' \
+            --args python -X faulthandler -m pytest -vv --tb=long --timeout=60 \
+              tests/test_app_wiring.py::test_initialize_all_and_shutdown_all_completes_cleanly \
+            2>&1 | tee /tmp/initialize-shutdown-gdb.log
           first_status=$?
+          if grep -Eq 'Program received signal SIG(BUS|SEGV)' /tmp/initialize-shutdown-gdb.log; then
+            first_status=1
+          fi
           echo "initialize_shutdown_test_exit=$first_status"
-          find . /tmp -maxdepth 4 -type f \( -name 'core' -o -name 'core.*' -o -name '*.core' \) -print
-          for core in $(find . /tmp -maxdepth 4 -type f \( -name 'core' -o -name 'core.*' -o -name '*.core' \)); do
-            gdb -batch -ex 'set pagination off' -ex 'thread apply all bt full' "$(command -v python)" "$core" || true
-          done
           python -X faulthandler -m pytest -vv --tb=long --timeout=60 \
             tests/test_app_subscription_ownership.py::test_shutdown_waits_for_application_owned_inprocess_subscriptions
           second_status=$?
