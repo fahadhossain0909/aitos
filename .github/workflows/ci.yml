@@ -187,6 +187,38 @@ jobs:
             fi
           fi
           exit "$status"
+      - name: Install native crash debugger (Python 3.12)
+        if: matrix.python-version == '3.12'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gdb
+      - name: Isolate application initialize/shutdown regression (Python 3.12)
+        if: matrix.python-version == '3.12'
+        env:
+          PYTHONPATH: .
+          PYTHONFAULTHANDLER: '1'
+          PYTHONMALLOC: debug
+        shell: bash
+        run: |
+          set +e
+          ulimit -c unlimited
+          first_status=0
+          second_status=0
+          python -X faulthandler -m pytest -vv --tb=long --timeout=60 \
+            tests/test_app_wiring.py::test_initialize_all_and_shutdown_all_completes_cleanly
+          first_status=$?
+          echo "initialize_shutdown_test_exit=$first_status"
+          find . /tmp -maxdepth 4 -type f \\( -name 'core' -o -name 'core.*' -o -name '*.core' \\) -print
+          for core in $(find . /tmp -maxdepth 4 -type f \\( -name 'core' -o -name 'core.*' -o -name '*.core' \\)); do
+            gdb -batch -ex 'set pagination off' -ex 'thread apply all bt full' "$(command -v python)" "$core" || true
+          done
+          python -X faulthandler -m pytest -vv --tb=long --timeout=60 \
+            tests/test_app_subscription_ownership.py::test_shutdown_waits_for_application_owned_inprocess_subscriptions
+          second_status=$?
+          echo "subscription_shutdown_test_exit=$second_status"
+          if [ "$first_status" -ne 0 ] || [ "$second_status" -ne 0 ]; then
+            exit 1
+          fi
       - name: Upload native crash diagnostics
         if: always()
         uses: actions/upload-artifact@v7.0.1
@@ -196,19 +228,9 @@ jobs:
             core
             core.*
             *.core
+            /tmp/core*
             /var/lib/apport/coredump/*
           if-no-files-found: ignore
-      - name: Isolate application initialize/shutdown regression (Python 3.12)
-        if: matrix.python-version == '3.12'
-        env:
-          PYTHONPATH: .
-          PYTHONFAULTHANDLER: '1'
-          PYTHONMALLOC: debug
-        run: |
-          ulimit -c unlimited
-          python -X faulthandler -m pytest -vv --tb=long --timeout=60 \
-            tests/test_app_wiring.py::test_initialize_all_and_shutdown_all_completes_cleanly \
-            tests/test_app_subscription_ownership.py::test_shutdown_waits_for_application_owned_inprocess_subscriptions
 
       - name: Run unit and integration tests with coverage
         env:
