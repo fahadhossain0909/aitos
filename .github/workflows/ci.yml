@@ -159,6 +159,13 @@ jobs:
           CLICKHOUSE_DATABASE=$CLICKHOUSE_DATABASE
           AITOS_RUNTIME_IMAGE=ghcr.io/fahadhossain0909/aitos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
           EOF
+      - name: Isolate ClickHouse reusable insert-context regression
+        env:
+          PYTHONPATH: .
+        run: |
+          python -X faulthandler -m pytest -vv --tb=long --showlocals --timeout=30 \
+            tests/data/test_repository_live_persistence.py::test_insert_rows_reuses_context_and_serializes_concurrent_batches
+
       - name: Focused latency regression diagnostics
         shell: bash
         run: |
