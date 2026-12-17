@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import cProfile
+import json
 import sys
 from pathlib import Path
 
@@ -309,7 +310,10 @@ def test_acceptance_blocks_missing_clickhouse_server_query_log_correlation():
     assert any("missing ClickHouse server-side" in item for item in blockers)
 
 
-def test_acceptance_requires_query_id_async_insert_and_flush_latency_distributions():
+def test_acceptance_requires_query_id_async_insert_and_flush_latency_distributions(
+    monkeypatch,
+):
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "10")
     health = _healthy_payload()
     persistence = health["modules"][0]["details"]["canonical_persistence"]
     latency = {
