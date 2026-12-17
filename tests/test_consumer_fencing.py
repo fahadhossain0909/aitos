@@ -84,12 +84,13 @@ async def test_expired_owner_cannot_renew_or_release_new_fence():
 
     assert not await first.renew()
     await first.release()
-    assert redis.values[second.lease_key] == second.value
+    successor_value = second.value
+    assert redis.values[second.lease_key] == successor_value
     with pytest.raises(ConsumerLeaseLost):
         await first.assert_owned()
     await second.assert_owned()
     await second.release()
-    assert stale_value != second.value
+    assert stale_value != successor_value
 
 
 @pytest.mark.asyncio
