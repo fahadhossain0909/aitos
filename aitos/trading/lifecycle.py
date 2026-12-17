@@ -96,6 +96,7 @@ from aitos.trading.tp_contract import TakeProfitExecutionContract
 
 if TYPE_CHECKING:
     from aitos.intelligence.amt.volume_profile import VolumeProfile
+    from aitos.intelligence.liquidity_intelligence import LiquidityLevel
     from aitos.intelligence.liquidity_tracker import LiquidityEvent
     from aitos.intelligence.order_flow_engine import OrderFlowFeatures
     from aitos.trading.market_context import MarketContextProvider
@@ -837,6 +838,7 @@ class TradeLifecycle(AITOSModule):
         order_flow: OrderFlowFeatures | None = None,
         volume_profile: VolumeProfile | None = None,
         liquidity_events: Sequence[LiquidityEvent] = (),
+        liquidity_levels: Sequence[LiquidityLevel] = (),
         prior_highs: Sequence[float] = (),
         prior_lows: Sequence[float] = (),
         swing_highs: Sequence[float] = (),
@@ -950,6 +952,7 @@ class TradeLifecycle(AITOSModule):
                     order_flow=order_flow,
                     volume_profile=volume_profile,
                     liquidity_events=liquidity_events,
+                    liquidity_levels=liquidity_levels,
                     prior_highs=prior_highs,
                     prior_lows=prior_lows,
                     swing_highs=swing_highs,
