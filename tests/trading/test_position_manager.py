@@ -5,6 +5,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from aitos.intelligence.exit_intelligence import ExitAction
+from aitos.intelligence.liquidity_intelligence import (
+    LiquidityLevel,
+    LiquiditySide,
+    LiquiditySource,
+)
 from aitos.intelligence.path_planner import TargetExtensionDecision
 from aitos.models.trade import Trade, TradeLifecycleState, TradeSide
 from aitos.trading.persistent_state import _trade_from_dict
@@ -148,4 +153,31 @@ def test_adaptive_stagnation_does_not_count_bars_closed_before_entry():
             datetime.fromtimestamp(2701, tz=timezone.utc), trade
         )
         == "900:1800"
+    )
+
+
+
+def test_position_manager_routes_live_liquidity_levels_into_path_plan():
+    level = LiquidityLevel(
+        level_id="btc-equal-highs-15m",
+        symbol="BTCUSDT",
+        side=LiquiditySide.BUY_SIDE,
+        price=80000.0,
+        source=LiquiditySource.EQUAL_HIGHS,
+        timeframe="15m",
+        strength=85.0,
+        touch_count=3,
+    )
+
+    action = PositionManager().evaluate(
+        trade=_open_trade(),
+        current_price=79400.0,
+        liquidity_levels=(level,),
+    )
+
+    assert action.path_plan is not None
+    assert any(
+        destination.price == level.price
+        and destination.market_structure_type == "liquidity_pool"
+        for destination in action.path_plan.upside
     )
