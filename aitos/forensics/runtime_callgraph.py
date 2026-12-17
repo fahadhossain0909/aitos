@@ -160,9 +160,7 @@ class RuntimeCallGraph:
         )
         objects = gc.get_objects()
         live_resources = [
-            resource
-            for resource in objects
-            if isinstance(resource, resource_types)
+            resource for resource in objects if isinstance(resource, resource_types)
         ][:1000]
         if not live_resources:
             return []
