@@ -218,7 +218,12 @@ def test_capture_rejects_kline_gaps_and_out_of_window_market_rows():
             "source": "depth_events",
             "index": 0,
             "source_time": (end + timedelta(seconds=1)).isoformat(),
-        }
+        },
+        {
+            "source": "closed_websocket_klines",
+            "index": 1,
+            "source_time": (start + timedelta(minutes=2)).isoformat(),
+        },
     ]
 
 
