@@ -65,7 +65,11 @@ async def test_shutdown_cancels_all_idle_blocking_stream_reads(fake_redis):
     )
     for topic in topics:
         await bus.publish(
-            Event(topic=topic, payload={"probe": True}, source_module="shutdown-test")
+            Event(
+                topic=topic,
+                payload={"probe": True},
+                source_module="shutdown-test",
+            )
         )
 
     seen: set[str] = set()
