@@ -256,10 +256,10 @@ jobs:
           set -euo pipefail
           for test_file in $(find tests/market_data -maxdepth 1 -name 'test_*.py' | sort); do
             echo "Running isolated market-data test file: $test_file"
-            pytest -vv --timeout=120 --timeout-method=signal -o faulthandler_timeout=60 "$test_file"
+            pytest -vv --timeout=120 --timeout-method=thread -o faulthandler_timeout=60 "$test_file"
           done
           echo "Running isolated live-start regression"
-          pytest -vv --timeout=120 --timeout-method=signal -o faulthandler_timeout=60 tests/test_event_bus_live_start.py
+          pytest -vv --timeout=120 --timeout-method=thread -o faulthandler_timeout=60 tests/test_event_bus_live_start.py
           echo "Running captured ClickHouse replay and venue reconnect regressions"
           pytest -vv --timeout=120 --timeout-method=signal -o faulthandler_timeout=60 \
             tests/test_replay_clickhouse_capture.py \
@@ -288,7 +288,7 @@ jobs:
             safe_name="${test_case//[:\/]/_}"
             echo "===== ISOLATED REGRESSION: ${test_case} ====="
             timeout --signal=TERM --kill-after=10s 110s \
-              pytest -vv --tb=long --showlocals --timeout=90 \
+              pytest -vv --tb=long --showlocals --timeout=90 --timeout-method=thread \
                 -o faulthandler_timeout=30 "${test_case}" \
               2>&1 | tee "tmp/isolated-regressions/${safe_name}.log"
             status=${PIPESTATUS[0]}
