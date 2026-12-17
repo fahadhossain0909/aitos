@@ -52,6 +52,33 @@ async def test_live_subscription_receives_events_published_after_subscribe(fake_
         await bus.shutdown(grace_period_seconds=2.0)
 
 
+@pytest.mark.asyncio
+async def test_shutdown_cancels_all_idle_blocking_stream_reads(fake_redis):
+    """Real fakeredis XREADGROUP BLOCK reads must be cancellable on shutdown."""
+    install_eventbus_consumer_concurrency(EventBus)
+    bus = EventBus(redis_client=fake_redis)
+    await bus.initialize({})
+    async def handler(_event: Event) -> None:
+        return None
+
+    for topic, group in (
+        ("market.kline.*", "shutdown-kline"),
+        ("market.trade.*", "shutdown-trade"),
+        ("trade.cost_adjustment", "shutdown-costs"),
+    ):
+        await bus.subscribe(topic, handler, group=group)
+
+    # Let each consumer enter its blocking XREADGROUP call before cancellation.
+    await asyncio.sleep(0.05)
+    consumer_tasks = [subscription._task for subscription in bus._subscriptions]
+    assert len(consumer_tasks) == 3
+    assert all(not task.done() for task in consumer_tasks)
+
+    await asyncio.wait_for(bus.shutdown(grace_period_seconds=1.0), timeout=5.0)
+
+    assert all(task.done() for task in consumer_tasks)
+
+
 def test_consumer_read_count_never_exceeds_stream_in_flight_budget() -> None:
     assert _bounded_read_count(100, 8) == 8
     assert _bounded_read_count(5, 8) == 5
