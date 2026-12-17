@@ -261,7 +261,7 @@ jobs:
           echo "Running isolated live-start regression"
           pytest -vv --timeout=120 --timeout-method=thread -o faulthandler_timeout=60 tests/test_event_bus_live_start.py
           echo "Running captured ClickHouse replay and venue reconnect regressions"
-          pytest -vv --timeout=120 --timeout-method=signal -o faulthandler_timeout=60 \
+          pytest -vv --timeout=120 --timeout-method=thread -o faulthandler_timeout=60 \
             tests/test_replay_clickhouse_capture.py \
             tests/test_collect_venue_recovery_evidence.py \
             tests/market_data/test_websocket_recovery.py \
@@ -306,7 +306,7 @@ jobs:
           PYTHONPATH: .
         run: |
           set -o pipefail
-          pytest -vv --timeout=120 --timeout-method=signal -o faulthandler_timeout=60 --durations=25 --maxfail=5 2>&1 | tee pytest-full-suite.log
+          pytest -vv --timeout=120 --timeout-method=thread -o faulthandler_timeout=60 --durations=25 --maxfail=5 2>&1 | tee pytest-full-suite.log
       - name: Upload full-suite diagnostics
         if: always()
         uses: actions/upload-artifact@v4
