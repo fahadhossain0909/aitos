@@ -79,7 +79,7 @@ def test_staging_audit_distinguishes_deploy_failure_from_skipped_validation():
 
     assert "id: deploy_image" in deploy
     assert "steps.deploy_image.outcome" in gate
-    assert "steps.staging_soak.outcome" in gate
+    assert "steps.staging_observation.outcome" in gate
     assert gate.index("steps.deploy_image.outcome") < gate.index(
         "steps.staging_soak.outcome"
     )
