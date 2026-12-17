@@ -212,15 +212,29 @@ async def test_handler_latency_excludes_recorded_durable_persistence_wait(
 
 
 @pytest.mark.asyncio
-async def test_pending_reclaim_clears_cursor_after_transient_redis_error() -> None:
+async def test_pending_reclaim_preserves_cursor_after_transient_redis_error() -> None:
     redis = AsyncMock()
     redis.xautoclaim.side_effect = [
         ("0-100", [("1-0", {"payload": "one"})], []),
         RuntimeError("temporary redis outage"),
+        ("0-0", [], []),
     ]
     bus = EventBus(redis_client=redis)
 
     reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
 
     assert [entry_id for entry_id, _ in reclaimed] == ["1-0"]
-    assert ("stream:market.trade.BTCUSDT", "g", "c") not in bus._pending_reclaim_cursors
+    key = ("stream:market.trade.BTCUSDT", "g", "c")
+    assert bus._pending_reclaim_cursors[key] == "0-100"
+
+    reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
+
+    assert reclaimed == []
+    assert bus._pending_reclaim_cursors[key] == "0-100"
+    assert redis.xautoclaim.await_args.kwargs["start_id"] == "0-100"
+
+    reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
+
+    assert reclaimed == []
+    assert key not in bus._pending_reclaim_cursors
+    assert redis.xautoclaim.await_args.kwargs["start_id"] == "0-100"
