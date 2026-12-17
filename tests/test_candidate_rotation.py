@@ -36,8 +36,12 @@ def test_zero_duration_cooldown_is_not_a_permanent_blacklist():
 
 
 @pytest.mark.asyncio
-async def test_candidate_batches_are_yielded_sequentially(event_bus, monkeypatch):
-    """Batch admission is independent of CPU worker startup and market IO."""
+async def test_candidate_batches_are_yielded_sequentially(monkeypatch):
+    """Batch admission is independent of CPU workers, Redis and market IO."""
+    from aitos.eventbus.inprocess_bus import InProcessBus
+
+    event_bus = InProcessBus()
+    await event_bus.initialize({})
     base = load_tuning_settings(profile="low_resource", mode="paper")
     analysis = base.analysis.model_copy(
         update={
@@ -81,13 +85,14 @@ async def test_candidate_batches_are_yielded_sequentially(event_bus, monkeypatch
 
     monkeypatch.setattr(scanner, "rank", rank_candidates)
 
-    await scanner.initialize({})
     try:
+        await scanner.initialize({})
         batches = [batch async for batch in scanner.iter_candidate_batches()]
         assert len(batches) == 2
         assert [batch[0].symbol for batch in batches] == ["BTCUSDT", "ETHUSDT"]
     finally:
         await scanner.shutdown()
+        await event_bus.shutdown(grace_period_seconds=1.0)
 
 
 def test_ranking_hysteresis_retains_incumbent_when_scores_are_close():
