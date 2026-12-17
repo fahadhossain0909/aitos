@@ -19,7 +19,7 @@ async def main():
         encoding="utf-8",
     )
     (tmp_path / "run_live_trading.py").write_text(
-        "async def main():\\n    return None\\n",
+        "async def main():\n    return None\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
@@ -44,13 +44,13 @@ async def main():
 
 def test_callgraph_resolves_class_constructor_edges(tmp_path, monkeypatch):
     (tmp_path / "fixture.py").write_text(
-        "class Worker:\\n"
-        "    def __init__(self):\\n"
-        "        self.process()\\n"
-        "    def process(self):\\n"
-        "        return None\\n"
-        "def start():\\n"
-        "    Worker()\\n",
+        "class Worker:\n"
+        "    def __init__(self):\n"
+        "        self.process()\n"
+        "    def process(self):\n"
+        "        return None\n"
+        "def start():\n"
+        "    Worker()\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
@@ -80,11 +80,11 @@ def test_callgraph_inventories_queue_and_synchronization_capacities(
     tmp_path, monkeypatch
 ):
     (tmp_path / "fixture.py").write_text(
-        "import asyncio\\n"
-        "async def start():\\n"
-        "    queue = asyncio.Queue(maxsize=64)\\n"
-        "    semaphore = asyncio.Semaphore(4)\\n"
-        "    lock = asyncio.Lock()\\n",
+        "import asyncio\n"
+        "async def start():\n"
+        "    queue = asyncio.Queue(maxsize=64)\n"
+        "    semaphore = asyncio.Semaphore(4)\n"
+        "    lock = asyncio.Lock()\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
@@ -123,10 +123,10 @@ def test_callgraph_inventories_queue_and_synchronization_capacities(
 
 def test_callgraph_resolves_module_constant_queue_capacity(tmp_path, monkeypatch):
     (tmp_path / "fixture.py").write_text(
-        "import asyncio\\n"
-        "QUEUE_LIMIT = 32\\n"
-        "async def start():\\n"
-        "    queue = asyncio.Queue(maxsize=QUEUE_LIMIT)\\n",
+        "import asyncio\n"
+        "QUEUE_LIMIT = 32\n"
+        "async def start():\n"
+        "    queue = asyncio.Queue(maxsize=QUEUE_LIMIT)\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
@@ -141,22 +141,22 @@ def test_callgraph_resolves_module_constant_queue_capacity(tmp_path, monkeypatch
 
 def test_callgraph_includes_optional_application_lifecycle_roots(tmp_path, monkeypatch):
     (tmp_path / "run_paper_trading.py").write_text(
-        "async def main():\\n    return None\\n", encoding="utf-8"
+        "async def main():\n    return None\n", encoding="utf-8"
     )
     (tmp_path / "run_live_trading.py").write_text(
-        "async def main():\\n    return None\\n", encoding="utf-8"
+        "async def main():\n    return None\n", encoding="utf-8"
     )
     app = tmp_path / "aitos"
     app.mkdir()
     (app / "app.py").write_text(
-        "async def build_system():\\n"
-        "    await initialize_all()\\n"
-        "async def initialize_all():\\n"
-        "    await run_scan_and_trade_cycle()\\n"
-        "async def run_scan_and_trade_cycle():\\n"
-        "    await shutdown_all()\\n"
-        "async def shutdown_all():\\n"
-        "    return None\\n",
+        "async def build_system():\n"
+        "    await initialize_all()\n"
+        "async def initialize_all():\n"
+        "    await run_scan_and_trade_cycle()\n"
+        "async def run_scan_and_trade_cycle():\n"
+        "    await shutdown_all()\n"
+        "async def shutdown_all():\n"
+        "    return None\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
@@ -181,12 +181,12 @@ def test_callgraph_includes_optional_application_lifecycle_roots(tmp_path, monke
 
 def test_callgraph_resolves_instance_derived_queue_capacity(tmp_path, monkeypatch):
     (tmp_path / "fixture.py").write_text(
-        "import asyncio\\n"
-        "class Worker:\\n"
-        "    def __init__(self):\\n"
-        "        self.queue_limit = 128\\n"
-        "    async def start(self):\\n"
-        "        queue = asyncio.Queue(maxsize=self.queue_limit)\\n",
+        "import asyncio\n"
+        "class Worker:\n"
+        "    def __init__(self):\n"
+        "        self.queue_limit = 128\n"
+        "    async def start(self):\n"
+        "        queue = asyncio.Queue(maxsize=self.queue_limit)\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
@@ -206,12 +206,12 @@ def test_callgraph_resolves_instance_derived_queue_capacity(tmp_path, monkeypatc
 
 def test_callgraph_marks_dynamic_instance_capacity_as_unresolved(tmp_path, monkeypatch):
     (tmp_path / "fixture.py").write_text(
-        "import asyncio\\n"
-        "class Worker:\\n"
-        "    def __init__(self, config):\\n"
-        "        self.queue_limit = config.queue_limit\\n"
-        "    async def start(self):\\n"
-        "        queue = asyncio.Queue(maxsize=self.queue_limit)\\n",
+        "import asyncio\n"
+        "class Worker:\n"
+        "    def __init__(self, config):\n"
+        "        self.queue_limit = config.queue_limit\n"
+        "    async def start(self):\n"
+        "        queue = asyncio.Queue(maxsize=self.queue_limit)\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
@@ -233,13 +233,13 @@ def test_callgraph_reports_unresolved_instance_dispatch_candidates(
     tmp_path, monkeypatch
 ):
     (tmp_path / "fixture.py").write_text(
-        "class Worker:\\n"
-        "    async def start(self, event):\\n"
-        "        await self.handler(event)\\n"
-        "        await self.resolve_handler()(event)\\n"
-        "        await self.target(event)\\n"
-        "    async def target(self, event):\\n"
-        "        return event\\n",
+        "class Worker:\n"
+        "    async def start(self, event):\n"
+        "        await self.handler(event)\n"
+        "        await self.resolve_handler()(event)\n"
+        "        await self.target(event)\n"
+        "    async def target(self, event):\n"
+        "        return event\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
@@ -261,11 +261,11 @@ def test_callgraph_resolves_arithmetic_module_capacity_expressions(
     tmp_path, monkeypatch
 ):
     (tmp_path / "fixture.py").write_text(
-        "import asyncio\\n"
-        "BASE_CAPACITY = 32\\n"
-        "QUEUE_LIMIT = BASE_CAPACITY * 2 + 16\\n"
-        "async def start():\\n"
-        "    queue = asyncio.Queue(maxsize=QUEUE_LIMIT)\\n",
+        "import asyncio\n"
+        "BASE_CAPACITY = 32\n"
+        "QUEUE_LIMIT = BASE_CAPACITY * 2 + 16\n"
+        "async def start():\n"
+        "    queue = asyncio.Queue(maxsize=QUEUE_LIMIT)\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
@@ -282,12 +282,12 @@ def test_callgraph_resolves_arithmetic_instance_capacity_expressions(
     tmp_path, monkeypatch
 ):
     (tmp_path / "fixture.py").write_text(
-        "import asyncio\\n"
-        "class Worker:\\n"
-        "    def __init__(self):\\n"
-        "        self.queue_limit = 64 * 2\\n"
-        "    async def start(self):\\n"
-        "        queue = asyncio.Queue(maxsize=self.queue_limit)\\n",
+        "import asyncio\n"
+        "class Worker:\n"
+        "    def __init__(self):\n"
+        "        self.queue_limit = 64 * 2\n"
+        "    async def start(self):\n"
+        "        queue = asyncio.Queue(maxsize=self.queue_limit)\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
@@ -308,20 +308,20 @@ def test_callgraph_reports_root_reachable_unresolved_and_dynamic_calls(
     tmp_path, monkeypatch
 ):
     (tmp_path / "run_paper_trading.py").write_text(
-        "class Worker:\\n"
-        "    def __init__(self):\\n"
-        "        return None\\n"
-        "    async def run(self):\\n"
-        "        await self.injected_handler()\\n"
-        "        await self.local_handler()\\n"
-        "    async def local_handler(self):\\n"
-        "        return None\\n"
-        "async def main():\\n"
-        "    await Worker().run()\\n",
+        "class Worker:\n"
+        "    def __init__(self):\n"
+        "        return None\n"
+        "    async def run(self):\n"
+        "        await self.injected_handler()\n"
+        "        await self.local_handler()\n"
+        "    async def local_handler(self):\n"
+        "        return None\n"
+        "async def main():\n"
+        "    await Worker().run()\n",
         encoding="utf-8",
     )
     (tmp_path / "run_live_trading.py").write_text(
-        "async def main():\\n" "    await missing_live_dependency()\\n",
+        "async def main():\n" "    await missing_live_dependency()\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(audit, "ROOT", tmp_path)
@@ -341,12 +341,12 @@ def test_callgraph_classifies_unresolved_calls_per_paper_and_live_root(
     tmp_path, monkeypatch
 ):
     (tmp_path / "run_paper_trading.py").write_text(
-        "class Worker:\\n"
-        "    async def dispatch(self):\\n"
-        "        await self.handler()\\n"
-        "async def main(client):\\n"
-        "    await Worker().dispatch()\\n"
-        "    await client.execute()\\n",
+        "class Worker:\n"
+        "    async def dispatch(self):\n"
+        "        await self.handler()\n"
+        "async def main(client):\n"
+        "    await Worker().dispatch()\n"
+        "    await client.execute()\n",
         encoding="utf-8",
     )
     (tmp_path / "run_live_trading.py").write_text(
