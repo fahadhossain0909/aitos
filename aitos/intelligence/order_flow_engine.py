@@ -107,7 +107,7 @@ class OrderFlowEngine:
         self._notional_volume += trade.price * abs(trade.quantity)
         self._updates_since_reconcile += 1
         if self._updates_since_reconcile >= 2048:
-            self.reconcile()
+            self._reconcile_aggregates()
 
     def rebuild(self, trades: Sequence[TradeTick]) -> OrderFlowFeatures:
         """Rebuild from an authoritative window, sorting late events and deduping IDs.
@@ -155,8 +155,8 @@ class OrderFlowEngine:
                 return True
         return False
 
-    def reconcile(self) -> OrderFlowFeatures:
-        """Recompute all rolling aggregates to remove accumulated numeric drift."""
+    def _reconcile_aggregates(self) -> None:
+        """Recompute rolling aggregates without materializing a feature snapshot."""
         trades = tuple(self._trades)
         buy_volume = sum(
             abs(trade.quantity) for trade in trades if self._signed(trade) > 0
@@ -170,6 +170,10 @@ class OrderFlowEngine:
         self._cvd = buy_volume - sell_volume
         self._notional_volume = notional_volume
         self._updates_since_reconcile = 0
+
+    def reconcile(self) -> OrderFlowFeatures:
+        """Recompute rolling aggregates and return one current feature snapshot."""
+        self._reconcile_aggregates()
         return self.features()
 
     def ingest(self, trade: TradeTick) -> OrderFlowFeatures:
