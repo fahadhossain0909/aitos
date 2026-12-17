@@ -201,30 +201,32 @@ jobs:
         shell: bash
         run: |
           set +e
+          set -o pipefail
           ulimit -c unlimited
-          first_status=0
-          second_status=0
           echo "kernel_core_pattern=$(cat /proc/sys/kernel/core_pattern)"
           echo "core_ulimit=$(ulimit -c)"
           df -h /dev/shm /tmp || true
-          set -o pipefail
-          gdb -batch \
-            -ex 'set pagination off' \
-            -ex 'handle SIGBUS stop print nopass' \
-            -ex 'handle SIGSEGV stop print nopass' \
-            -ex run \
-            -ex 'echo ===== NATIVE CRASH BACKTRACE =====\\n' \
-            -ex 'thread apply all bt full' \
-            --args python -X faulthandler -m pytest -vv --tb=long --timeout=60 \
+          # Do not run a potentially hanging test under a live GDB session:
+          # GDB can intercept native signals and leave the whole job blocked.
+          # pytest-timeout's thread watchdog gives a test-level traceback and
+          # the outer timeout is a final hard bound if native code cannot stop.
+          timeout --signal=TERM --kill-after=10s 90s \
+            python -X faulthandler -m pytest -vv --tb=long --showlocals \
+              --timeout=60 --timeout-method=thread \
               tests/test_app_wiring.py::test_initialize_all_and_shutdown_all_completes_cleanly \
-            2>&1 | tee /tmp/initialize-shutdown-gdb.log
-          first_status=$?
-          if grep -Eq 'received signal SIG(BUS|SEGV)' /tmp/initialize-shutdown-gdb.log; then
-            first_status=1
-          fi
+            2>&1 | tee /tmp/initialize-shutdown-test.log
+          first_status=${PIPESTATUS[0]}
           echo "initialize_shutdown_test_exit=$first_status"
-          python -X faulthandler -m pytest -vv --tb=long --timeout=60 \
-            tests/test_app_subscription_ownership.py::test_shutdown_waits_for_application_owned_inprocess_subscriptions
+          if compgen -G "core*" >/dev/null; then
+            for core in core*; do
+              gdb -batch -ex 'set pagination off' -ex 'thread apply all bt full' \
+                "$(command -v python)" "$core" || true
+            done
+          fi
+          timeout --signal=TERM --kill-after=10s 90s \
+            python -X faulthandler -m pytest -vv --tb=long --showlocals \
+              --timeout=60 --timeout-method=thread \
+              tests/test_app_subscription_ownership.py::test_shutdown_waits_for_application_owned_inprocess_subscriptions
           second_status=$?
           echo "subscription_shutdown_test_exit=$second_status"
           if [ "$first_status" -ne 0 ] || [ "$second_status" -ne 0 ]; then
@@ -246,7 +248,7 @@ jobs:
       - name: Run unit and integration tests with coverage
         env:
           PYTHONPATH: .
-        run: pytest --timeout=120 --cov=. --cov-report=xml --cov-report=html --junitxml=junit/test-results-${{ matrix.python-version }}.xml -v
+        run: pytest --timeout=120 --timeout-method=thread --cov=. --cov-report=xml --cov-report=html --junitxml=junit/test-results-${{ matrix.python-version }}.xml -v
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7.0.0
         with:
