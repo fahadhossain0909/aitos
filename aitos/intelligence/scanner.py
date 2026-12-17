@@ -933,7 +933,7 @@ class OpportunityScanner(AITOSModule):
         )
 
     async def shutdown(self, grace_period_seconds: float = 30.0) -> None:
-        await self._live_cache.shutdown()
+        await self._live_cache.shutdown(grace_period_seconds=grace_period_seconds)
         financial_ml_subscription = self._financial_ml_subscription
         if financial_ml_subscription is not None:
             financial_ml_subscription.cancel()
