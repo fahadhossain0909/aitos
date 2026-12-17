@@ -82,6 +82,28 @@ async def test_initialize_subscribes_once_to_canonical_live_channels():
 
 
 @pytest.mark.asyncio
+async def test_shutdown_uses_transport_unsubscribe_when_available():
+    class UnsubscribingBus(FakeBus):
+        def __init__(self):
+            super().__init__()
+            self.unsubscribed = []
+
+        async def unsubscribe(self, subscription, *, grace_period_seconds=2.0):
+            self.unsubscribed.append((subscription, grace_period_seconds))
+            subscription.cancel()
+
+    bus = UnsubscribingBus()
+    cache = LiveScannerCache(bus, ["BTCUSDT"])
+    await cache.initialize(direct_market_data=True)
+
+    await cache.shutdown(grace_period_seconds=1.5)
+
+    assert len(bus.unsubscribed) == 2
+    assert all(grace == 1.5 for _, grace in bus.unsubscribed)
+    assert cache._subscriptions == []
+
+
+@pytest.mark.asyncio
 async def test_live_cache_accepts_fresh_websocket_trade_and_book():
     bus = FakeBus()
     cache = LiveScannerCache(bus, ["BTCUSDT"], max_trades=10)
