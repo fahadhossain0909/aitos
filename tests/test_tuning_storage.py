@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, call
 
 import pytest
@@ -21,7 +22,10 @@ def test_clickhouse_repository_reads_storage_tuning(monkeypatch):
 async def test_clickhouse_bulk_insert_is_split_into_configured_batches():
     repository = MarketDataRepository(batch_size=2, query_timeout_seconds=5)
     repository._initialized = True
-    repository._client = AsyncMock()
+    repository._client = SimpleNamespace(
+        insert=AsyncMock(),
+        create_insert_context=None,
+    )
 
     await repository._insert_rows(
         "trade_ticks",
@@ -49,7 +53,10 @@ async def test_clickhouse_bulk_insert_is_split_into_configured_batches():
 async def test_market_event_versions_use_durable_async_insert():
     repository = MarketDataRepository(batch_size=2, query_timeout_seconds=5)
     repository._initialized = True
-    repository._client = AsyncMock()
+    repository._client = SimpleNamespace(
+        insert=AsyncMock(),
+        create_insert_context=None,
+    )
     event_time = datetime.now(timezone.utc)
     event = SimpleNamespace(
         event_time=event_time,
