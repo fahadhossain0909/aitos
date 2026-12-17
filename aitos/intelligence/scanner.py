@@ -968,9 +968,7 @@ class OpportunityScanner(AITOSModule):
                             "after bounded shutdown"
                         )
                     else:
-                        await asyncio.gather(
-                            consumer_task, return_exceptions=True
-                        )
+                        await asyncio.gather(consumer_task, return_exceptions=True)
             self._financial_ml_subscription = None
 
         funnel_task = self._funnel_worker_task
