@@ -102,7 +102,9 @@ class _FakeBus:
 
 @pytest.mark.asyncio
 async def test_parallelizes_independent_streams_but_preserves_order(monkeypatch):
-    monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "2")
+    # One of four process slots is reserved for critical consumers; the
+    # default class therefore has three slots and can run both streams.
+    monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "4")
     install_eventbus_consumer_concurrency(_FakeBus)
     bus = _FakeBus()
     task = asyncio.create_task(
