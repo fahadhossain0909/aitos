@@ -382,7 +382,7 @@ def collect(paths: list[str]) -> dict[str, object]:
         module_constants: dict[str, object] = {}
         for statement in tree.body:
             if isinstance(statement, ast.Assign):
-                value = _static_value(statement.value, {})
+                value = _static_value(statement.value, module_constants)
                 if value is None:
                     continue
                 for target in statement.targets:
@@ -770,6 +770,8 @@ def collect(paths: list[str]) -> dict[str, object]:
         tail = call.rsplit(".", 1)[-1]
         receiver = str(item.get("receiver") or "").lower()
         classes = []
+        if any(_matches_marker(call, marker) for marker in IO_MARKERS):
+            classes.append("io_or_network_candidate")
         if any(_matches_marker(call, marker) for marker in SERIAL_MARKERS) or tail in {
             "model_dump",
             "to_dict",
@@ -909,10 +911,6 @@ def collect(paths: list[str]) -> dict[str, object]:
             classes.append("in_memory_container_or_value_operation")
         elif receiver.endswith(("rng", "_rng")) or receiver in {"math", "numpy", "np"}:
             classes.append("numerical_compute_candidate")
-        elif not classes and any(
-            _matches_marker(call, marker) for marker in IO_MARKERS
-        ):
-            classes.append("io_or_network_candidate")
         if item.get("dynamic_dispatch_candidate"):
             classes.append("dynamic_dispatch_candidate")
         if not classes and receiver:
