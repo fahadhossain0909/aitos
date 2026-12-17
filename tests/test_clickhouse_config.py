@@ -11,7 +11,7 @@ def test_clickhouse_profile_bounds_durable_async_insert_latency():
     settings = {
         child.tag: child.text
         for child in profile
-        if child.tag.startswith("async_insert")
+        if child.tag.startswith("async_insert") or child.tag == "wait_for_async_insert"
     }
 
     assert settings["async_insert"] == "1"
