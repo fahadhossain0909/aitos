@@ -219,7 +219,7 @@ jobs:
               tests/test_app_wiring.py::test_initialize_all_and_shutdown_all_completes_cleanly \
             2>&1 | tee /tmp/initialize-shutdown-gdb.log
           first_status=$?
-          if grep -Eq 'Program received signal SIG(BUS|SEGV)' /tmp/initialize-shutdown-gdb.log; then
+          if grep -Eq 'received signal SIG(BUS|SEGV)' /tmp/initialize-shutdown-gdb.log; then
             first_status=1
           fi
           echo "initialize_shutdown_test_exit=$first_status"
