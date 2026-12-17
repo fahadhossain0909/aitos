@@ -53,6 +53,35 @@ class FakeScannerExchange(ExchangeAdapter):
     async def close(self):
         self.closed = True
 
+    async def fetch_exchange_info(self, symbols=None):
+        from aitos.exchange.symbol_filters import SymbolFilters
+
+        requested = list(symbols or ["BTCUSDT", "ETHUSDT"])
+        return {
+            symbol: SymbolFilters(
+                symbol=symbol,
+                step_size=0.001,
+                tick_size=0.1,
+                min_notional=5.0,
+                quantity_precision=3,
+                price_precision=1,
+                status="TRADING",
+                contract_type="PERPETUAL",
+                quote_asset="USDT",
+            )
+            for symbol in requested
+        }
+
+    async def _connect_raw_dynamic(
+        self, *, get_streams, changed, emit_reconnect=True, label="test"
+    ):
+        # Keep the managed-stream contract alive without generating synthetic
+        # market events. Integration tests seed any required market context
+        # explicitly; an exhausted stream would trigger a reconnect hot loop.
+        await asyncio.sleep(3600)
+        if False:
+            yield None, label
+
     async def fetch_klines(self, symbol, timeframe, limit=500) -> list[Kline]:
         if symbol == "ETHUSDT":
             candles = make_klines(
