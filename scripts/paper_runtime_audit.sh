@@ -35,7 +35,7 @@ else
   docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}'
   echo
   echo '--- Container resource usage ---'
-  docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}' 2>/dev/null || true
+  docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\\t{{.BlockIO}}\\t{{.NetIO}}' 2>/dev/null || true
   echo
 
   echo '--- Redis memory / retention diagnostics ---'
