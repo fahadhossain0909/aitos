@@ -1,9 +1,11 @@
 """Percentile and bounded Redis diagnostics tests for runtime contention telemetry."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
+from aitos.forensics import runtime_contention_telemetry as telemetry
 from aitos.forensics.runtime_contention_telemetry import (
     _add_interval_commandstats,
     _bucket,
@@ -12,6 +14,8 @@ from aitos.forensics.runtime_contention_telemetry import (
     _read_redis_server_info,
     _record,
     _redis_pool_snapshot,
+    _stall_trace_timeout_seconds,
+    _watchdog,
 )
 
 
@@ -217,3 +221,45 @@ def test_redis_pool_telemetry_installation_is_idempotent():
     _install_redis_pool_telemetry(event_bus)
 
     assert pool.get_connection is installed_method
+
+
+def test_stall_trace_is_opt_in_and_rejects_invalid_configuration(monkeypatch):
+    monkeypatch.delenv("AITOS_EVENT_LOOP_STALL_TRACE_SECONDS", raising=False)
+    assert _stall_trace_timeout_seconds() == 0.0
+
+    monkeypatch.setenv("AITOS_EVENT_LOOP_STALL_TRACE_SECONDS", "5")
+    assert _stall_trace_timeout_seconds() == 5.0
+
+    monkeypatch.setenv("AITOS_EVENT_LOOP_STALL_TRACE_SECONDS", "invalid")
+    assert _stall_trace_timeout_seconds() == 0.0
+
+
+@pytest.mark.asyncio
+async def test_process_global_stall_trace_timer_has_single_watchdog_owner(monkeypatch):
+    class FakeFaultHandler:
+        def __init__(self):
+            self.active = 0
+            self.max_active = 0
+
+        def dump_traceback_later(self, timeout, repeat=False):
+            assert timeout == 5.0
+            assert repeat is False
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+
+        def cancel_dump_traceback_later(self):
+            self.active -= 1
+
+    fake = FakeFaultHandler()
+    monkeypatch.setattr(telemetry, "faulthandler", fake)
+    monkeypatch.setattr(telemetry, "_stall_trace_timeout_seconds", lambda: 5.0)
+    buses = [SimpleNamespace() for _ in range(3)]
+
+    tasks = [asyncio.create_task(_watchdog(bus)) for bus in buses]
+    await asyncio.sleep(0.05)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert fake.max_active == 1
+    assert fake.active == 0
