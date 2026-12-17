@@ -9,6 +9,9 @@ def _scanner_with_state(state):
         def snapshot(self, symbol):
             return state
 
+        def snapshot_immutable(self, symbol):
+            return state
+
     scanner = object.__new__(OpportunityScanner)
     scanner._live_cache = FakeCache()
     scanner._live_state_stale_seconds = 5.0
