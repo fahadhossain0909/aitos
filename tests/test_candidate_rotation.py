@@ -56,6 +56,7 @@ async def test_candidate_batches_are_yielded_sequentially(event_bus, monkeypatch
         top_n=2,
         tuning=base.model_copy(update={"analysis": analysis}),
     )
+
     async def selected_symbols(*, limit=None):
         return ["BTCUSDT", "ETHUSDT"][:limit]
 
@@ -74,6 +75,7 @@ async def test_candidate_batches_are_yielded_sequentially(event_bus, monkeypatch
 
     monkeypatch.setattr(scanner, "_lightweight_rank_symbols", selected_symbols)
     monkeypatch.setattr(scanner, "scan_symbol", scan_symbol)
+
     async def rank_candidates(candidates, top_n=None):
         return list(candidates)
 
@@ -86,7 +88,6 @@ async def test_candidate_batches_are_yielded_sequentially(event_bus, monkeypatch
         assert [batch[0].symbol for batch in batches] == ["BTCUSDT", "ETHUSDT"]
     finally:
         await scanner.shutdown()
-
 
 
 def test_ranking_hysteresis_retains_incumbent_when_scores_are_close():
