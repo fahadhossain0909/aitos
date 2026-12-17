@@ -269,6 +269,38 @@ jobs:
             tests/exchange/test_managed_stream_queue_telemetry.py
           python scripts/replay_clickhouse_capture.py --help >/dev/null
           python scripts/collect_venue_recovery_evidence.py --help >/dev/null
+      - name: Isolate previously failing scanner and app integration regressions
+        continue-on-error: true
+        env:
+          PYTHONPATH: .
+          PYTHONFAULTHANDLER: '1'
+        shell: bash
+        run: |
+          set +e
+          mkdir -p tmp/isolated-regressions
+          tests=(
+            "tests/test_candidate_rotation.py::test_candidate_batches_are_yielded_sequentially"
+            "tests/test_app_wiring.py::test_scan_and_trade_cycle_opens_a_position_for_the_trending_symbol"
+            "tests/test_app_wiring.py::test_scan_and_trade_cycle_does_not_duplicate_an_already_open_symbol"
+            "tests/test_app_wiring.py::test_price_feed_subscription_auto_updates_open_trades"
+          )
+          for test_case in "${tests[@]}"; do
+            safe_name="${test_case//[:\/]/_}"
+            echo "===== ISOLATED REGRESSION: ${test_case} ====="
+            timeout --signal=TERM --kill-after=10s 110s \
+              pytest -vv --tb=long --showlocals --timeout=90 \
+                -o faulthandler_timeout=30 "${test_case}" \
+              2>&1 | tee "tmp/isolated-regressions/${safe_name}.log"
+            status=${PIPESTATUS[0]}
+            echo "isolated_test_exit[${test_case}]=${status}"
+          done
+      - name: Upload isolated regression diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-regression-diagnostics
+          path: tmp/isolated-regressions/*.log
+          if-no-files-found: warn
       - name: Full unit/integration test suite
         env:
           PYTHONPATH: .
