@@ -48,7 +48,7 @@ class RuntimeCallGraph:
         self._active = False
 
     def start_capture(self) -> None:
-        """Start collecting call edges, chaining any active CPU profiler."""
+        """Start collecting call edges alongside any active CPU profiler."""
         if self._active:
             return
         self._previous_sys_trace = sys.gettrace()
@@ -61,7 +61,7 @@ class RuntimeCallGraph:
             self._capture_started = time.perf_counter()
 
     def stop_capture(self) -> None:
-        """Stop collecting call edges and restore the profile hooks we chained."""
+        """Stop collecting call edges and restore the trace hooks we chained."""
         if not self._active:
             return
         self._capture_finished = time.perf_counter()
@@ -71,7 +71,7 @@ class RuntimeCallGraph:
         self._active = False
 
     def chain_current_profile(self, *, include_current: bool) -> None:
-        """Compatibility wrapper for callers that toggle the profile hook."""
+        """Compatibility wrapper for callers that toggle call-edge capture."""
         if include_current:
             self.start_capture()
         else:
