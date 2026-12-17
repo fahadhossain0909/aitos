@@ -303,18 +303,58 @@ class LiveScannerCache:
             ]
         self._initialized = True
 
-    async def shutdown(self) -> None:
-        subscriptions = list(self._subscriptions)
-        for sub in subscriptions:
-            sub.cancel()
-        tasks = [
-            task
-            for sub in subscriptions
-            if asyncio.isfuture((task := getattr(sub, "_task", None)))
-        ]
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-        self._subscriptions.clear()
+    async def shutdown(self, grace_period_seconds: float = 2.0) -> None:
+        """Stop cache readers through the transport's bounded unsubscribe path.
+
+        Redis XREADGROUP readers can remain inside a cancelled socket read.
+        EventBus.unsubscribe owns the bounded wait and in-use connection
+        disconnect fallback; a raw gather here can otherwise stall application
+        shutdown indefinitely.
+        """
+        subscriptions, self._subscriptions = self._subscriptions, []
+        unsubscribe = getattr(self._event_bus, "unsubscribe", None)
+        wait_seconds = min(max(0.0, float(grace_period_seconds)), 2.0)
+        for subscription in subscriptions:
+            if callable(unsubscribe):
+                try:
+                    await unsubscribe(
+                        subscription,
+                        grace_period_seconds=wait_seconds,
+                    )
+                    continue
+                except Exception as exc:
+                    logger.warning(
+                        "live scanner subscription unsubscribe failed; "
+                        "using bounded cancellation fallback",
+                        extra={
+                            "aitos_extra": {
+                                "topic": getattr(subscription, "topic_pattern", None),
+                                "error_type": type(exc).__name__,
+                            }
+                        },
+                    )
+
+            cancel = getattr(subscription, "cancel", None)
+            if callable(cancel):
+                cancel()
+            task = getattr(subscription, "_task", None)
+            if not asyncio.isfuture(task):
+                continue
+            _, pending = await asyncio.wait({task}, timeout=wait_seconds)
+            if pending:
+                logger.error(
+                    "live scanner subscription remained pending after bounded shutdown",
+                    extra={
+                        "aitos_extra": {
+                            "topic": getattr(subscription, "topic_pattern", None),
+                            "grace_period_seconds": wait_seconds,
+                        }
+                    },
+                )
+                # The owning EventBus retains the subscription and can make a
+                # final transport-level cleanup attempt during its own shutdown.
+                continue
+            await asyncio.gather(task, return_exceptions=True)
         self._initialized = False
 
     def _observe_hawkes_trade(self, trade: TradeTick, state: LiveSymbolCache) -> None:
