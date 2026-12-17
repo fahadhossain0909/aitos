@@ -936,10 +936,41 @@ class OpportunityScanner(AITOSModule):
         await self._live_cache.shutdown(grace_period_seconds=grace_period_seconds)
         financial_ml_subscription = self._financial_ml_subscription
         if financial_ml_subscription is not None:
-            financial_ml_subscription.cancel()
-            consumer_task = getattr(financial_ml_subscription, "_task", None)
-            if consumer_task is not None:
-                await asyncio.gather(consumer_task, return_exceptions=True)
+            unsubscribe = getattr(self._event_bus, "unsubscribe", None)
+            if callable(unsubscribe):
+                try:
+                    await unsubscribe(
+                        financial_ml_subscription,
+                        grace_period_seconds=min(
+                            max(0.0, float(grace_period_seconds)), 2.0
+                        ),
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "scanner financial-ML subscription unsubscribe failed",
+                        extra={
+                            "aitos_extra": {
+                                "error_type": type(exc).__name__,
+                            }
+                        },
+                    )
+            else:
+                financial_ml_subscription.cancel()
+                consumer_task = getattr(financial_ml_subscription, "_task", None)
+                if asyncio.isfuture(consumer_task):
+                    _, pending = await asyncio.wait(
+                        {consumer_task},
+                        timeout=min(max(0.0, float(grace_period_seconds)), 2.0),
+                    )
+                    if pending:
+                        logger.error(
+                            "scanner financial-ML subscription remained pending "
+                            "after bounded shutdown"
+                        )
+                    else:
+                        await asyncio.gather(
+                            consumer_task, return_exceptions=True
+                        )
             self._financial_ml_subscription = None
 
         funnel_task = self._funnel_worker_task
