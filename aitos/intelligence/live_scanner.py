@@ -421,6 +421,23 @@ class LiveScannerCache:
             return
         state = self._cache(trade.symbol)
         received_at = datetime.now(timezone.utc)
+        if (
+            state.last_trade_source_at is not None
+            and trade.timestamp < state.last_trade_source_at
+        ):
+            state.hawkes_event_rejections += 1
+            logger.warning(
+                "out-of-order live trade rejected",
+                extra={
+                    "aitos_extra": {
+                        "symbol": trade.symbol,
+                        "trade_id": trade.trade_id,
+                        "source_timestamp": trade.timestamp,
+                        "last_source_timestamp": state.last_trade_source_at,
+                    }
+                },
+            )
+            return
         if state.trades and trade.trade_id <= state.trades[-1].trade_id:
             state.duplicate_trade_rejections += 1
             try:
