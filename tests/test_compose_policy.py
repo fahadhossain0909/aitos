@@ -20,7 +20,8 @@ def valid_model():
                 ]
             },
             "aitos-storage-maintenance": {
-                "environment": {"DATA_DISK_MIN_FREE_GB": "2.5"}
+                "image": "ghcr.io/example/aitos@sha256:" + "a" * 64,
+                "environment": {"DATA_DISK_MIN_FREE_GB": "2.5"},
             },
             "aitos-paper": {
                 "image": "ghcr.io/example/aitos@sha256:" + "a" * 64,
