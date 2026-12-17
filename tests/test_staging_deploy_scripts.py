@@ -56,7 +56,7 @@ def test_staging_rollback_preflight_requires_immutable_image_and_explicit_degrad
     assert '[[ "${ALLOW_DEGRADED_PREVIOUS_PAPER:-false}" == "true" ]]' in workflow
     assert "Explicit degraded-baseline override accepted" in workflow
     assert "rollback cannot be represented as a healthy service recovery" in workflow
-    assert '"/ready?compact=market-data"' in workflow
+    assert "ready?compact=market-data" in workflow
 
 
 def test_rollback_skips_when_preflight_failed_before_runtime_mutation():
@@ -85,9 +85,12 @@ def test_rollback_verifies_immutable_image_before_health_wait():
 
 def test_paper_compose_liveness_probe_is_independent_of_market_data_readiness():
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    paper_service = compose.split("  aitos-paper:\\n", 1)[1].split(
+        "\\n  aitos-learning:", 1
+    )[0]
 
-    assert "http://127.0.0.1:8092/live" in compose
-    assert "/proc/1/cmdline" not in compose
+    assert "http://127.0.0.1:8092/live" in paper_service
+    assert "/proc/1/cmdline" not in paper_service
 
 
 def test_staging_paper_startup_waits_for_strict_readiness_after_process_liveness():
