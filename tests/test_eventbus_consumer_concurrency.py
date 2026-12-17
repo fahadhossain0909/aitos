@@ -117,28 +117,43 @@ async def test_pending_reclaim_follows_xautoclaim_cursor_across_pages() -> None:
 
     reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
 
-    assert [entry_id for entry_id, _ in reclaimed] == ["1-0", "2-0"]
-    assert [call.kwargs["start_id"] for call in redis.xautoclaim.await_args_list] == [
-        "0-0",
-        "0-100",
-    ]
+    # Process/ACK each non-empty page before asking Redis for the next one;
+    # otherwise a low min-idle threshold can redeliver the same claimed IDs.
+    assert [entry_id for entry_id, _ in reclaimed] == ["1-0"]
+    assert redis.xautoclaim.await_count == 1
+    assert redis.xautoclaim.await_args.kwargs["start_id"] == "0-0"
+    assert (
+        bus._pending_reclaim_cursors[("stream:market.trade.BTCUSDT", "g", "c")]
+        == "0-100"
+    )
+
+    redis.xautoclaim.reset_mock()
+    reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
+
+    assert [entry_id for entry_id, _ in reclaimed] == ["2-0"]
+    assert redis.xautoclaim.await_args.kwargs["start_id"] == "0-100"
+    assert (
+        bus._pending_reclaim_cursors[("stream:market.trade.BTCUSDT", "g", "c")]
+        == "0-200"
+    )
 
     redis.xautoclaim.reset_mock()
     reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
 
     assert [entry_id for entry_id, _ in reclaimed] == ["3-0"]
     assert redis.xautoclaim.await_args.kwargs["start_id"] == "0-200"
+    assert ("stream:market.trade.BTCUSDT", "g", "c") not in bus._pending_reclaim_cursors
 
 
 @pytest.mark.asyncio
 async def test_pending_reclaim_is_bounded_when_cursor_never_finishes() -> None:
     redis = AsyncMock()
-    redis.xautoclaim.return_value = ("0-100", [("1-0", {"payload": "one"})], [])
+    redis.xautoclaim.return_value = ("0-100", [], [])
     bus = EventBus(redis_client=redis)
 
     reclaimed = await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c")
 
-    assert len(reclaimed) == 2
+    assert reclaimed == []
     assert redis.xautoclaim.await_count == 2
     assert (
         bus._pending_reclaim_cursors[("stream:market.trade.BTCUSDT", "g", "c")]
