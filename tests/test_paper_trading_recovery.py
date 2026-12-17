@@ -466,7 +466,7 @@ async def test_persistence_initialize_retains_partial_subscriptions_for_cleanup(
             self.calls = 0
             self.first_subscription = Subscription()
 
-        async def subscribe(self, topic, handler, group):
+        async def subscribe(self, topic, handler, group, **kwargs):
             self.calls += 1
             if self.calls == 1:
                 return self.first_subscription
