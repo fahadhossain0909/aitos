@@ -22,9 +22,9 @@ from aitos.models.market import (
     Kline,
     OpenInterest,
     OrderBookSnapshot,
+    TradeSide,
     TradeTick,
 )
-from aitos.models.trade import TradeSide
 from aitos.risk.models import PortfolioState
 from aitos.trading.lifecycle import TradeLifecycle
 from tests.test_indicators import make_klines, make_trending_up_klines
