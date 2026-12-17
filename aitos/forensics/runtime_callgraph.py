@@ -158,10 +158,42 @@ class RuntimeCallGraph:
             queue.PriorityQueue,
             queue.LifoQueue,
         )
-        resources: list[dict[str, Any]] = []
-        for resource in gc.get_objects():
-            if not isinstance(resource, resource_types):
+        objects = gc.get_objects()
+        live_resources = [
+            resource
+            for resource in objects
+            if isinstance(resource, resource_types)
+        ][:1000]
+        if not live_resources:
+            return []
+
+        # Build direct owner references in one pass. Calling gc.get_referrers()
+        # once per queue/lock repeatedly scans the entire GC heap and made
+        # diagnostic shutdown quadratic on large test/runtime heaps.
+        resource_ids = {id(resource) for resource in live_resources}
+        owners_by_resource: dict[int, set[str]] = {}
+        for owner in objects:
+            try:
+                namespace = getattr(owner, "__dict__", None)
+            except Exception:
                 continue
+            if not isinstance(namespace, dict):
+                continue
+            try:
+                owner_items = tuple(namespace.items())
+            except RuntimeError:
+                continue
+            owner_type = type(owner)
+            owner_label = f"{owner_type.__module__}.{owner_type.__qualname__}"
+            for owner_name, value in owner_items:
+                if owner_name.startswith("__") or id(value) not in resource_ids:
+                    continue
+                owners_by_resource.setdefault(id(value), set()).add(
+                    f"{owner_label}.{owner_name}"
+                )
+
+        resources: list[dict[str, Any]] = []
+        for resource in live_resources:
             kind = type(resource).__name__
             record: dict[str, Any] = {"kind": kind}
             if isinstance(resource, (asyncio.Queue, queue.Queue)):
@@ -185,28 +217,10 @@ class RuntimeCallGraph:
                 )
             else:
                 record["waiters"] = len(getattr(resource, "_waiters", None) or ())
-            owners: set[str] = set()
-            for reference in gc.get_referrers(resource):
-                if not isinstance(reference, dict):
-                    continue
-                try:
-                    owner_items = list(reference.items())
-                except RuntimeError:
-                    continue
-                for owner_name, value in owner_items:
-                    if value is not resource or owner_name.startswith("__"):
-                        continue
-                    for owner in gc.get_referrers(reference):
-                        owner_type = type(owner)
-                        if hasattr(owner, "__dict__") and owner.__dict__ is reference:
-                            owners.add(
-                                f"{owner_type.__module__}.{owner_type.__qualname__}.{owner_name}"
-                            )
-                            break
-            record["owner_attributes"] = sorted(owners)
+            record["owner_attributes"] = sorted(
+                owners_by_resource.get(id(resource), ())
+            )
             resources.append(record)
-            if len(resources) >= 1000:
-                break
         return sorted(
             resources,
             key=lambda item: (item["kind"], item.get("owner_attributes", [])),
