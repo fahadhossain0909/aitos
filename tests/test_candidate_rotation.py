@@ -56,8 +56,6 @@ async def test_candidate_batches_are_yielded_sequentially(event_bus, monkeypatch
         top_n=2,
         tuning=base.model_copy(update={"analysis": analysis}),
     )
-    scanner._financial_ml = None
-
     async def selected_symbols(*, limit=None):
         return ["BTCUSDT", "ETHUSDT"][:limit]
 
@@ -76,6 +74,10 @@ async def test_candidate_batches_are_yielded_sequentially(event_bus, monkeypatch
 
     monkeypatch.setattr(scanner, "_lightweight_rank_symbols", selected_symbols)
     monkeypatch.setattr(scanner, "scan_symbol", scan_symbol)
+    async def rank_candidates(candidates, top_n=None):
+        return list(candidates)
+
+    monkeypatch.setattr(scanner, "rank", rank_candidates)
 
     await scanner.initialize({})
     try:
