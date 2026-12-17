@@ -156,7 +156,6 @@ def test_adaptive_stagnation_does_not_count_bars_closed_before_entry():
     )
 
 
-
 def test_position_manager_routes_live_liquidity_levels_into_path_plan():
     level = LiquidityLevel(
         level_id="btc-equal-highs-15m",
