@@ -36,10 +36,12 @@ class RuntimeCallGraph:
         self._calls = 0
         self._dropped = 0
         self._started = 0.0
-        self._previous_sys_profile: Any = None
-        self._previous_thread_profile: Any = None
-        self._original_sys_profile: Any = None
-        self._original_thread_profile: Any = None
+        self._previous_sys_trace: Any = None
+        self._previous_thread_trace: Any = None
+        self._original_sys_trace: Any = None
+        self._original_thread_trace: Any = None
+        self._previous_frame_traces: dict[int, Any] = {}
+        self._main_thread_id = threading.get_ident()
         self._patched_initializers: list[tuple[type, Any]] = []
         self._capture_started: float | None = None
         self._capture_finished: float | None = None
@@ -49,10 +51,11 @@ class RuntimeCallGraph:
         """Start collecting call edges, chaining any active CPU profiler."""
         if self._active:
             return
-        self._previous_sys_profile = sys.getprofile()
-        self._previous_thread_profile = threading.getprofile()
-        sys.setprofile(self._profile)
-        threading.setprofile(self._profile)
+        self._previous_sys_trace = sys.gettrace()
+        self._previous_thread_trace = threading.gettrace()
+        self._previous_frame_traces.clear()
+        sys.settrace(self._trace)
+        threading.settrace(self._trace)
         self._active = True
         if self._capture_started is None:
             self._capture_started = time.perf_counter()
@@ -62,8 +65,9 @@ class RuntimeCallGraph:
         if not self._active:
             return
         self._capture_finished = time.perf_counter()
-        sys.setprofile(self._previous_sys_profile)
-        threading.setprofile(self._previous_thread_profile)
+        sys.settrace(self._previous_sys_trace)
+        threading.settrace(self._previous_thread_trace)
+        self._previous_frame_traces.clear()
         self._active = False
 
     def chain_current_profile(self, *, include_current: bool) -> None:
@@ -101,15 +105,8 @@ class RuntimeCallGraph:
             relative = filename
         return f"{relative}:{frame.f_lineno}"
 
-    def _profile(self, frame: FrameType, event: str, arg: Any) -> None:
-        previous = (
-            self._previous_sys_profile
-            if threading.get_ident() == threading.main_thread().ident
-            else self._previous_thread_profile
-        )
-        if callable(previous) and previous is not self._profile:
-            previous(frame, event, arg)
-        if event != "call" or not self._in_checkout(frame.f_code.co_filename):
+    def _record_call(self, frame: FrameType) -> None:
+        if not self._in_checkout(frame.f_code.co_filename):
             return
         self._calls += 1
         caller_frame = frame.f_back
@@ -143,6 +140,40 @@ class RuntimeCallGraph:
         else:
             self._dropped += 1
 
+    def _trace(self, frame: FrameType, event: str, arg: Any):
+        if not self._active:
+            return None
+
+        frame_id = id(frame)
+        is_main_thread = threading.get_ident() == self._main_thread_id
+        if event == "call" or frame_id not in self._previous_frame_traces:
+            previous = (
+                self._previous_sys_trace
+                if is_main_thread
+                else self._previous_thread_trace
+            )
+        else:
+            previous = self._previous_frame_traces[frame_id]
+
+        next_previous = None
+        if callable(previous) and previous is not self._trace:
+            try:
+                next_previous = previous(frame, event, arg)
+            except Exception:
+                # A diagnostic tracer must not break the profiled application.
+                next_previous = None
+
+        if event == "call":
+            self._record_call(frame)
+            self._previous_frame_traces[frame_id] = next_previous
+            # Preserve line events for an existing tracer such as coverage.py.
+            frame.f_trace_lines = callable(next_previous)
+        elif event == "return":
+            self._previous_frame_traces.pop(frame_id, None)
+        elif frame_id in self._previous_frame_traces:
+            self._previous_frame_traces[frame_id] = next_previous
+        return self._trace
+
     @staticmethod
     def _resource_snapshot() -> list[dict[str, Any]]:
         """Inspect live queue/synchronization objects at opt-in trace shutdown."""
@@ -159,9 +190,17 @@ class RuntimeCallGraph:
             queue.LifoQueue,
         )
         objects = gc.get_objects()
-        live_resources = [
-            resource for resource in objects if isinstance(resource, resource_types)
-        ][:1000]
+        live_resources = []
+        for resource in objects:
+            try:
+                is_resource = isinstance(resource, resource_types)
+            except Exception:
+                # Optional dependency proxies may reject __class__ access.
+                continue
+            if is_resource:
+                live_resources.append(resource)
+                if len(live_resources) >= 1000:
+                    break
         if not live_resources:
             return []
 
@@ -226,10 +265,8 @@ class RuntimeCallGraph:
 
     def __enter__(self) -> "RuntimeCallGraph":
         self._started = time.perf_counter()
-        self._previous_sys_profile = sys.getprofile()
-        self._previous_thread_profile = threading.getprofile()
-        self._original_sys_profile = self._previous_sys_profile
-        self._original_thread_profile = self._previous_thread_profile
+        self._original_sys_trace = sys.gettrace()
+        self._original_thread_trace = threading.gettrace()
         # Record constructor arguments without replacing queue/semaphore types.
         # The original initializer is restored on exit; runtime objects keep
         # the observed configured capacity for the final resource snapshot.
@@ -315,8 +352,8 @@ class RuntimeCallGraph:
 
     def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> None:
         self.stop_capture()
-        sys.setprofile(self._original_sys_profile)
-        threading.setprofile(self._original_thread_profile)
+        sys.settrace(self._original_sys_trace)
+        threading.settrace(self._original_thread_trace)
         for resource_type, original in reversed(self._patched_initializers):
             resource_type.__init__ = original
         self.write_snapshot(
