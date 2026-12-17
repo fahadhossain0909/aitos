@@ -58,17 +58,33 @@ async def test_shutdown_cancels_all_idle_blocking_stream_reads(fake_redis):
     install_eventbus_consumer_concurrency(EventBus)
     bus = EventBus(redis_client=fake_redis)
     await bus.initialize({})
-    async def handler(_event: Event) -> None:
-        return None
+    topics = (
+        "market.kline.BTCUSDT",
+        "market.trade.BTCUSDT",
+        "trade.cost_adjustment",
+    )
+    for topic in topics:
+        await bus.publish(
+            Event(topic=topic, payload={"probe": True}, source_module="shutdown-test")
+        )
 
-    for topic, group in (
+    seen: set[str] = set()
+    received_all = asyncio.Event()
+
+    async def handler(event: Event) -> None:
+        seen.add(event.topic)
+        if len(seen) == len(topics):
+            received_all.set()
+
+    for topic_pattern, group in (
         ("market.kline.*", "shutdown-kline"),
         ("market.trade.*", "shutdown-trade"),
         ("trade.cost_adjustment", "shutdown-costs"),
     ):
-        await bus.subscribe(topic, handler, group=group)
+        await bus.subscribe(topic_pattern, handler, group=group)
 
-    # Let each consumer enter its blocking XREADGROUP call before cancellation.
+    # Drain the pre-existing entries so all readers reach their blocking read.
+    await asyncio.wait_for(received_all.wait(), timeout=2.0)
     await asyncio.sleep(0.05)
     consumer_tasks = [subscription._task for subscription in bus._subscriptions]
     assert len(consumer_tasks) == 3
