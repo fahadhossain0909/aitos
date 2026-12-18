@@ -44,7 +44,7 @@ class RuntimeCallGraph:
         self._main_thread_id = threading.get_ident()
         self._patched_initializers: list[tuple[type, Any]] = []
         self._capture_started: float | None = None
-        self._capture_finished: float | None = None
+        self._capture_duration_seconds = 0.0
         self._active = False
 
     def start_capture(self) -> None:
@@ -56,14 +56,18 @@ class RuntimeCallGraph:
         sys.settrace(self._trace)
         threading.settrace(self._trace)
         self._active = True
-        if self._capture_started is None:
-            self._capture_started = time.perf_counter()
+        self._capture_started = time.perf_counter()
 
     def stop_capture(self) -> None:
         """Stop collecting call edges and restore the trace hooks we chained."""
         if not self._active:
             return
-        self._capture_finished = time.perf_counter()
+        stopped_at = time.perf_counter()
+        if self._capture_started is not None:
+            self._capture_duration_seconds += max(
+                0.0, stopped_at - self._capture_started
+            )
+            self._capture_started = None
         sys.settrace(self._previous_sys_trace)
         threading.settrace(self._previous_thread_trace)
         self._active = False
@@ -285,14 +289,11 @@ class RuntimeCallGraph:
         self, *, runtime_exception: str | None = None, snapshot: bool = False
     ) -> None:
         """Persist the currently collected edge set without stopping the runtime."""
-        capture_duration = (
-            max(
-                0.0,
-                (self._capture_finished or time.perf_counter()) - self._capture_started,
+        capture_duration = self._capture_duration_seconds
+        if self._active and self._capture_started is not None:
+            capture_duration += max(
+                0.0, time.perf_counter() - self._capture_started
             )
-            if self._capture_started is not None
-            else 0.0
-        )
         report = {
             "schema_version": 1,
             "mode": "runtime_call_edges",
