@@ -10,11 +10,13 @@ from aitos.forensics.runtime_callgraph import RuntimeCallGraph, run_profiled
 def test_runtime_callgraph_records_dynamic_python_call_edges(tmp_path):
     output = tmp_path / "runtime-callgraph.json"
     previous_profile = sys.getprofile()
+    previous_trace = sys.gettrace()
 
     with RuntimeCallGraph(output) as graph:
         assert graph._in_checkout(str(Path(__file__).resolve()))
 
     assert sys.getprofile() is previous_profile
+    assert sys.gettrace() is previous_trace
     report = json.loads(output.read_text(encoding="utf-8"))
     assert report["mode"] == "runtime_call_edges"
     assert report["call_count"] >= 1
