@@ -22,9 +22,9 @@ from aitos.models.market import (
     Kline,
     OpenInterest,
     OrderBookSnapshot,
-    TradeSide as MarketTradeSide,
-    TradeTick,
 )
+from aitos.models.market import TradeSide as MarketTradeSide
+from aitos.models.market import TradeTick
 from aitos.models.trade import TradeSide
 from aitos.risk.models import PortfolioState
 from aitos.trading.lifecycle import TradeLifecycle
