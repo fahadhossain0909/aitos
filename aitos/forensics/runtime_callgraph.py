@@ -1,7 +1,7 @@
 """Opt-in runtime call-edge tracing for latency acceptance runs.
 
 Enable with AITOS_RUNTIME_CALLGRAPH_PATH=/path/report.json when launching a
-paper or live runtime. Profiling is disabled by default because sys.setprofile
+paper or live runtime. Profiling is disabled by default because sys.settrace
 adds overhead to Python call dispatch.
 """
 
@@ -62,7 +62,7 @@ class RuntimeCallGraph:
         self._capture_started = time.perf_counter()
 
     def stop_capture(self) -> None:
-        """Stop collecting call edges and restore the trace hooks we chained."""
+        """Stop collecting call edges and restore the trace hooks temporarily replaced."""
         if not self._active:
             return
         stopped_at = time.perf_counter()
