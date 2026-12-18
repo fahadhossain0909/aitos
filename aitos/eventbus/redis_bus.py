@@ -955,7 +955,9 @@ class EventBus(AITOSModule):
             # behavior; do not silently fall back to unsafe XPENDING scans.
             self._pending_reclaim_cursors.pop(cursor_key, None)
         except Exception as exc:
-            self._pending_reclaim_cursors.pop(cursor_key, None)
+            # Keep the last acknowledged continuation cursor. A transient
+            # Redis failure must retry the same PEL page rather than restarting
+            # at 0-0 or silently skipping the remainder of the pending list.
             self._last_error = str(exc)[:500]
             logger.warning(
                 "pending reclaim failed",
