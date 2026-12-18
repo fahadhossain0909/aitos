@@ -81,7 +81,7 @@ def test_staging_audit_distinguishes_deploy_failure_from_skipped_validation():
     assert "steps.deploy_image.outcome" in gate
     assert "steps.staging_observation.outcome" in gate
     assert gate.index("steps.deploy_image.outcome") < gate.index(
-        "steps.staging_soak.outcome"
+        "steps.staging_observation.outcome"
     )
     assert "Staging deployment failed" in gate
     assert "Deployment completed, but selected staging paper validation" in gate
