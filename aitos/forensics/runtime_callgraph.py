@@ -17,6 +17,7 @@ import queue
 import sys
 import threading
 import time
+import weakref
 from collections import Counter
 from contextlib import nullcontext
 from pathlib import Path
@@ -40,7 +41,9 @@ class RuntimeCallGraph:
         self._previous_thread_trace: Any = None
         self._original_sys_trace: Any = None
         self._original_thread_trace: Any = None
-        self._observed_resources: dict[int, Any] = {}
+        self._observed_resources: weakref.WeakValueDictionary[int, Any] = (
+            weakref.WeakValueDictionary()
+        )
         self._main_thread_id = threading.get_ident()
         self._patched_initializers: list[tuple[type, Any]] = []
         self._capture_started: float | None = None
