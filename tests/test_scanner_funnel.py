@@ -95,3 +95,58 @@ def test_scan_trace_id_survives_opportunity_conversion():
     )
     opportunity = scanner.to_opportunity(candidate)
     assert opportunity.agent_consensus["trace_id"] == "md:BTCUSDT:event-456"
+
+
+@pytest.mark.asyncio
+async def test_funnel_persistence_is_queued_off_scanner_decision_path():
+    import asyncio
+    import threading
+    import time
+    from collections import deque
+
+    instance = object.__new__(OpportunityScanner)
+    instance._funnel_queue = asyncio.Queue(maxsize=2)
+    instance._funnel_worker_task = asyncio.create_task(
+        instance._run_funnel_persistence()
+    )
+    instance._funnel_enqueued = 0
+    instance._funnel_persisted = 0
+    instance._funnel_errors = 0
+    instance._funnel_queue_wait_ms = deque(maxlen=2048)
+    instance._funnel_processing_ms = __import__("collections").deque(maxlen=2048)
+    persisted = threading.Event()
+    ledger_events = []
+
+    class SlowFunnel:
+        def record(self, **_event):
+            time.sleep(0.1)
+            persisted.set()
+
+    class Ledger:
+        def record_decision(self, decision_id, **_event):
+            ledger_events.append(decision_id)
+
+    instance._directional_funnel = SlowFunnel()
+    instance._decision_outcome_ledger = Ledger()
+
+    started = time.perf_counter()
+    await instance._record_funnel(
+        symbol="BTCUSDT",
+        side="LONG",
+        stage="directional_gate",
+        accepted=True,
+        reason="accepted",
+    )
+    enqueue_elapsed = time.perf_counter() - started
+
+    assert enqueue_elapsed < 0.05
+    assert instance._funnel_queue.qsize() == 1
+    await asyncio.wait_for(instance._funnel_queue.join(), timeout=1.0)
+    assert persisted.is_set()
+    assert len(ledger_events) == 1
+    assert instance._funnel_persisted == 1
+    assert len(instance._funnel_queue_wait_ms) == 1
+    assert len(instance._funnel_processing_ms) == 1
+
+    instance._funnel_worker_task.cancel()
+    await asyncio.gather(instance._funnel_worker_task, return_exceptions=True)

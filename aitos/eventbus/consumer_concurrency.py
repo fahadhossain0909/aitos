@@ -12,10 +12,19 @@ from typing import Any
 
 from aitos.logging_setup import get_logger
 
+from .consumer_fencing import (
+    LEASE_RETRY_INTERVAL_SECONDS,
+    ConsumerLeaseLost,
+    RedisConsumerLease,
+    RedisConsumerLeaseManager,
+    assert_current_consumer_fence,
+    bind_consumer_lease,
+    reset_consumer_lease,
+)
 from .redis_bus import (
     CONSUMER_BLOCK_MS,
+    MAX_DELIVERY_ATTEMPTS,
     PENDING_RECLAIM_BATCH_SIZE,
-    POLL_INTERVAL_SECONDS,
 )
 
 logger = get_logger("aitos.eventbus")
@@ -50,14 +59,29 @@ PENDING_RECLAIM_SCAN_INTERVAL_SECONDS = 5.0
 LIVE_CONSUMER_CLEANUP_INTERVAL_SECONDS = 30.0
 
 
-def _process_consumer_semaphore() -> asyncio.Semaphore:
-    """Return one concurrency budget shared by every consumer on this loop."""
+def _process_consumer_semaphores(
+    concurrency_class: str,
+) -> tuple[asyncio.Semaphore, asyncio.Semaphore]:
+    """Return class-reserved and process-wide consumer budgets for this loop."""
+    if concurrency_class not in {"default", "critical"}:
+        raise ValueError("concurrency_class must be 'default' or 'critical'")
     loop = asyncio.get_running_loop()
-    semaphore = getattr(loop, "_aitos_consumer_semaphore", None)
-    if semaphore is None:
-        semaphore = asyncio.Semaphore(consumer_concurrency())
-        setattr(loop, "_aitos_consumer_semaphore", semaphore)
-    return semaphore
+    semaphores = getattr(loop, "_aitos_consumer_semaphores", None)
+    if semaphores is None:
+        total = consumer_concurrency()
+        reserved = max(1, total // 4)
+        semaphores = {
+            "global": asyncio.Semaphore(total),
+            "critical": asyncio.Semaphore(reserved),
+            "default": asyncio.Semaphore(max(1, total - reserved)),
+        }
+        setattr(loop, "_aitos_consumer_semaphores", semaphores)
+    return semaphores[concurrency_class], semaphores["global"]
+
+
+def _process_consumer_semaphore() -> asyncio.Semaphore:
+    """Backward-compatible access to the process-wide consumer cap."""
+    return _process_consumer_semaphores("default")[1]
 
 
 def consumer_concurrency() -> int:
@@ -115,70 +139,56 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                 event = Event.from_wire(fields)
 
             handler_started = time.perf_counter()
-            try:
+            response = None
+            last_error: Exception | None = None
+            for attempt in range(MAX_DELIVERY_ATTEMPTS):
                 wait_token = _PERSISTENCE_WAIT_SECONDS.set(0.0)
+                attempt_started = time.perf_counter()
                 try:
+                    await assert_current_consumer_fence()
                     response = await handler(event)
+                    last_error = None
+                except ConsumerLeaseLost:
+                    raise
+                except Exception as exc:
+                    last_error = exc
                 finally:
-                    handler_completion_ms = (
-                        time.perf_counter() - handler_started
-                    ) * 1000.0
+                    completion_ms = (time.perf_counter() - attempt_started) * 1000.0
                     persistence_wait_ms = _PERSISTENCE_WAIT_SECONDS.get() * 1000.0
                     _PERSISTENCE_WAIT_SECONDS.reset(wait_token)
-                    handler_latency_ms = max(
-                        0.0, handler_completion_ms - persistence_wait_ms
-                    )
-                    handler_samples = getattr(
-                        self, "_consumer_handler_samples_ms", None
-                    )
-                    if handler_samples is not None:
-                        handler_samples.append(handler_latency_ms)
                     completion_samples = getattr(
                         self, "_consumer_handler_completion_samples_ms", None
                     )
                     if completion_samples is not None:
-                        completion_samples.append(handler_completion_ms)
-                _record_consumer_timing(
-                    "redis_consumer_handler",
-                    handler_latency_ms,
-                    event=event,
-                    stream=stream_key,
-                    group=group,
-                )
-                ack_helper = getattr(self, "_ack_with_telemetry", None)
-                if callable(ack_helper):
-                    ack_latency_ms = await ack_helper(stream_key, group, entry_id)
-                else:
-                    ack_started = time.perf_counter()
-                    try:
-                        await self._redis.xack(stream_key, group, entry_id)
-                    except BaseException:
-                        ack_samples = getattr(self, "_consumer_ack_samples_ms", None)
-                        if ack_samples is not None:
-                            ack_samples.append(
-                                (time.perf_counter() - ack_started) * 1000.0
-                            )
-                        raise
-                    ack_latency_ms = (time.perf_counter() - ack_started) * 1000.0
-                ack_samples = getattr(self, "_consumer_ack_samples_ms", None)
-                if ack_samples is not None:
-                    ack_samples.append(ack_latency_ms)
-                _record_consumer_timing(
-                    "redis_consumer_ack",
-                    ack_latency_ms,
-                    event=event,
-                    stream=stream_key,
-                    group=group,
-                )
-                self._acked_events += 1
-                self._last_acked_at = datetime.now(timezone.utc).isoformat()
-                if (
-                    response is not None
-                    and hasattr(response, "success")
-                    and hasattr(self, "_maybe_publish_response")
-                ):
-                    await self._maybe_publish_response(event, response)
-            except Exception as exc:
+                        completion_samples.append(completion_ms)
+                    handler_samples = getattr(
+                        self, "_consumer_handler_samples_ms", None
+                    )
+                    if handler_samples is not None:
+                        handler_samples.append(
+                            max(0.0, completion_ms - persistence_wait_ms)
+                        )
+                if last_error is None:
+                    break
+                self._handler_failures += 1
+                if attempt + 1 < MAX_DELIVERY_ATTEMPTS:
+                    self._retry_events += 1
+                    logger.warning(
+                        "event handler failed; retrying the same pending stream entry",
+                        extra={
+                            "aitos_extra": {
+                                "stream": stream_key,
+                                "group": group,
+                                "entry_id": entry_id,
+                                "attempt": attempt + 1,
+                                "max_attempts": MAX_DELIVERY_ATTEMPTS,
+                                "error": str(last_error),
+                            }
+                        },
+                    )
+                    await asyncio.sleep(min(0.05 * (2**attempt), 0.5))
+
+            if last_error is not None:
                 _record_consumer_error(
                     "redis_consumer_processing_error",
                     (time.perf_counter() - handler_started) * 1000.0,
@@ -186,25 +196,108 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     stream=stream_key,
                     group=group,
                 )
-                self._handler_failures += 1
-                self._last_error = str(exc)[:500]
+                self._last_error = str(last_error)[:500]
                 logger.exception(
-                    "event handler failed",
+                    "event handler failed after in-place retries",
+                    exc_info=(
+                        type(last_error),
+                        last_error,
+                        last_error.__traceback__,
+                    ),
                     extra={
                         "aitos_extra": {
                             "stream": stream_key,
                             "group": group,
                             "entry_id": entry_id,
-                            "error": str(exc),
+                            "error": str(last_error),
                         }
                     },
                 )
                 if hasattr(self, "_handle_failed_event"):
+                    # Exhaust the original entry in place. The helper writes
+                    # the DLQ record before ACKing the source, preserving order.
+                    exhausted_fields = dict(fields)
+                    exhausted_fields["_delivery_attempts"] = MAX_DELIVERY_ATTEMPTS - 1
+                    await assert_current_consumer_fence()
                     await self._handle_failed_event(
-                        stream_key, group, entry_id, fields, exc
+                        stream_key, group, entry_id, exhausted_fields, last_error
                     )
-                else:
+                    return
+                raise last_error
+
+            handler_latency_ms = max(
+                0.0, (time.perf_counter() - handler_started) * 1000.0
+            )
+            _record_consumer_timing(
+                "redis_consumer_handler",
+                handler_latency_ms,
+                event=event,
+                stream=stream_key,
+                group=group,
+            )
+            ack_helper = getattr(self, "_ack_with_telemetry", None)
+            while True:
+                await assert_current_consumer_fence()
+                ack_started = time.perf_counter()
+                try:
+                    if callable(ack_helper):
+                        ack_latency_ms = await ack_helper(stream_key, group, entry_id)
+                    else:
+                        await self._redis.xack(stream_key, group, entry_id)
+                        ack_latency_ms = (time.perf_counter() - ack_started) * 1000.0
+                    break
+                except asyncio.CancelledError:
                     raise
+                except ConsumerLeaseLost:
+                    raise
+                except Exception as exc:
+                    ack_samples = getattr(self, "_consumer_ack_samples_ms", None)
+                    if ack_samples is not None:
+                        ack_samples.append((time.perf_counter() - ack_started) * 1000.0)
+                    self._last_error = str(exc)[:500]
+                    logger.warning(
+                        "event ACK failed; retaining and retrying the same pending entry",
+                        extra={
+                            "aitos_extra": {
+                                "stream": stream_key,
+                                "group": group,
+                                "entry_id": entry_id,
+                                "error": str(exc),
+                            }
+                        },
+                    )
+                    await asyncio.sleep(0.05)
+            ack_samples = getattr(self, "_consumer_ack_samples_ms", None)
+            if ack_samples is not None:
+                ack_samples.append(ack_latency_ms)
+            _record_consumer_timing(
+                "redis_consumer_ack",
+                ack_latency_ms,
+                event=event,
+                stream=stream_key,
+                group=group,
+            )
+            self._acked_events += 1
+            self._last_acked_at = datetime.now(timezone.utc).isoformat()
+            if (
+                response is not None
+                and hasattr(response, "success")
+                and hasattr(self, "_maybe_publish_response")
+            ):
+                try:
+                    await self._maybe_publish_response(event, response)
+                except Exception as exc:
+                    self._last_error = str(exc)[:500]
+                    logger.exception(
+                        "event response publication failed after source ACK",
+                        extra={
+                            "aitos_extra": {
+                                "stream": stream_key,
+                                "group": group,
+                                "entry_id": entry_id,
+                            }
+                        },
+                    )
 
         event_bus_cls._process_message = _process_message
 
@@ -218,34 +311,100 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
         live_only: bool = False,
         start_id: str = "0",
         max_in_flight: int = 1,
+        concurrency_class: str = "default",
+        single_active_group: bool = False,
     ) -> None:
         streams_seen: set[str] = set()
         stream_tasks: dict[str, asyncio.Task] = {}
         from aitos.config.tuning import load_tuning_settings
 
         batch_size = load_tuning_settings().event_bus.consumer_batch_size
-        # A semaphore per subscription multiplies the configured process
-        # budget by the number of topics. Share one loop-scoped budget across
-        # all EventBus consumer loops instead.
-        semaphore = _process_consumer_semaphore()
+        # The global semaphore caps total concurrency. A separate class
+        # budget reserves a portion for latency-critical state consumers so
+        # bulk ClickHouse persistence cannot occupy every process slot.
+        class_semaphore, global_semaphore = _process_consumer_semaphores(
+            concurrency_class
+        )
+
+        lease_managers = getattr(self, "_aitos_consumer_lease_managers", None)
+        if not isinstance(lease_managers, dict):
+            lease_managers = {}
+            setattr(self, "_aitos_consumer_lease_managers", lease_managers)
+
+        def _lease_manager_for(stream_topic: str) -> RedisConsumerLeaseManager:
+            key = (
+                ("group", group)
+                if single_active_group
+                else ("stream", group, stream_topic)
+            )
+            lease_manager = lease_managers.get(key)
+            if lease_manager is None:
+                scope = f"group:{group}" if single_active_group else stream_topic
+                lease_manager = RedisConsumerLeaseManager(
+                    self._redis,
+                    group,
+                    consumer,
+                    scope=scope,
+                    serialize_handlers=single_active_group,
+                )
+                lease_managers[key] = lease_manager
+            return lease_manager
 
         async def _process_entry(
-            stream_key: str, entry_id: Any, fields: dict[str, Any]
+            stream_key: str,
+            entry_id: Any,
+            fields: dict[str, Any],
+            active_lease: RedisConsumerLease,
         ) -> None:
-            wait_started = time.perf_counter()
-            async with semaphore:
-                wait_ms = (time.perf_counter() - wait_started) * 1000.0
-                _record_consumer_timing(
-                    "redis_consumer_semaphore_wait",
-                    wait_ms,
-                    stream=stream_key,
-                    group=group,
-                )
-                await self._process_message(
-                    stream_key, entry_id, fields, group, handler
-                )
+            async def _run_handler() -> None:
+                wait_started = time.perf_counter()
+                async with class_semaphore:
+                    async with global_semaphore:
+                        wait_ms = (time.perf_counter() - wait_started) * 1000.0
+                        wait_samples = getattr(
+                            self, "_consumer_semaphore_wait_samples_ms", None
+                        )
+                        if wait_samples is not None:
+                            wait_samples.append(wait_ms)
+                        _record_consumer_timing(
+                            "redis_consumer_semaphore_wait",
+                            wait_ms,
+                            stream=stream_key,
+                            group=group,
+                            concurrency_class=concurrency_class,
+                        )
+                        lease_token = bind_consumer_lease(
+                            active_lease, stream=stream_key
+                        )
+                        try:
+                            await self._process_message(
+                                stream_key, entry_id, fields, group, handler
+                            )
+                        finally:
+                            reset_consumer_lease(lease_token)
 
-        async def consume_stream(stream_topic: str) -> None:
+            handler_semaphore = active_lease.handler_semaphore
+            if handler_semaphore is None:
+                await _run_handler()
+                return
+
+            group_wait_started = time.perf_counter()
+            await handler_semaphore.acquire()
+            group_wait_ms = (time.perf_counter() - group_wait_started) * 1000.0
+            _record_consumer_timing(
+                "redis_consumer_group_serial_wait",
+                group_wait_ms,
+                stream=stream_key,
+                group=group,
+            )
+            try:
+                await _run_handler()
+            finally:
+                handler_semaphore.release()
+
+        async def _consume_stream_owned(
+            stream_topic: str, active_lease: RedisConsumerLease
+        ) -> None:
             stream_key = f"stream:{stream_topic}"
             next_reclaim_at = 0.0
             next_live_cleanup_at = 0.0
@@ -289,7 +448,9 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                                 chunk = pending[offset : offset + max_in_flight]
                                 await asyncio.gather(
                                     *(
-                                        _process_entry(stream_key, entry_id, fields)
+                                        _process_entry(
+                                            stream_key, entry_id, fields, active_lease
+                                        )
                                         for entry_id, fields in chunk
                                     )
                                 )
@@ -350,7 +511,11 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     if not resp:
                         if batch_samples is not None:
                             batch_samples.append(0)
-                        await asyncio.sleep(POLL_INTERVAL_SECONDS)
+                        # XREADGROUP BLOCK already waited for new data and
+                        # returns immediately when an entry arrives. Sleeping
+                        # again here adds avoidable delivery latency after an
+                        # idle read; keep the finite Redis block as the poll
+                        # cadence and reserve backoff for actual Redis errors.
                         continue
                     if batch_samples is not None:
                         batch_samples.append(sum(len(messages) for _, messages in resp))
@@ -361,7 +526,9 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                             chunk = messages[offset : offset + max_in_flight]
                             await asyncio.gather(
                                 *(
-                                    _process_entry(returned_stream, entry_id, fields)
+                                    _process_entry(
+                                        returned_stream, entry_id, fields, active_lease
+                                    )
                                     for entry_id, fields in chunk
                                 )
                             )
@@ -371,6 +538,56 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                 cursors = getattr(self, "_pending_reclaim_cursors", None)
                 if cursors is not None:
                     cursors.pop((stream_key, group, consumer), None)
+
+        async def consume_stream(stream_topic: str) -> None:
+            """Run this stream under its scoped fenced consumer lease."""
+            lease_manager = _lease_manager_for(stream_topic)
+            while True:
+                try:
+                    active_lease = await lease_manager.attach()
+                except ConsumerLeaseLost:
+                    await asyncio.sleep(LEASE_RETRY_INTERVAL_SECONDS)
+                    continue
+
+                lost_task = asyncio.create_task(
+                    lease_manager.wait_lost(),
+                    name=f"consumer-group-lease-lost-{group}",
+                )
+                worker_task = asyncio.create_task(
+                    _consume_stream_owned(stream_topic, active_lease),
+                    name=f"consumer-owned-{stream_topic}",
+                )
+                lease_lost = False
+                try:
+                    done, _ = await asyncio.wait(
+                        {lost_task, worker_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if lost_task in done:
+                        lease_lost = True
+                        # Cancel in-flight handlers before any stale state write
+                        # or ACK can proceed under the expired group epoch.
+                        worker_task.cancel()
+                        await asyncio.gather(worker_task, return_exceptions=True)
+                    elif worker_task in done:
+                        try:
+                            await worker_task
+                        except ConsumerLeaseLost:
+                            lease_lost = True
+                            lease_manager.mark_lost()
+                finally:
+                    for task in (worker_task, lost_task):
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(worker_task, lost_task, return_exceptions=True)
+                    await lease_manager.detach()
+
+                if lease_lost:
+                    logger.warning(
+                        "consumer group lease lost; all group streams are pausing",
+                        extra={"aitos_extra": {"group": group, "stream": stream_topic}},
+                    )
+                    await asyncio.sleep(LEASE_RETRY_INTERVAL_SECONDS)
 
         def _on_stream_task_done(topic: str, task: asyncio.Task) -> None:
             # A completed older task must never remove a newer replacement.
@@ -465,6 +682,7 @@ def _record_consumer_timing(
     event: Any | None = None,
     stream: str = "",
     group: str = "",
+    concurrency_class: str = "default",
 ) -> None:
     """Best-effort stage timing; never let diagnostics affect event handling."""
     try:
@@ -487,7 +705,11 @@ def _record_consumer_timing(
             stage=stage,
             symbol=symbol,
             latency_ms=max(0.0, latency_ms),
-            extra={"stream": stream, "group": group},
+            extra={
+                "stream": stream,
+                "group": group,
+                "concurrency_class": concurrency_class,
+            },
         )
     except Exception:
         pass

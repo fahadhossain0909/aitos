@@ -44,7 +44,7 @@ concurrency:
 jobs:
   embedded-only:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -56,7 +56,7 @@ jobs:
             tests/requirements-clickhouse-embedded.txt
       - run: python -m pip install -r requirements.txt -r requirements-backtest.txt -r tests/requirements-clickhouse-embedded.txt
       - name: Full backend regression without production credentials or services
-        run: python -m pytest tests -m 'not integration' --timeout=90 -q --junitxml=tmp/backend-regression.xml
+        run: python -m pytest tests -m 'not integration' --timeout=90 --timeout-method=thread -q --junitxml=tmp/backend-regression.xml
       - name: Revision prototype, shadow lifecycle, CAS races and process-crash recovery
         run: python -m pytest tests/test_revision_journal.py tests/test_trade_revision_binding.py tests/test_financial_amendments.py tests/test_revision_projector.py tests/test_paper_shadow_runtime.py tests/test_runner_shadow_teardown.py tests/test_account_reconciliation.py tests/test_binance_account_evidence.py tests/test_service_soak_harness.py --timeout=90 -q
       - name: Current safeguards, legacy counterexamples and append-only projection

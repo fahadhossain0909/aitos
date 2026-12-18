@@ -46,6 +46,8 @@ env:
   AITOS_DATA_ROOT: /mnt/aitos-staging-data
   BOOT_FREE_RESERVE_BYTES: 8053063680
   DATA_DISK_MIN_FREE_GB: 20
+  STAGING_MIN_MEMORY_KB: 7340032
+  STAGING_MIN_VCPUS: 2
 
 jobs:
   # Environment-scoped variables are only available after a job declares
@@ -304,6 +306,8 @@ jobs:
           AITOS_DATA_ROOT: ${{ env.AITOS_DATA_ROOT }}
           BOOT_FREE_RESERVE_BYTES: ${{ env.BOOT_FREE_RESERVE_BYTES }}
           DATA_DISK_MIN_FREE_GB: ${{ env.DATA_DISK_MIN_FREE_GB }}
+          STAGING_MIN_MEMORY_KB: ${{ env.STAGING_MIN_MEMORY_KB }}
+          STAGING_MIN_VCPUS: ${{ env.STAGING_MIN_VCPUS }}
           AITOS_DATA_DISK_UUID: ${{ secrets.AITOS_DATA_DISK_UUID }}
           AITOS_SUDO_PASSWORD: ${{ secrets.AITOS_SUDO_PASSWORD }}
           REDIS_PASSWORD: ${{ secrets.REDIS_PASSWORD }}
@@ -319,7 +323,7 @@ jobs:
           username: ${{ secrets.DEPLOY_USER }}
           key_path: /tmp/aitos_staging_key
           command_timeout: 20m
-          envs: AITOS_DATA_ROOT,BOOT_FREE_RESERVE_BYTES,DATA_DISK_MIN_FREE_GB,AITOS_DATA_DISK_UUID,AITOS_SUDO_PASSWORD,REDIS_PASSWORD,CLICKHOUSE_PASSWORD,NEO4J_PASSWORD,GHCR_USERNAME,GHCR_TOKEN,AITOS_RUNTIME_IMAGE,AITOS_REPO,AITOS_COMMIT
+          envs: AITOS_DATA_ROOT,BOOT_FREE_RESERVE_BYTES,DATA_DISK_MIN_FREE_GB,STAGING_MIN_MEMORY_KB,STAGING_MIN_VCPUS,AITOS_DATA_DISK_UUID,AITOS_SUDO_PASSWORD,REDIS_PASSWORD,CLICKHOUSE_PASSWORD,NEO4J_PASSWORD,GHCR_USERNAME,GHCR_TOKEN,AITOS_RUNTIME_IMAGE,AITOS_REPO,AITOS_COMMIT
           script_path: scripts/deploy_staging_remote.sh
 
       - name: Benchmark ClickHouse durable insert modes
@@ -473,6 +477,10 @@ jobs:
           if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/soak.txt" aitos-staging-audit/soak.txt; then
             printf 'Selected staging validation did not produce a report.\n' > aitos-staging-audit/soak.txt
           fi
+          if ! scp -r -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/cpu-profile" aitos-staging-audit/; then
+            mkdir -p aitos-staging-audit/cpu-profile
+            printf 'Required CPU profile artifacts were not retrieved.\n' > aitos-staging-audit/cpu-profile/RETRIEVAL_FAILED.txt
+          fi
           if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/startup-diagnostics.txt" aitos-staging-audit/startup-diagnostics.txt; then
             printf 'Startup diagnostics unavailable.\n' > aitos-staging-audit/startup-diagnostics.txt
           fi
@@ -514,8 +522,8 @@ jobs:
             echo "::error::ClickHouse insert-mode benchmark failed (outcome=${{ steps.clickhouse_insert_benchmark.outcome }})."
             exit 1
           fi
-          if [ "${{ steps.staging_soak.outcome }}" != "success" ]; then
-            echo "::error::Deployment completed, but selected staging paper validation did not complete successfully (outcome=${{ steps.staging_soak.outcome }})."
+          if [ "${{ steps.staging_observation.outcome }}" != "success" ]; then
+            echo "::error::Deployment completed, but selected staging paper validation did not complete successfully (outcome=${{ steps.staging_observation.outcome }})."
             exit 1
           fi
           status="$(tr -d '[:space:]' < aitos-staging-audit/exit_code)"
@@ -526,7 +534,7 @@ jobs:
           esac
 
       - name: Roll back staging after failed deployment or validation
-        if: ${{ failure() && steps.deploy_image.outcome != 'skipped' && (steps.deploy_image.outcome == 'failure' || steps.clickhouse_insert_benchmark.outcome == 'failure' || steps.staging_soak.outcome == 'failure' || steps.staging_audit_gate.outcome == 'failure') }}
+        if: ${{ failure() && steps.deploy_image.outcome != 'skipped' && (steps.deploy_image.outcome == 'failure' || steps.clickhouse_insert_benchmark.outcome == 'failure' || steps.staging_observation.outcome == 'failure' || steps.staging_audit_gate.outcome == 'failure') }}
         uses: appleboy/ssh-action@v1.2.5
         with:
           host: ${{ secrets.DEPLOY_HOST }}

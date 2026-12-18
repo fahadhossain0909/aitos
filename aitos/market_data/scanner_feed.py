@@ -41,13 +41,17 @@ class CanonicalScannerFeed:
                 MarketEventType.TRADE,
                 self._on_trade,
                 group=SCANNER_FEED_GROUP,
+                single_active_group=True,
                 live_only=True,
+                concurrency_class="critical",
             ),
             await self._market_bus.subscribe(
                 MarketEventType.BOOK_SNAPSHOT,
                 self._on_book,
                 group=SCANNER_FEED_GROUP,
+                single_active_group=True,
                 live_only=True,
+                concurrency_class="critical",
             ),
         ]
 

@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "capture_metadata": {
+    "captured_at": "2026-12-08T08:55:47.386Z",
+    "source_table": "aitos.trade_ticks",
+    "exchange": "binance",
+    "market": "usd_m_futures",
+    "symbol": "BTCUSDT",
+    "event_type": "trade",
+    "event_time_start": "2026-12-08T07:55:00.129Z",
+    "event_time_end": "2026-12-08T07:55:04.857Z",
+    "sample_kind": "bounded_persisted_tail",
+    "completeness": "This is a bounded 12-row persisted tail sample, not a complete contiguous exchange capture. It contains no aligned book snapshot or kline window and must not be used to certify full strategy equivalence.",
+    "capture_note": "Read-only export from the AITOS staging ClickHouse trade_ticks table. No credentials or account data are included."
+  },
+  "events": [
+    {"timestamp":"2026-12-08T07:55:00.129Z","symbol":"BTCUSDT","trade_id":8478444561,"price":47631.2,"quantity":0.025,"side":"buy","is_buyer_maker":0},
+    {"timestamp":"2026-12-08T07:55:00.263Z","symbol":"BTCUSDT","trade_id":8478444562,"price":47631.2,"quantity":0.003,"side":"buy","is_buyer_maker":0},
+    {"timestamp":"2026-12-08T07:55:00.375Z","symbol":"BTCUSDT","trade_id":8478444566,"price":47631.1,"quantity":1.269,"side":"sell","is_buyer_maker":1},
+    {"timestamp":"2026-12-08T07:55:00.554Z","symbol":"BTCUSDT","trade_id":8478444567,"price":47631.2,"quantity":0.002,"side":"buy","is_buyer_maker":0},
+    {"timestamp":"2026-12-08T07:55:00.569Z","symbol":"BTCUSDT","trade_id":8478444568,"price":47631.1,"quantity":0.016,"side":"sell","is_buyer_maker":1},
+    {"timestamp":"2026-12-08T07:55:00.684Z","symbol":"BTCUSDT","trade_id":8478444569,"price":47631.1,"quantity":0.002,"side":"sell","is_buyer_maker":1},
+    {"timestamp":"2026-12-08T07:55:00.871Z","symbol":"BTCUSDT","trade_id":8478444576,"price":47631.2,"quantity":0.538,"side":"buy","is_buyer_maker":0},
+    {"timestamp":"2026-12-08T07:55:01.072Z","symbol":"BTCUSDT","trade_id":8478444591,"price":47631.1,"quantity":0.642,"side":"sell","is_buyer_maker":1},
+    {"timestamp":"2026-12-08T07:55:01.072Z","symbol":"BTCUSDT","trade_id":8478444593,"price":47631.0,"quantity":0.008,"side":"sell","is_buyer_maker":1},
+    {"timestamp":"2026-12-08T07:55:01.072Z","symbol":"BTCUSDT","trade_id":8478444594,"price":47630.9,"quantity":0.002,"side":"sell","is_buyer_maker":1},
+    {"timestamp":"2026-12-08T07:55:04.857Z","symbol":"BTCUSDT","trade_id":8478445064,"price":47630.5,"quantity":0.004,"side":"sell","is_buyer_maker":1},
+    {"timestamp":"2026-12-08T07:55:04.857Z","symbol":"BTCUSDT","trade_id":8478445067,"price":47630.4,"quantity":0.006,"side":"sell","is_buyer_maker":1}
+  ],
+  "golden": {
+    "trade_count": 12,
+    "buy_volume": 0.568,
+    "sell_volume": 1.949,
+    "delta": -1.381,
+    "cvd": -1.381,
+    "buy_ratio": 0.22566547477155344,
+    "aggression": 0.5487,
+    "imbalance": 5.49,
+    "vwap": 47631.11946762018,
+    "last_price": 47630.4,
+    "direction": "short"
+  }
+}

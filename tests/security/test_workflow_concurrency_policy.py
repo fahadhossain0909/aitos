@@ -6,10 +6,16 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 VALIDATION_WORKFLOWS = (
+    ".github/workflows/backtest.yml",
+    ".github/workflows/binance-ws-transport-diagnostic.yml",
+    ".github/workflows/orderbook-targeted-forensics.yml",
+    ".github/workflows/three-store-recovery-ci.yml",
+    ".github/workflows/auto-fix.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/console-quality.yml",
     ".github/workflows/isolated-redis-recovery.yml",
     ".github/workflows/ledger-quality.yml",
+    ".github/workflows/market-data-contract-audit.yml",
     ".github/workflows/linux-console.yml",
     ".github/workflows/operator-quality.yml",
     ".github/workflows/paper-canary.yml",
@@ -75,3 +81,25 @@ def test_container_publication_emits_sbom_and_provenance_without_enabling_deploy
         assert "needs.staging-gate.outputs.enabled == 'true'" not in publish
         assert "needs: [staging-gate, publish-image]" in deploy
         assert "needs.staging-gate.outputs.enabled == 'true'" in deploy
+
+
+def test_staging_audit_gate_references_the_actual_soak_step():
+    content = (ROOT / ".github/workflows/staging-cd.yml").read_text(encoding="utf-8")
+    assert "id: staging_observation" in content
+    assert "steps.staging_observation.outcome" in content
+    assert "steps.staging_soak.outcome" not in content
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    (
+        ".github/workflows/binance-ws-transport-diagnostic.yml",
+        ".github/workflows/orderbook-targeted-forensics.yml",
+    ),
+)
+def test_remote_vps_diagnostics_are_manual_only(workflow):
+    content = (ROOT / workflow).read_text(encoding="utf-8")
+    trigger_block = content.split("permissions:", 1)[0]
+    assert "workflow_dispatch:" in trigger_block
+    assert "pull_request:" not in trigger_block
+    assert "github.event_name == 'workflow_dispatch'" in content

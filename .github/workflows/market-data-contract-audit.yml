@@ -11,13 +11,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   market-data-contracts:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     env:
       CLICKHOUSE_HOST: localhost
       CLICKHOUSE_PORT: '8123'
@@ -95,6 +95,54 @@ jobs:
           curl -fsS --user "$CLICKHOUSE_USER:$CLICKHOUSE_PASSWORD" \
             'http://127.0.0.1:8123/' \
             --data-binary 'CREATE DATABASE IF NOT EXISTS aitos'
+          container="$(docker ps --filter 'ancestor=clickhouse/clickhouse-server:24.12-alpine' --format '{{.ID}}' | head -n 1)"
+          if [ -z "$container" ]; then
+            echo "ClickHouse service container was not found."
+            exit 1
+          fi
+          docker cp docker/clickhouse/users.d/aitos.xml \
+            "$container:/etc/clickhouse-server/users.d/aitos.xml"
+          docker restart "$container" >/dev/null
+          for i in {1..30}; do
+            if curl -fsS http://127.0.0.1:8123/ping >/dev/null; then break; fi
+            sleep 1
+          done
+          python - <<'PY'
+          import os
+          import clickhouse_connect
+
+          client = clickhouse_connect.get_client(
+              host=os.environ["CLICKHOUSE_HOST"],
+              port=int(os.environ["CLICKHOUSE_PORT"]),
+              username=os.environ["CLICKHOUSE_USER"],
+              password=os.environ["CLICKHOUSE_PASSWORD"],
+              database=os.environ["CLICKHOUSE_DATABASE"],
+          )
+          try:
+              settings = dict(
+                  client.query(
+                      "SELECT name, value FROM system.settings "
+                      "WHERE name IN ('async_insert_busy_timeout_ms', "
+                      "'async_insert_busy_timeout_min_ms', "
+                      "'async_insert_busy_timeout_max_ms', "
+                      "'async_insert_use_adaptive_busy_timeout') "
+                      "ORDER BY name"
+                  ).result_rows
+              )
+              expected = {
+                  "async_insert_busy_timeout_ms": "20",
+                  "async_insert_busy_timeout_min_ms": "10",
+                  "async_insert_busy_timeout_max_ms": "20",
+                  "async_insert_use_adaptive_busy_timeout": "1",
+              }
+              if settings != expected:
+                  raise SystemExit(
+                      f"ClickHouse durable insert profile mismatch: {settings}"
+                  )
+              print("ClickHouse durable insert profile:", settings)
+          finally:
+              client.close()
+          PY
       - name: Verify integration services
         run: |
           python - <<'PY'
@@ -129,6 +177,71 @@ jobs:
           curl -fsS http://127.0.0.1:7474 >/dev/null
           curl -fsS http://127.0.0.1:8123/ping >/dev/null
           echo "Neo4j HTTP and ClickHouse health checks passed"
+      - name: Run synthetic ClickHouse batch and flush-window benchmark
+        env:
+          CLICKHOUSE_HOST: localhost
+          CLICKHOUSE_PORT: '8123'
+          CLICKHOUSE_USERNAME: aitos_test
+          CLICKHOUSE_PASSWORD: aitos_test_password
+          CLICKHOUSE_DATABASE: aitos
+        run: |
+          mkdir -p tmp
+          python scripts/benchmark_clickhouse_insert_modes.py \
+            --allow-ddl --rows 2000 --batch-sizes 100,500 \
+            --flush-windows-ms 10,20,50,100 --workers 2 --timeout 10 \
+            > tmp/clickhouse-insert-benchmark.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(
+              Path("tmp/clickhouse-insert-benchmark.json").read_text()
+          )
+          if len(report["results"]) != 8:
+              raise SystemExit("expected all eight batch/flush configurations")
+          for result in report["results"]:
+              expected = result["expected_rows_per_mode"]
+              verified = result["verified_rows"]
+              if any(value != expected for value in verified.values()):
+                  raise SystemExit(f"row-count mismatch: {result}")
+              durable = next(
+                  item for item in result["results"]
+                  if item["mode"] == "durable_async_insert"
+              )
+              if durable["server"]["async_insert_log"]["failures"] != 0:
+                  raise SystemExit(f"durable async insert flush failed: {result}")
+              if durable["latency"]["p95_ms"] > 40:
+                  raise SystemExit(
+                      "durable async insert p95 exceeded 40ms under the "
+                      f"10-20ms flush profile: {result}"
+                  )
+          print("ClickHouse low-latency durable batch benchmark: 8 configurations verified")
+          PY
+      - name: Upload synthetic ClickHouse benchmark
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clickhouse-insert-benchmark
+          path: tmp/clickhouse-insert-benchmark.json
+          if-no-files-found: warn
+      - name: Generate static latency call-graph inventory
+        run: |
+          mkdir -p tmp
+          python scripts/audit_latency_callgraph.py --output tmp/latency-callgraph.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("tmp/latency-callgraph.json").read_text())
+          print(json.dumps(report["summary"], sort_keys=True))
+          PY
+      - name: Upload latency call-graph inventory
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: latency-callgraph-inventory
+          path: tmp/latency-callgraph.json
+          if-no-files-found: warn
       - name: Compile Python sources
         run: python -m compileall -q aitos run_live_trading.py run_paper_trading.py
       - name: Check formatting
@@ -138,13 +251,62 @@ jobs:
       - name: Market-data tests
         env:
           PYTHONPATH: .
-        run: pytest -q tests/market_data tests/test_event_bus_live_start.py
+          PYTHONFAULTHANDLER: '1'
+        run: |
+          set -euo pipefail
+          for test_file in $(find tests/market_data -maxdepth 1 -name 'test_*.py' | sort); do
+            echo "Running isolated market-data test file: $test_file"
+            pytest -vv --timeout=120 --timeout-method=thread -o faulthandler_timeout=60 "$test_file"
+          done
+          echo "Running isolated live-start regression"
+          pytest -vv --timeout=120 --timeout-method=thread -o faulthandler_timeout=60 tests/test_event_bus_live_start.py
+          echo "Running captured ClickHouse replay and venue reconnect regressions"
+          pytest -vv --timeout=120 --timeout-method=thread -o faulthandler_timeout=60 \
+            tests/test_replay_clickhouse_capture.py \
+            tests/test_collect_venue_recovery_evidence.py \
+            tests/market_data/test_websocket_recovery.py \
+            tests/market_data/test_runtime_reconnect_backoff.py \
+            tests/exchange/test_managed_stream_queue_telemetry.py
+          python scripts/replay_clickhouse_capture.py --help >/dev/null
+          python scripts/collect_venue_recovery_evidence.py --help >/dev/null
+      - name: Isolate previously failing scanner and app integration regressions
+        continue-on-error: true
+        env:
+          PYTHONPATH: .
+          PYTHONFAULTHANDLER: '1'
+        shell: bash
+        run: |
+          set +e
+          mkdir -p tmp/isolated-regressions
+          tests=(
+            "tests/test_candidate_rotation.py::test_candidate_batches_are_yielded_sequentially"
+            "tests/test_app_wiring.py::test_scan_and_trade_cycle_opens_a_position_for_the_trending_symbol"
+            "tests/test_app_wiring.py::test_scan_and_trade_cycle_does_not_duplicate_an_already_open_symbol"
+            "tests/test_app_wiring.py::test_price_feed_subscription_auto_updates_open_trades"
+          )
+          for test_case in "${tests[@]}"; do
+            safe_name="${test_case//[:\/]/_}"
+            echo "===== ISOLATED REGRESSION: ${test_case} ====="
+            timeout --signal=TERM --kill-after=10s 110s \
+              pytest -vv --tb=long --showlocals --timeout=90 --timeout-method=thread \
+                -o faulthandler_timeout=30 "${test_case}" \
+              2>&1 | tee "tmp/isolated-regressions/${safe_name}.log"
+            status=${PIPESTATUS[0]}
+            echo "isolated_test_exit[${test_case}]=${status}"
+          done
+      - name: Upload isolated regression diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-regression-diagnostics
+          path: tmp/isolated-regressions/*.log
+          if-no-files-found: warn
       - name: Full unit/integration test suite
         env:
           PYTHONPATH: .
         run: |
           set -o pipefail
-          pytest -vv --timeout=120 --timeout-method=signal -o faulthandler_timeout=60 --durations=25 --maxfail=5 2>&1 | tee pytest-full-suite.log
+          pytest -vv --timeout=120 --timeout-method=thread -o faulthandler_timeout=60 --durations=25 --maxfail=5 2>&1 | tee pytest-full-suite.log
       - name: Upload full-suite diagnostics
         if: always()
         uses: actions/upload-artifact@v4

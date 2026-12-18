@@ -204,6 +204,12 @@ async def _shutdown_event_bus_if_unowned(event_bus, ownership) -> None:
 
 
 async def _run_live_trading(cleanup: AsyncExitStack) -> None:
+    from aitos.intelligence.scanner_cpu import (
+        shutdown_scanner_cpu_executor,
+        warm_scanner_cpu_executor,
+    )
+
+    cleanup.push_async_callback(asyncio.to_thread, shutdown_scanner_cpu_executor)
     settings = get_settings()
     if settings.tuning.mode != "live":
         raise RuntimeError(
@@ -406,6 +412,11 @@ async def _run_live_trading(cleanup: AsyncExitStack) -> None:
                 }
             },
         )
+    scanner_worker_pids = await warm_scanner_cpu_executor()
+    logger.info(
+        "scanner CPU worker pool warmed before market streams",
+        extra={"aitos_extra": {"worker_pids": scanner_worker_pids}},
+    )
     await initialize_all(components)
     # First consume already-filled known protective orders, then compare the
     # resulting local ledger against the entire account before any new entry.
@@ -834,9 +845,20 @@ async def _run_live_trading(cleanup: AsyncExitStack) -> None:
 
 
 async def main() -> None:
+    # Install receive-stage and live-state instrumentation before the exchange
+    # adapter is constructed so the actual websocket connector is wrapped.
+    from aitos.forensics.pipeline_stage_telemetry import install
+
+    install()
     async with AsyncExitStack() as cleanup:
         await _run_live_trading(cleanup)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    from aitos.forensics.runtime_callgraph import run_profiled
+
+    run_profiled(
+        main(),
+        cpu_profile_path=os.getenv("AITOS_CPU_PROFILE_PATH"),
+        callgraph_path=os.getenv("AITOS_RUNTIME_CALLGRAPH_PATH"),
+    )

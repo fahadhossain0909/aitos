@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from aitos.market_data.bus import (
+    MarketDataBus,
     channel_for,
     market_event_from_wire,
     market_event_to_wire,
@@ -43,3 +44,34 @@ def test_market_event_round_trip_preserves_identity_and_timing():
     assert restored.source_age_seconds == 0.125
     assert restored.source_ts == source_ts
     assert restored.received_ts == received_ts
+
+
+async def test_market_bus_forwards_recovery_and_consumer_priority():
+    class FakeEventBus:
+        def __init__(self):
+            self.call = None
+
+        async def subscribe(self, topic, handler, **kwargs):
+            self.call = (topic, kwargs)
+            return object()
+
+    event_bus = FakeEventBus()
+    market_bus = MarketDataBus(event_bus)
+    await market_bus.subscribe(
+        MarketEventType.TRADE,
+        lambda _event: None,
+        group="scanner-research-v1",
+        live_only=True,
+        recover_pending=True,
+        concurrency_class="critical",
+    )
+
+    assert event_bus.call == (
+        CHANNEL_TRADE,
+        {
+            "group": "scanner-research-v1",
+            "start_id": "$",
+            "recover_pending": True,
+            "concurrency_class": "critical",
+        },
+    )

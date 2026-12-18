@@ -89,37 +89,94 @@ class DeepOrderBookStore:
     def _levels(value: Any) -> list[list[float]]:
         return [[float(p), float(q)] for p, q in value]
 
-    async def persist(self, event: MarketEvent) -> None:
-        if event.symbol.upper() not in DEEP_SYMBOLS:
-            self.rejected_symbols += 1
+    async def _insert_rows(
+        self, table: str, rows: list[list[Any]], columns: list[str]
+    ) -> None:
+        settings = {
+            "async_insert": 1,
+            "wait_for_async_insert": 1,
+            "async_insert_use_adaptive_busy_timeout": 1,
+        }
+        repository_insert = getattr(self._repository, "_insert_rows", None)
+        if callable(repository_insert):
+            await repository_insert(table, rows, columns, settings=settings)
             return
         client = getattr(self._repository, "_client", None)
         if client is None:
             raise RuntimeError("repository ClickHouse client is not initialized")
-        if event.event_type is MarketEventType.BOOK_DELTA:
-            p = event.payload
-            await client.insert(
-                DEEP_DELTA_TABLE,
-                [
-                    [
-                        event.event_time,
-                        event.ingest_time,
-                        event.venue or event.exchange,
-                        event.market_type or event.market,
-                        event.symbol.upper(),
-                        int(p["first_update_id"]),
-                        int(p["final_update_id"]),
-                        int(p.get("previous_update_id", 0)),
+        await client.insert(table, rows, column_names=columns, settings=settings)
+
+    async def persist(self, event: MarketEvent) -> None:
+        """Compatibility single-event entry point using the same batch writer."""
+        await self.persist_many([event])
+
+    async def persist_many(self, events: list[MarketEvent]) -> None:
+        """Insert a bounded event batch with one round-trip per event type."""
+        if not events:
+            return
+        event_types = {event.event_type for event in events}
+        if len(event_types) > 1:
+            raise ValueError("persist_many requires a homogeneous event-type batch")
+        client = getattr(self._repository, "_client", None)
+        if client is None:
+            raise RuntimeError("repository ClickHouse client is not initialized")
+
+        delta_rows: list[list[Any]] = []
+        checkpoint_rows: list[list[Any]] = []
+        rejected = 0
+        for event in events:
+            symbol = event.symbol.upper()
+            if symbol not in DEEP_SYMBOLS:
+                rejected += 1
+                continue
+            payload = event.payload
+            common = [
+                event.event_time,
+                event.ingest_time,
+                event.venue or event.exchange,
+                event.market_type or event.market,
+                symbol,
+            ]
+            if event.event_type is MarketEventType.BOOK_DELTA:
+                delta_rows.append(
+                    common
+                    + [
+                        int(payload["first_update_id"]),
+                        int(payload["final_update_id"]),
+                        int(payload.get("previous_update_id", 0)),
                         json.dumps(
-                            self._levels(p.get("bids", [])), separators=(",", ":")
+                            self._levels(payload.get("bids", [])),
+                            separators=(",", ":"),
                         ),
                         json.dumps(
-                            self._levels(p.get("asks", [])), separators=(",", ":")
+                            self._levels(payload.get("asks", [])),
+                            separators=(",", ":"),
                         ),
                         event.event_id,
                     ]
-                ],
-                column_names=[
+                )
+            elif event.event_type is MarketEventType.BOOK_SNAPSHOT:
+                checkpoint_rows.append(
+                    common
+                    + [
+                        int(payload["last_update_id"]),
+                        json.dumps(
+                            self._levels(payload.get("bids", [])),
+                            separators=(",", ":"),
+                        ),
+                        json.dumps(
+                            self._levels(payload.get("asks", [])),
+                            separators=(",", ":"),
+                        ),
+                        event.event_id,
+                    ]
+                )
+
+        if delta_rows:
+            await self._insert_rows(
+                DEEP_DELTA_TABLE,
+                delta_rows,
+                [
                     "event_time",
                     "ingest_time",
                     "venue",
@@ -133,29 +190,11 @@ class DeepOrderBookStore:
                     "event_id",
                 ],
             )
-            self.deltas_persisted += 1
-        elif event.event_type is MarketEventType.BOOK_SNAPSHOT:
-            p = event.payload
-            await client.insert(
+        if checkpoint_rows:
+            await self._insert_rows(
                 DEEP_CHECKPOINT_TABLE,
+                checkpoint_rows,
                 [
-                    [
-                        event.event_time,
-                        event.ingest_time,
-                        event.venue or event.exchange,
-                        event.market_type or event.market,
-                        event.symbol.upper(),
-                        int(p["last_update_id"]),
-                        json.dumps(
-                            self._levels(p.get("bids", [])), separators=(",", ":")
-                        ),
-                        json.dumps(
-                            self._levels(p.get("asks", [])), separators=(",", ":")
-                        ),
-                        event.event_id,
-                    ]
-                ],
-                column_names=[
                     "event_time",
                     "ingest_time",
                     "venue",
@@ -167,7 +206,9 @@ class DeepOrderBookStore:
                     "event_id",
                 ],
             )
-            self.checkpoints_persisted += 1
+        self.rejected_symbols += rejected
+        self.deltas_persisted += len(delta_rows)
+        self.checkpoints_persisted += len(checkpoint_rows)
 
     def snapshot(self) -> dict[str, int]:
         return {

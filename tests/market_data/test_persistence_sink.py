@@ -73,6 +73,36 @@ def trade_event(trade_id=7, symbol="BTCUSDT"):
 
 
 @pytest.mark.asyncio
+async def test_server_latency_diagnostics_refresh_is_opt_in_and_throttled(
+    monkeypatch,
+):
+    class ServerLatencyRepository(FakeRepository):
+        def __init__(self):
+            super().__init__()
+            self.server_latency_calls = 0
+
+        async def insert_server_latency_snapshot(self):
+            self.server_latency_calls += 1
+            return {"trade_ticks": {"status": "correlated"}}
+
+    monkeypatch.setenv("AITOS_CLICKHOUSE_SERVER_LATENCY_DIAGNOSTICS", "true")
+    monkeypatch.setenv(
+        "AITOS_CLICKHOUSE_SERVER_LATENCY_DIAGNOSTICS_INTERVAL_SECONDS", "60"
+    )
+    repo = ServerLatencyRepository()
+    sink = make_sink(repo)
+
+    await sink.refresh_server_latency_snapshot(force=True)
+    await sink.refresh_server_latency_snapshot()
+
+    assert repo.server_latency_calls == 1
+    assert sink.snapshot()["server_latency_snapshot"] == {
+        "trade_ticks": {"status": "correlated"}
+    }
+    assert sink.snapshot()["server_latency_diagnostics_enabled"] is True
+
+
+@pytest.mark.asyncio
 async def test_persistence_sink_batches_trade():
     repo = FakeRepository()
     sink = make_sink(repo)
@@ -504,3 +534,72 @@ async def test_persistence_worker_cancellation_fails_waiting_completion():
     assert completion.done()
     with pytest.raises(RuntimeError, match="cancelled before durable completion"):
         await completion
+
+
+def book_snapshot_event(update_id=11, symbol="BTCUSDT"):
+    return event(
+        MarketEventType.BOOK_SNAPSHOT,
+        {
+            "bids": [{"price": 99.0, "quantity": 2.0}],
+            "asks": [{"price": 101.0, "quantity": 2.0}],
+            "last_update_id": update_id,
+        },
+        symbol=symbol,
+    )
+
+
+@pytest.mark.asyncio
+async def test_queue_rejection_does_not_mark_book_snapshot_as_persisted():
+    sink = make_sink(FakeRepository(), queue_capacity=1)
+    await sink._enqueue(trade_event(901))
+    snapshot = book_snapshot_event()
+
+    with pytest.raises(RuntimeError, match="queue is full"):
+        await sink._enqueue(snapshot)
+
+    assert snapshot.symbol not in sink._last_book_persist
+    assert snapshot.symbol not in sink._pending_book_persist
+
+    _, queued_completion = sink._queue.get_nowait()
+    sink._queue.task_done()
+    queued_completion.cancel()
+
+    completion = await sink._enqueue(snapshot)
+    assert completion is not None
+    assert sink.snapshot()["queue_depth"] == 1
+    assert sink.snapshot()["filtered"] == 0
+
+
+@pytest.mark.asyncio
+async def test_failed_book_snapshot_write_can_be_retried_without_sampling_drop():
+    class FailOnceRepository(FakeRepository):
+        def __init__(self):
+            super().__init__()
+            self.write_attempts = 0
+
+        async def save_market_events_versioned(self, events):
+            self.write_attempts += 1
+            if self.write_attempts == 1:
+                raise ConnectionError("injected ClickHouse failure")
+            await super().save_market_events_versioned(events)
+
+    repo = FailOnceRepository()
+    sink = make_sink(repo)
+    worker = asyncio.create_task(sink._worker(0))
+    snapshot = book_snapshot_event(update_id=12)
+    try:
+        with pytest.raises(ConnectionError, match="injected ClickHouse failure"):
+            await asyncio.wait_for(sink._persist_before_ack(snapshot), timeout=1.0)
+
+        assert snapshot.symbol not in sink._last_book_persist
+        assert snapshot.symbol not in sink._pending_book_persist
+
+        await asyncio.wait_for(sink._persist_before_ack(snapshot), timeout=1.0)
+        assert repo.write_attempts == 2
+        assert repo.versioned_events == [snapshot]
+        assert snapshot.symbol in sink._last_book_persist
+        assert snapshot.symbol not in sink._pending_book_persist
+        assert sink.snapshot()["filtered"] == 0
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)

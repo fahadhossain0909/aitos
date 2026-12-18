@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import faulthandler
 import os
+import threading
 import time
 from collections import deque
 from dataclasses import replace
@@ -18,7 +19,10 @@ from typing import Any
 
 _INSTALLED = False
 REDIS_SERVER_INFO_TIMEOUT_SECONDS = 0.5
-EVENT_LOOP_STALL_TRACE_SECONDS = 5.0
+# Stack dumps are opt-in: faulthandler's delayed dump timer is process-global,
+# so enabling it by default creates avoidable cross-watchdog interference.
+EVENT_LOOP_STALL_TRACE_SECONDS = 0.0
+_STALL_TRACE_TIMER_LOCK = threading.Lock()
 
 
 def _logger():
@@ -137,16 +141,26 @@ async def _watchdog(event_bus: Any) -> None:
     interval = 0.5
     stall_timeout = _stall_trace_timeout_seconds()
     expected = loop.time() + interval
+    trace_timer_owned = False
     try:
         while True:
-            if stall_timeout > 0:
-                # The watchdog task cannot run while the loop is blocked. A
-                # separate faulthandler timer captures the synchronous stack
-                # from another thread if a stall lasts beyond this threshold.
-                faulthandler.dump_traceback_later(stall_timeout, repeat=False)
+            if stall_timeout > 0 and _STALL_TRACE_TIMER_LOCK.acquire(blocking=False):
+                try:
+                    # faulthandler's delayed timer is process-global. Only one
+                    # EventBus watchdog may own it at a time; other instances
+                    # continue collecting loop-lag metrics without touching it.
+                    faulthandler.dump_traceback_later(stall_timeout, repeat=False)
+                    trace_timer_owned = True
+                except Exception:
+                    _STALL_TRACE_TIMER_LOCK.release()
+                    raise
             await asyncio.sleep(interval)
-            if stall_timeout > 0:
-                faulthandler.cancel_dump_traceback_later()
+            if trace_timer_owned:
+                try:
+                    faulthandler.cancel_dump_traceback_later()
+                finally:
+                    _STALL_TRACE_TIMER_LOCK.release()
+                    trace_timer_owned = False
             now = loop.time()
             lag_ms = max(0.0, (now - expected) * 1000)
             expected = now + interval
@@ -164,8 +178,11 @@ async def _watchdog(event_bus: Any) -> None:
                     extra={"aitos_extra": event_bus._contention_last},
                 )
     finally:
-        if stall_timeout > 0:
-            faulthandler.cancel_dump_traceback_later()
+        if trace_timer_owned:
+            try:
+                faulthandler.cancel_dump_traceback_later()
+            finally:
+                _STALL_TRACE_TIMER_LOCK.release()
 
 
 def install() -> None:

@@ -10,6 +10,7 @@ import asyncio
 import time
 from collections import deque
 from collections.abc import Callable
+from math import ceil
 from typing import TYPE_CHECKING, Any
 
 from aitos.exchange.orderbook import LocalOrderBook, OrderBookSequenceError
@@ -56,6 +57,9 @@ class ManagedStreamSet:
             "dequeued": 0,
             "overflow_events": 0,
             "dropped_events": 0,
+            "backpressure_events": 0,
+            "backpressure_wait_total_ms": 0.0,
+            "backpressure_wait_max_ms": 0.0,
             "max_depth": 0,
             "queue_wait_total_ms": 0.0,
             "queue_wait_max_ms": 0.0,
@@ -63,10 +67,12 @@ class ManagedStreamSet:
         }
         self._closed = False
         self._queue_wait_samples_ms: deque[float] = deque(maxlen=2048)
+        self._backpressure_wait_samples_ms: deque[float] = deque(maxlen=2048)
         self._queue_wait_percentiles_updated_at = 0
         self._queue_wait_percentiles: dict[str, float | None] = {
             "queue_wait_p50_ms": None,
             "queue_wait_p95_ms": None,
+            "queue_wait_p99_ms": None,
         }
         self._publish_queue_stats()
         self._task = asyncio.create_task(
@@ -107,6 +113,7 @@ class ManagedStreamSet:
         stats["queue_wait_max_ms"] = round(
             float(stats.get("queue_wait_max_ms", 0.0)), 3
         )
+        stats["queue_wait_sample_count"] = len(self._queue_wait_samples_ms)
         if count and (
             self._queue_wait_percentiles_updated_at == 0
             or count - self._queue_wait_percentiles_updated_at >= 64
@@ -115,16 +122,33 @@ class ManagedStreamSet:
             if ordered_waits:
                 self._queue_wait_percentiles = {
                     "queue_wait_p50_ms": round(
-                        ordered_waits[int((len(ordered_waits) - 1) * 0.50 + 0.5)],
+                        ordered_waits[max(0, ceil(len(ordered_waits) * 0.50) - 1)],
                         3,
                     ),
                     "queue_wait_p95_ms": round(
-                        ordered_waits[int((len(ordered_waits) - 1) * 0.95 + 0.5)],
+                        ordered_waits[max(0, ceil(len(ordered_waits) * 0.95) - 1)],
+                        3,
+                    ),
+                    "queue_wait_p99_ms": round(
+                        ordered_waits[max(0, ceil(len(ordered_waits) * 0.99) - 1)],
                         3,
                     ),
                 }
             self._queue_wait_percentiles_updated_at = count
         stats.update(self._queue_wait_percentiles)
+        stats["backpressure_wait_sample_count"] = len(
+            self._backpressure_wait_samples_ms
+        )
+        if self._backpressure_wait_samples_ms:
+            ordered_backpressure = sorted(self._backpressure_wait_samples_ms)
+            stats["backpressure_wait_p95_ms"] = round(
+                ordered_backpressure[
+                    max(0, ceil(len(ordered_backpressure) * 0.95) - 1)
+                ],
+                3,
+            )
+        else:
+            stats["backpressure_wait_p95_ms"] = None
         queues[self._kind] = stats
         transport["managed_queue_overflow_total"] = sum(
             int(item.get("overflow_events", 0)) for item in queues.values()
@@ -208,11 +232,40 @@ class ManagedStreamSet:
                     )
                     self._publish_queue_stats()
                 except asyncio.QueueFull:
-                    # Keep the newest event, but account for every discarded
-                    # event. Order-book sequence gaps are detected downstream
-                    # by LocalOrderBook and trigger snapshot recovery.
                     self._queue_stats["overflow_events"] += 1
                     self._queue_stats["last_overflow_at"] = time.time()
+
+                    if self._kind != "orderbook":
+                        # Trades and other non-book events cannot be freshness-
+                        # drained: doing so silently changes rolling features.
+                        # Apply bounded backpressure and preserve FIFO instead.
+                        self._queue_stats["backpressure_events"] += 1
+                        # Publish the saturation signal before awaiting capacity;
+                        # otherwise observers cannot see a producer blocked here.
+                        self._publish_queue_stats()
+                        backpressure_started = time.monotonic()
+                        await self._queue.put((data, stream_name, queued_at))
+                        backpressure_ms = max(
+                            0.0, (time.monotonic() - backpressure_started) * 1000.0
+                        )
+                        self._backpressure_wait_samples_ms.append(backpressure_ms)
+                        self._queue_stats[
+                            "backpressure_wait_total_ms"
+                        ] += backpressure_ms
+                        self._queue_stats["backpressure_wait_max_ms"] = max(
+                            float(self._queue_stats["backpressure_wait_max_ms"]),
+                            backpressure_ms,
+                        )
+                        self._queue_stats["enqueued"] += 1
+                        self._queue_stats["max_depth"] = max(
+                            int(self._queue_stats["max_depth"]), self._queue.qsize()
+                        )
+                        self._publish_queue_stats()
+                        continue
+
+                    # An order-book overflow invalidates its incremental sequence.
+                    # Drop the buffered diffs, put an ordered recovery marker first,
+                    # then retain the newest diff for snapshot/resync processing.
                     while not self._queue.empty():
                         try:
                             self._queue.get_nowait()
@@ -220,36 +273,15 @@ class ManagedStreamSet:
                             self._queue_stats["dropped_events"] += 1
                         except asyncio.QueueEmpty:
                             break
-                    # Depth overflow breaks sequence continuity. Signal the
-                    # consumer to discard its old book before processing the
-                    # newest diff and REST-bootstrapping a fresh snapshot.
-                    if self._kind == "orderbook" and self._queue.maxsize >= 2:
+                    if self._queue.maxsize >= 2:
                         self._queue.put_nowait(
                             (None, "__reconnect__", time.monotonic())
                         )
-                    # Retry once after the explicit freshness-first drain.
-                    try:
-                        self._queue.put_nowait((data, stream_name, queued_at))
-                        self._queue_stats["enqueued"] += 1
-                        self._queue_stats["max_depth"] = max(
-                            int(self._queue_stats["max_depth"]), self._queue.qsize()
-                        )
-                    except asyncio.QueueFull:
-                        self._queue_stats["dropped_events"] += 1
-                        logger.warning(
-                            "ManagedStreamSet queue full after drain, dropping event",
-                            extra={
-                                "aitos_extra": {
-                                    "kind": self._kind,
-                                    "overflow_events": self._queue_stats[
-                                        "overflow_events"
-                                    ],
-                                    "dropped_events": self._queue_stats[
-                                        "dropped_events"
-                                    ],
-                                }
-                            },
-                        )
+                    self._queue.put_nowait((data, stream_name, queued_at))
+                    self._queue_stats["enqueued"] += 1
+                    self._queue_stats["max_depth"] = max(
+                        int(self._queue_stats["max_depth"]), self._queue.qsize()
+                    )
                     self._publish_queue_stats()
         except asyncio.CancelledError:
             raise
@@ -305,7 +337,7 @@ class ManagedOrderBookStream:
         self._bootstrap_backoff: dict[str, float] = {}
         self._last_frame_timing: dict[str, float] = {}
         self._reconnect_started_at_by_symbol: dict[str, float] = {}
-        self._reconnect_recovery_by_symbol: dict[str, dict[str, float | int]] = {}
+        self._reconnect_recovery_by_symbol: dict[str, dict[str, Any]] = {}
         self._reconnect_count = 0
         self._lock = asyncio.Lock()
 
@@ -384,9 +416,26 @@ class ManagedOrderBookStream:
             return
         elapsed_ms = max(0.0, time.monotonic() - started) * 1000.0
         previous = self._reconnect_recovery_by_symbol.get(symbol, {})
+        samples = list(previous.get("recovery_samples_ms", []))
+        samples.append(elapsed_ms)
+        del samples[:-128]
+        ordered = sorted(float(value) for value in samples)
+
+        def percentile(fraction: float) -> float:
+            index = min(len(ordered) - 1, max(0, ceil(len(ordered) * fraction) - 1))
+            return round(ordered[index], 3)
+
         self._reconnect_recovery_by_symbol[symbol] = {
             "count": int(previous.get("count", 0)) + 1,
             "last_recovery_ms": round(elapsed_ms, 3),
+            "recovery_samples_ms": samples,
+            "recovery_latency": {
+                "count": len(ordered),
+                "p50_ms": percentile(0.50),
+                "p95_ms": percentile(0.95),
+                "p99_ms": percentile(0.99),
+                "max_ms": round(ordered[-1], 3),
+            },
         }
 
     def forensics_snapshot(self) -> dict[str, Any]:
@@ -396,6 +445,7 @@ class ManagedOrderBookStream:
                 symbol: {
                     "count": int(metrics.get("count", 0)),
                     "last_recovery_ms": metrics.get("last_recovery_ms"),
+                    "recovery_latency": dict(metrics.get("recovery_latency", {})),
                     "pending": symbol in self._reconnect_started_at_by_symbol,
                 }
                 for symbol, metrics in self._reconnect_recovery_by_symbol.items()
@@ -404,6 +454,13 @@ class ManagedOrderBookStream:
                 symbol: {
                     "count": 0,
                     "last_recovery_ms": None,
+                    "recovery_latency": {
+                        "count": 0,
+                        "p50_ms": None,
+                        "p95_ms": None,
+                        "p99_ms": None,
+                        "max_ms": None,
+                    },
                     "pending": True,
                 }
                 for symbol in self._reconnect_started_at_by_symbol

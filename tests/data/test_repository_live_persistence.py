@@ -1,9 +1,11 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
 from aitos.data.repository import (
+    CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
     CREATE_LIVE_ANALYTICS_EVENTS,
     CREATE_MARKET_EVENTS,
     CREATE_VERSIONED_MARKET_EVENTS,
@@ -45,6 +47,48 @@ class FakeClient:
         # Match clickhouse-connect AsyncClient.insert(): no query_id keyword.
         self.inserts.append((table, rows, column_names))
         self.insert_settings.append(settings)
+        return SimpleNamespace(query_id=lambda: f"query-{len(self.inserts)}")
+
+class ReusableContextClient:
+    def __init__(self):
+        self.context_creations = 0
+        self.inserts = []
+        self.insert_settings = []
+        self.active_inserts = 0
+        self.max_active_inserts = 0
+
+    async def create_insert_context(self, table, column_names=None):
+        self.context_creations += 1
+        await asyncio.sleep(0)
+        return SimpleNamespace(
+            table=table,
+            column_names=tuple(column_names or ()),
+            data=None,
+            settings={},
+        )
+
+    async def insert(self, *, context):
+        self.active_inserts += 1
+        self.max_active_inserts = max(
+            self.max_active_inserts, self.active_inserts
+        )
+        try:
+            rows = [list(row) for row in context.data]
+            settings = dict(context.settings)
+            await asyncio.sleep(0.01)
+            self.inserts.append((context.table, rows, context.column_names))
+            self.insert_settings.append(settings)
+            return SimpleNamespace(
+                query_id=lambda: f"query-{len(self.inserts)}"
+            )
+        finally:
+            # Track concurrent calls, not the cumulative number of inserts.
+            self.active_inserts -= 1
+            # Match clickhouse-connect AsyncClient.data_insert() cleanup.
+            context.data = None
+
+    async def close(self):
+        return None
 
 
 @pytest.mark.asyncio
@@ -155,7 +199,7 @@ async def test_save_versioned_spot_market_event_preserves_revision_and_identity(
         "async_insert": 1,
         "wait_for_async_insert": 1,
         "async_insert_use_adaptive_busy_timeout": 1,
-        "async_insert_busy_timeout_ms": 100,
+        "async_insert_busy_timeout_ms": CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
     }
 
 
@@ -247,8 +291,203 @@ async def test_insert_rows_records_client_round_trip_latency():
     assert metrics["trade_ticks"]["count"] == 1
     assert metrics["trade_ticks"]["p50_ms"] >= 0
     assert metrics["trade_ticks"]["p95_ms"] >= 0
+    assert metrics["trade_ticks"]["p99_ms"] >= 0
     correlation_id = metrics["trade_ticks"]["last_correlation_id"]
     assert correlation_id.startswith("aitos:trade_ticks:")
     assert metrics["trade_ticks"]["recent_correlation_ids"] == [correlation_id]
+    assert metrics["trade_ticks"]["last_query_id"] == "query-1"
+    assert metrics["trade_ticks"]["recent_query_ids"] == ["query-1"]
+    insert_correlation = metrics["trade_ticks"]["recent_insert_correlations"][0]
+    assert insert_correlation["correlation_id"] == correlation_id
+    assert insert_correlation["query_id"] == "query-1"
+    assert insert_correlation["client_round_trip_ms"] >= 0
     assert repo._client.insert_settings[0]["log_comment"] == correlation_id
     assert "query_id" not in repo._client.insert_settings[0]
+
+@pytest.mark.asyncio
+async def test_insert_rows_records_query_id_property_summaries():
+    class PropertyQueryIdClient(FakeClient):
+        async def insert(self, table, rows, column_names, settings=None):
+            self.inserts.append((table, rows, column_names))
+            self.insert_settings.append(settings)
+            return SimpleNamespace(query_id="property-query-42")
+
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = PropertyQueryIdClient()
+    repo._initialized = True
+    repo._batch_size = 1000
+
+    await repo._insert_rows("trade_ticks", [[datetime.now(timezone.utc)]], ["time"])
+
+    metrics = repo.insert_latency_snapshot()
+    assert metrics["trade_ticks"]["last_query_id"] == "property-query-42"
+    assert metrics["trade_ticks"]["recent_insert_correlations"][0]["query_id"] == "property-query-42"
+
+
+
+@pytest.mark.asyncio
+async def test_insert_rows_reuses_context_and_serializes_concurrent_batches():
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = ReusableContextClient()
+    repo._initialized = True
+    repo._batch_size = 1
+
+    await repo._insert_rows("trade_ticks", [[1], [2]], ["value"])
+    await asyncio.gather(
+        repo._insert_rows("trade_ticks", [[3]], ["value"]),
+        repo._insert_rows("trade_ticks", [[4]], ["value"]),
+    )
+
+    client = repo._client
+    assert client.context_creations == 1
+    assert client.max_active_inserts == 1
+    assert [item[1][0][0] for item in client.inserts] == [1, 2, 3, 4]
+    assert all(
+        settings["async_insert_busy_timeout_ms"]
+        == CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS
+        for settings in client.insert_settings
+    )
+    assert len(
+        {settings["log_comment"] for settings in client.insert_settings}
+    ) == 4
+
+    metrics = repo.insert_latency_snapshot()["trade_ticks"]
+    assert metrics["insert_context_cache_misses"] == 1
+    assert metrics["insert_context_cache_hits"] == 2
+    assert metrics["insert_context_reuse_count"] == 3
+    assert metrics["insert_context_creation"]["count"] == 1
+    assert metrics["insert_context_creation"]["p95_ms"] >= 0
+    assert len(metrics["recent_query_ids"]) == 4
+
+    await repo.shutdown()
+    assert repo._insert_contexts == {}
+
+
+@pytest.mark.asyncio
+async def test_single_row_repository_writes_reuse_context_and_preserve_deduplication():
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = ReusableContextClient()
+    repo._initialized = True
+    repo._batch_size = 64
+
+    await repo.save_market_event(make_event())
+    await repo.save_market_event(make_event())
+    assert repo._client.context_creations == 1
+    assert len(repo._client.inserts) == 2
+    assert all(
+        settings["wait_for_async_insert"] == 1
+        for settings in repo._client.insert_settings
+    )
+    assert all(
+        settings["log_comment"].startswith("aitos:market_events:")
+        for settings in repo._client.insert_settings
+    )
+
+    record = SimpleNamespace(
+        experience_id="experience-42",
+        timestamp=datetime.now(timezone.utc),
+        source="paper",
+        symbol="BTCUSDT",
+        decision="LONG",
+        outcome="WIN",
+        reward=1.0,
+        confidence=0.9,
+        quantity=0.01,
+        price=90000.0,
+        features={},
+        market_state={},
+        risk_state={},
+        strategy_version="v1",
+        model_version="m1",
+        metadata={},
+    )
+    await repo.save_learning_experience(record)
+
+    assert repo._client.context_creations == 2
+    assert repo._client.insert_settings[-1]["async_insert_deduplicate"] == 1
+    assert (
+        repo._client.insert_settings[-1]["insert_deduplication_token"]
+        == "experience-42"
+    )
+    assert repo._client.insert_settings[-1]["log_comment"].startswith(
+        "aitos:learning_experiences:"
+    )
+
+
+@pytest.mark.asyncio
+async def test_insert_rows_does_not_create_context_for_empty_batch():
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = ReusableContextClient()
+    repo._initialized = True
+    repo._batch_size = 1
+
+    await repo._insert_rows("trade_ticks", [], ["value"])
+
+    assert repo._client.context_creations == 0
+    assert repo._client.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_server_insert_latency_snapshot_correlates_query_and_flush_logs():
+    class ServerLogClient:
+        def __init__(self):
+            self.calls = []
+
+        async def query(self, sql, parameters):
+            self.calls.append((sql, parameters))
+            if "FROM system.asynchronous_insert_log" in sql:
+                return SimpleNamespace(
+                    result_rows=[("query-1", "flush-1", "Ok", 2, "")]
+                )
+            if "flush_ids:Array(String)" in sql:
+                return SimpleNamespace(result_rows=[("flush-1", 1.25, 0)])
+            return SimpleNamespace(result_rows=[("query-1", 4.5, 2, 0)])
+
+    repo = MarketDataRepository.__new__(MarketDataRepository)
+    repo._client = ServerLogClient()
+    repo._conn_params = {"database": "aitos"}
+    repo._insert_query_ids = {"trade_ticks": ["query-1"]}
+
+    metrics = await repo.insert_server_latency_snapshot()
+
+    assert len(repo._client.calls) == 3
+    assert metrics["trade_ticks"]["status"] == "correlated"
+    assert metrics["trade_ticks"]["client_query_ids"] == ["query-1"]
+    assert metrics["trade_ticks"]["source_query_rows"] == [
+        {
+            "query_id": "query-1",
+            "query_duration_ms": 4.5,
+            "written_rows": 2,
+            "exception_code": 0,
+        }
+    ]
+    assert metrics["trade_ticks"]["async_insert_rows"] == [
+        {
+            "query_id": "query-1",
+            "flush_query_id": "flush-1",
+            "status": "Ok",
+            "rows": 2,
+            "exception": "",
+        }
+    ]
+    assert metrics["trade_ticks"]["flush_query_rows"] == [
+        {
+            "query_id": "flush-1",
+            "query_duration_ms": 1.25,
+            "exception_code": 0,
+        }
+    ]
+    assert metrics["trade_ticks"]["source_query_latency"] == {
+        "count": 1,
+        "p50_ms": 4.5,
+        "p95_ms": 4.5,
+        "p99_ms": 4.5,
+        "max_ms": 4.5,
+    }
+    assert metrics["trade_ticks"]["flush_query_latency"] == {
+        "count": 1,
+        "p50_ms": 1.25,
+        "p95_ms": 1.25,
+        "p99_ms": 1.25,
+        "max_ms": 1.25,
+    }
