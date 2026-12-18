@@ -294,9 +294,7 @@ class RuntimeCallGraph:
         """Persist the currently collected edge set without stopping the runtime."""
         capture_duration = self._capture_duration_seconds
         if self._active and self._capture_started is not None:
-            capture_duration += max(
-                0.0, time.perf_counter() - self._capture_started
-            )
+            capture_duration += max(0.0, time.perf_counter() - self._capture_started)
         report = {
             "schema_version": 1,
             "mode": "runtime_call_edges",
