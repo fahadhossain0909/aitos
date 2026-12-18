@@ -22,9 +22,10 @@ from aitos.models.market import (
     Kline,
     OpenInterest,
     OrderBookSnapshot,
-    TradeSide,
+    TradeSide as MarketTradeSide,
     TradeTick,
 )
+from aitos.models.trade import TradeSide
 from aitos.risk.models import PortfolioState
 from aitos.trading.lifecycle import TradeLifecycle
 from tests.test_indicators import make_klines, make_trending_up_klines
@@ -784,7 +785,7 @@ async def test_direct_live_trade_callback_does_not_run_research_persistence():
         trade_id=1,
         price=100.0,
         quantity=0.5,
-        side=TradeSide.BUY,
+        side=MarketTradeSide.BUY,
         is_buyer_maker=False,
         timestamp=datetime.now(timezone.utc),
     )
@@ -870,7 +871,7 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
         timestamp=NOW,
         price=101.0,
         quantity=0.5,
-        side=TradeSide.BUY,
+        side=MarketTradeSide.BUY,
         is_buyer_maker=False,
     )
     book = SimpleNamespace(
@@ -902,7 +903,7 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
         timestamp=NOW,
         price=101.1,
         quantity=0.25,
-        side=TradeSide.BUY,
+        side=MarketTradeSide.BUY,
         is_buyer_maker=False,
     )
     await scanner._compute_feature_bundle(
@@ -1047,7 +1048,7 @@ def test_live_market_data_uses_exchange_source_age_not_receive_time():
         1,
         100.0,
         1.0,
-        TradeSide.BUY,
+        MarketTradeSide.BUY,
         False,
         stale_source_at,
     )
@@ -1085,8 +1086,8 @@ async def test_scan_uses_one_immutable_snapshot_even_if_live_cache_advances():
         live_state_stale_seconds=30.0,
     )
     now = datetime.now(timezone.utc)
-    first = TradeTick("BTCUSDT", 1, 100.0, 1.0, TradeSide.BUY, False, now)
-    second = TradeTick("BTCUSDT", 2, 101.0, 1.0, TradeSide.SELL, True, now)
+    first = TradeTick("BTCUSDT", 1, 100.0, 1.0, MarketTradeSide.BUY, False, now)
+    second = TradeTick("BTCUSDT", 2, 101.0, 1.0, MarketTradeSide.SELL, True, now)
     await scanner._live_cache.accept_live_trade(first)
     snapshot = scanner._live_cache.snapshot_immutable("BTCUSDT")
     await scanner._live_cache.accept_live_trade(second)
