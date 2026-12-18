@@ -85,8 +85,8 @@ def test_rollback_verifies_immutable_image_before_health_wait():
 
 def test_paper_compose_liveness_probe_is_independent_of_market_data_readiness():
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    paper_service = compose.split("  aitos-paper:\\n", 1)[1].split(
-        "\\n  aitos-learning:", 1
+    paper_service = compose.split("  aitos-paper:\n", 1)[1].split(
+        "\n  aitos-learning:", 1
     )[0]
 
     assert "http://127.0.0.1:8092/live" in paper_service
