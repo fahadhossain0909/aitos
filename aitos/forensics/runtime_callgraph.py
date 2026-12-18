@@ -97,7 +97,14 @@ class RuntimeCallGraph:
     @staticmethod
     def _qualified_name(frame: FrameType) -> str:
         module = str(frame.f_globals.get("__name__", "<unknown>"))
-        function = getattr(frame.f_code, "co_qualname", frame.f_code.co_name)
+        function = getattr(frame.f_code, "co_qualname", None)
+        if function is None:
+            owner = frame.f_locals.get("self", frame.f_locals.get("cls"))
+            if owner is None:
+                function = frame.f_code.co_name
+            else:
+                owner_type = owner if isinstance(owner, type) else type(owner)
+                function = f"{owner_type.__qualname__}.{frame.f_code.co_name}"
         return f"{module}.{function}"
 
     def _frame_location(self, frame: FrameType | None) -> str:
