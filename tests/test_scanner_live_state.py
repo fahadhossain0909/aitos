@@ -35,6 +35,8 @@ def test_fresh_live_trades_are_preserved_when_order_book_is_missing():
         order_book=None,
         last_trade_at=now,
         last_book_at=None,
+        last_trade_source_at=None,
+        last_book_source_at=None,
     )
     scanner = _scanner_with_state(state)
 
@@ -53,6 +55,8 @@ def test_trade_and_book_freshness_are_evaluated_independently():
         order_book=object(),
         last_trade_at=now - timedelta(seconds=10),
         last_book_at=now,
+        last_trade_source_at=None,
+        last_book_source_at=None,
     )
     scanner = _scanner_with_state(state)
 
