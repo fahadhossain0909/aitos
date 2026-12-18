@@ -730,6 +730,7 @@ async def test_financial_ml_consumer_waits_for_durable_work_before_return():
 
     scanner = object.__new__(OpportunityScanner)
     scanner._symbols = {"BTCUSDT"}
+    scanner._symbol_set = {"BTCUSDT"}
     scanner._financial_ml_events_processed = 0
     scanner._financial_ml_event_errors = 0
     processed = threading.Event()
