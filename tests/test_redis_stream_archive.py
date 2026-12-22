@@ -135,7 +135,6 @@ async def test_archive_batch_trims_when_retention_interval_is_due(
     assert redis_client.trim_calls == 1
 
 
-
 def test_archive_rotates_files_and_enforces_total_size_cap(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -190,8 +189,6 @@ def test_archive_retention_can_evict_active_file_without_losing_cursor(
     assert not active.exists()
     recovered = writer.recover(writer.load())
     assert recovered["stream:test"]["id"] == "1-0"
-    writer.append_and_checkpoint(
-        "stream:test", [("2-0", {"v": "next"})], recovered
-    )
+    writer.append_and_checkpoint("stream:test", [("2-0", {"v": "next"})], recovered)
     assert recovered["stream:test"]["id"] == "2-0"
     assert Path(recovered["stream:test"]["file"]).exists()
