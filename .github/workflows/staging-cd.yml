@@ -223,6 +223,34 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > /tmp/aitos_staging_key
           chmod 600 /tmp/aitos_staging_key
 
+      - name: Initialize isolated staging audit workspace
+        uses: appleboy/ssh-action@v1.2.5
+        env:
+          AITOS_AUDIT_RUN_ID: ${{ github.run_id }}
+          AITOS_AUDIT_RUN_ATTEMPT: ${{ github.run_attempt }}
+          AITOS_AUDIT_COMMIT: ${{ github.sha }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
+          command_timeout: 2m
+          envs: AITOS_AUDIT_RUN_ID,AITOS_AUDIT_RUN_ATTEMPT,AITOS_AUDIT_COMMIT
+          script: |
+            set -Eeuo pipefail
+            AUDIT_DIR="$HOME/aitos-staging-audit"
+            # The existing scripts use this stable path. Clear it before any
+            # step can be skipped, so an old soak/profile/benchmark can never
+            # be mistaken for evidence from this workflow attempt.
+            rm -rf "$AUDIT_DIR"
+            mkdir -p "$AUDIT_DIR"
+            cat > "$AUDIT_DIR/metadata.env" <<EOF
+            run_id=$AITOS_AUDIT_RUN_ID
+            run_attempt=$AITOS_AUDIT_RUN_ATTEMPT
+            commit_sha=$AITOS_AUDIT_COMMIT
+            initialized_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            EOF
+            chmod 600 "$AUDIT_DIR/metadata.env"
+
       - name: Verify previous immutable rollback target
         id: rollback_preflight
         uses: appleboy/ssh-action@v1.2.5
@@ -255,14 +283,30 @@ jobs:
             # the image currently serving a healthy staging runtime before
             # replacing it. Otherwise abort before changing any containers.
             previous_id="$(docker image inspect "$previous_image" --format '{{.Id}}')"
-            for container in aitos-paper aitos-learning aitos-storage-maintenance aitos-redis-stream-archive; do
+            for container in aitos-paper aitos-learning aitos-storage-maintenance; do
               state="$(docker inspect --format '{{.State.Status}}' "$container" 2>/dev/null || echo missing)"
               actual_id="$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null || true)"
               [[ "$state" == running && "$actual_id" == "$previous_id" ]] || {
-                echo "::error::Rollback candidate container $container is not running the configured immutable image (state=$state actual=$actual_id expected=$previous_id)."
+                echo "::error::Required rollback service $container is not running the configured immutable image (state=$state actual=$actual_id expected=$previous_id)."
                 exit 1
               }
             done
+            # The archive worker may intentionally be stopped while its
+            # retention/recovery implementation is being changed. Its image
+            # identity is still mandatory, but its previous desired state is
+            # captured and restored if the new deployment must roll back.
+            archive_state="$(docker inspect --format '{{.State.Status}}' aitos-redis-stream-archive 2>/dev/null || echo missing)"
+            archive_id="$(docker inspect --format '{{.Image}}' aitos-redis-stream-archive 2>/dev/null || true)"
+            [[ "$archive_state" == running || "$archive_state" == exited ]] || {
+              echo "::error::Archive rollback container is missing or in an invalid state: $archive_state."
+              exit 1
+            }
+            [[ "$archive_id" == "$previous_id" ]] || {
+              echo "::error::Archive rollback image identity mismatch: actual=$archive_id expected=$previous_id."
+              exit 1
+            }
+            printf 'AITOS_ROLLBACK_ARCHIVE_WAS_RUNNING=%s\\n' "$([[ "$archive_state" == running ]] && echo true || echo false)" > "$HOME/.aitos-staging-previous-service-state"
+            chmod 600 "$HOME/.aitos-staging-previous-service-state"
             for container in aitos-learning aitos-redis aitos-clickhouse aitos-neo4j; do
               health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container" 2>/dev/null || echo missing)"
               [[ "$health" == healthy ]] || {
