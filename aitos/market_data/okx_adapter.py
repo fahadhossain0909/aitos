@@ -145,6 +145,7 @@ class OKXCanonicalMarketDataAdapter(JsonWebSocketAdapter):
                 ],
                 "last_update_id": sequence,
                 "seq_id": sequence,
+                "previous_update_id": item.get("prevSeqId"),
                 "checksum": item.get("checksum"),
             },
             source=MarketSource.WEBSOCKET,

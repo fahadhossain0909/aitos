@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: three-store-recovery-ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   clickhouse-sqlite-venue-adapter:
@@ -65,9 +65,9 @@ jobs:
         env:
           PYTHONPATH: .
         run: |
-          pytest -q --timeout=120 \
-            tests/test_protection_child_lifecycle.py \
-            tests/test_protection_child_reconciliation.py \
-            tests/test_protection_reconciliation.py \
-            tests/test_strategy_opportunity_bridge.py \
-            tests/test_reconciliation_scheduler.py
+          export PYTHONFAULTHANDLER=1
+          pytest -vv --timeout=120 tests/test_protection_child_lifecycle.py
+          pytest -vv --timeout=120 tests/test_protection_child_reconciliation.py
+          pytest -vv --timeout=120 tests/test_protection_reconciliation.py
+          pytest -vv --timeout=120 tests/test_strategy_opportunity_bridge.py
+          pytest -vv --timeout=120 tests/test_reconciliation_scheduler.py

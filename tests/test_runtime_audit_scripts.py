@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -107,3 +106,18 @@ def test_startup_readiness_logs_http_status_and_unhealthy_modules_without_json_t
     assert "READY_HTTP=" in startup
     assert "unhealthy_modules=" in startup
     assert "curl -fsS" not in startup
+
+
+def test_clickhouse_forensics_casts_string_compatible_counters_before_aggregation():
+    script = (ROOT / "scripts" / "clickhouse_runtime_forensics.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "sum(toUInt64OrZero(toString(rows))) AS rows" in script
+    assert "sum(toUInt64OrZero(toString(bytes_on_disk)))" in script
+    assert "sum(toUInt64OrZero(toString(written_rows)))" in script
+    assert "sum(toUInt64OrZero(toString(written_bytes)))" in script
+    assert "sumIf(toUInt64OrZero(toString(rows)), event_type = 'MergeParts')" in script
+    assert (
+        "sumIf(toUInt64OrZero(toString(size_in_bytes)), event_type = 'MergeParts')"
+        in script
+    )

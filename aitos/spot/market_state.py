@@ -112,6 +112,7 @@ class SpotMarketDataConsumer:
                         event_type,
                         handler,
                         group=SPOT_STATE_GROUP,
+                        single_active_group=True,
                         live_only=True,
                         market_type="spot",
                     )

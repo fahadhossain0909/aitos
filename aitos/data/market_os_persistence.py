@@ -516,9 +516,13 @@ class MarketOSPersistence(AITOSModule):
             self._buffers[table] = []
         write_started = time.perf_counter()
         try:
-            await self._repository._client.insert(
-                table, rows, column_names=self._column_names[table]
-            )
+            repository_insert = getattr(self._repository, "_insert_rows", None)
+            if callable(repository_insert):
+                await repository_insert(table, rows, self._column_names[table])
+            else:
+                await self._repository._client.insert(
+                    table, rows, column_names=self._column_names[table]
+                )
             self._table_write_samples_ms[table].append(
                 (time.perf_counter() - write_started) * 1000.0
             )

@@ -37,10 +37,10 @@ FROM system.merges ORDER BY elapsed DESC LIMIT 50"
 query "Active parts by table" "
 SELECT database, table, count() AS active_parts,
        sum(toUInt64OrZero(toString(rows))) AS rows,
-       formatReadableSize(sum(bytes_on_disk)) AS bytes_on_disk,
+       formatReadableSize(sum(toUInt64OrZero(toString(bytes_on_disk)))) AS bytes_on_disk,
        max(modification_time) AS latest_part
 FROM system.parts WHERE active
-GROUP BY database, table ORDER BY sum(bytes_on_disk) DESC LIMIT 50"
+GROUP BY database, table ORDER BY sum(toUInt64OrZero(toString(bytes_on_disk))) DESC LIMIT 50"
 
 query "Recent slow queries" "
 SELECT event_time, query_id, query_duration_ms, read_rows, written_rows,
@@ -81,8 +81,8 @@ SELECT toStartOfMinute(event_time) AS minute,
        quantile(0.50)(query_duration_ms) AS p50_ms,
        quantile(0.95)(query_duration_ms) AS p95_ms,
        max(query_duration_ms) AS max_ms,
-       sum(written_rows) AS rows_written,
-       formatReadableSize(sum(written_bytes)) AS bytes_written
+       sum(toUInt64OrZero(toString(written_rows))) AS rows_written,
+       formatReadableSize(sum(toUInt64OrZero(toString(written_bytes)))) AS bytes_written
 FROM system.query_log
 WHERE event_time >= now() - INTERVAL $WINDOW_MINUTES MINUTE
   AND type = 'QueryFinish'
@@ -93,8 +93,8 @@ query "Merge pressure by minute (part_log)" "
 SELECT toStartOfMinute(event_time) AS minute,
        countIf(event_type = 'MergeParts') AS completed_merges,
        quantileIf(0.95)(duration_ms, event_type = 'MergeParts') AS merge_p95_ms,
-       sumIf(rows, event_type = 'MergeParts') AS merged_rows,
-       formatReadableSize(sumIf(size_in_bytes, event_type = 'MergeParts')) AS merged_bytes
+       sumIf(toUInt64OrZero(toString(rows)), event_type = 'MergeParts') AS merged_rows,
+       formatReadableSize(sumIf(toUInt64OrZero(toString(size_in_bytes)), event_type = 'MergeParts')) AS merged_bytes
 FROM system.part_log
 WHERE event_time >= now() - INTERVAL $WINDOW_MINUTES MINUTE
 GROUP BY minute ORDER BY minute"

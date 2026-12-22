@@ -64,6 +64,20 @@ echo "Rolling back AITOS runtime to $IMAGE (tag $TAG)"
 docker compose pull aitos-paper aitos-learning aitos-storage-maintenance redis-stream-archive
 docker compose up -d --force-recreate aitos-paper aitos-learning aitos-storage-maintenance redis-stream-archive
 
+# Restore the archive worker's pre-deployment desired state. A stopped worker
+# is a valid rollback baseline when its immutable image identity was verified.
+ARCHIVE_WAS_RUNNING=true
+SERVICE_STATE_FILE="$HOME/.aitos-staging-previous-service-state"
+if [[ -f "$SERVICE_STATE_FILE" ]]; then
+  # This file is written by the workflow's read-only rollback preflight.
+  # shellcheck disable=SC1090
+  source "$SERVICE_STATE_FILE"
+  ARCHIVE_WAS_RUNNING="${AITOS_ROLLBACK_ARCHIVE_WAS_RUNNING:-true}"
+fi
+if [[ "$ARCHIVE_WAS_RUNNING" == false ]]; then
+  docker compose stop redis-stream-archive
+fi
+
 # Verify that the exact immutable rollback image is active before waiting on
 # health. A failed readiness probe must not hide whether image restoration
 # itself succeeded.
@@ -88,7 +102,13 @@ while (( SECONDS < deadline )); do
   learning_health="$(docker inspect --format '{{.State.Health.Status}}' aitos-learning 2>/dev/null || true)"
   maintenance_state="$(docker inspect --format '{{.State.Status}}' aitos-storage-maintenance 2>/dev/null || true)"
   archive_state="$(docker inspect --format '{{.State.Status}}' aitos-redis-stream-archive 2>/dev/null || true)"
-  if [[ "$redis_health" == healthy && "$clickhouse_health" == healthy && "$neo4j_health" == healthy && "$paper_health" == healthy && "$learning_health" == healthy && "$maintenance_state" == running && "$archive_state" == running ]]; then
+  archive_ready=false
+  if [[ "$ARCHIVE_WAS_RUNNING" == true && "$archive_state" == running ]]; then
+    archive_ready=true
+  elif [[ "$ARCHIVE_WAS_RUNNING" == false && "$archive_state" == exited ]]; then
+    archive_ready=true
+  fi
+  if [[ "$redis_health" == healthy && "$clickhouse_health" == healthy && "$neo4j_health" == healthy && "$paper_health" == healthy && "$learning_health" == healthy && "$maintenance_state" == running && "$archive_ready" == true ]]; then
     process_live=true
     echo "Rollback image identity and process liveness restored."
     break

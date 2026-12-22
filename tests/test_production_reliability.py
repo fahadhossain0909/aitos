@@ -85,6 +85,41 @@ class FakeDurableOrderStore:
 
 
 @pytest.mark.asyncio
+async def test_durable_order_intent_uses_repository_cached_clickhouse_insert():
+    class CachedRepository:
+        _client = object()
+
+        def __init__(self):
+            self.inserts = []
+
+        async def _insert_rows(self, table, rows, columns, settings=None):
+            self.inserts.append((table, rows, columns, settings))
+
+    repository = CachedRepository()
+    store = DurableTradingStateStore(repository)
+
+    await store.save_order_intent(
+        "intent-context-cache-1",
+        {"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.01},
+    )
+
+    assert len(repository.inserts) == 1
+    table, rows, columns, settings = repository.inserts[0]
+    assert table == "order_execution_ledger"
+    assert rows[0][0] == "intent-context-cache-1"
+    assert rows[0][1] == "BTCUSDT"
+    assert columns == [
+        "client_order_id",
+        "symbol",
+        "state",
+        "request_json",
+        "result_json",
+        "updated_at",
+    ]
+    assert settings is None
+
+
+@pytest.mark.asyncio
 async def test_durable_order_executor_recovers_lost_ack_without_resubmitting():
     inner = CountingExecutor()
     store = FakeDurableOrderStore()

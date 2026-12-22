@@ -67,6 +67,31 @@ class AsyncTTLCache(Generic[K, V]):
         while len(self._values) > self.max_entries:
             self._values.popitem(last=False)
 
+    def snapshot(self) -> dict[str, int | float]:
+        """Expose context-cache age and single-flight pressure without values."""
+        now = time.monotonic()
+        ages = sorted(
+            max(0.0, self.ttl_seconds - (expires_at - now))
+            for expires_at, _ in self._values.values()
+        )
+        if ages:
+            p95_index = int((len(ages) - 1) * 0.95)
+            oldest_age = ages[-1]
+            p95_age = ages[p95_index]
+        else:
+            oldest_age = 0.0
+            p95_age = 0.0
+        return {
+            "entries": len(self._values),
+            "in_flight": len(self._inflight),
+            "expired_entries": sum(
+                expires_at <= now for expires_at, _ in self._values.values()
+            ),
+            "ttl_seconds": self.ttl_seconds,
+            "p95_age_seconds": round(p95_age, 3),
+            "oldest_age_seconds": round(oldest_age, 3),
+        }
+
     def invalidate(self, key: K) -> None:
         self._values.pop(key, None)
 

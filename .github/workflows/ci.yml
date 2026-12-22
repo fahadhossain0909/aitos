@@ -85,7 +85,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ['3.10', '3.11', '3.12']
-    timeout-minutes: 15
+    timeout-minutes: 60
     env:
       CLICKHOUSE_HOST: localhost
       CLICKHOUSE_PORT: '8123'
@@ -94,6 +94,7 @@ jobs:
       CLICKHOUSE_DATABASE: aitos
       TESTING: 'true'
       MODEL_DATA_DIR: ${{ github.workspace }}/.ci-models
+      PYTHONFAULTHANDLER: '1'
       INTEGRATION_REDIS_URL: redis://:ci-only-not-used@127.0.0.1:6379/0
       INTEGRATION_NEO4J_URI: bolt://127.0.0.1:7687
       INTEGRATION_NEO4J_USER: neo4j
@@ -158,10 +159,96 @@ jobs:
           CLICKHOUSE_DATABASE=$CLICKHOUSE_DATABASE
           AITOS_RUNTIME_IMAGE=ghcr.io/fahadhossain0909/aitos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
           EOF
+      - name: Isolate ClickHouse reusable insert-context regression
+        env:
+          PYTHONPATH: .
+        run: |
+          python -X faulthandler -m pytest -vv --tb=long --showlocals --timeout=30 \
+            tests/data/test_repository_live_persistence.py::test_insert_rows_reuses_context_and_serializes_concurrent_batches
+
+      - name: Focused latency regression diagnostics
+        shell: bash
+        run: |
+          set +e
+          ulimit -c unlimited
+          export PYTHONFAULTHANDLER=1
+          export PYTHONMALLOC=debug
+          status=0
+          python -X faulthandler -m pytest -vv --tb=long --timeout=30 tests/intelligence/test_live_liquidity_state.py::test_live_state_explicit_trade_correction_rebuilds_flow_snapshot || status=1
+          python -X faulthandler -m pytest -vv --tb=long --timeout=30 tests/intelligence/test_order_flow_replay_golden.py::test_periodic_reconciliation_repairs_rolling_numeric_drift tests/intelligence/test_order_flow_replay_golden.py::test_rolling_window_automatically_reconciles_after_bounded_update_count || status=1
+          python -X faulthandler -m pytest -vv --tb=long --timeout=30 tests/statistics/test_a_stat_feedback.py::test_a_stat_feedback_updates_calibration_from_closed_trade || status=1
+          if [ "$status" -ne 0 ]; then
+            echo "Focused diagnostics failed; collecting native crash evidence."
+            find . -maxdepth 3 -type f \( -name 'core' -o -name 'core.*' -o -name '*.core' \) -print
+            if command -v gdb >/dev/null 2>&1; then
+              for core in $(find . -maxdepth 3 -type f \( -name 'core' -o -name 'core.*' -o -name '*.core' \)); do
+                gdb -batch -ex 'set pagination off' -ex 'thread apply all bt full' "$(command -v python)" "$core" || true
+              done
+            fi
+          fi
+          exit "$status"
+      - name: Install native crash debugger (Python 3.12)
+        if: matrix.python-version == '3.12'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gdb
+      - name: Isolate application initialize/shutdown regression (Python 3.12)
+        if: matrix.python-version == '3.12'
+        env:
+          PYTHONPATH: .
+          PYTHONFAULTHANDLER: '1'
+          PYTHONMALLOC: debug
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          ulimit -c unlimited
+          echo "kernel_core_pattern=$(cat /proc/sys/kernel/core_pattern)"
+          echo "core_ulimit=$(ulimit -c)"
+          df -h /dev/shm /tmp || true
+          # Do not run a potentially hanging test under a live GDB session:
+          # GDB can intercept native signals and leave the whole job blocked.
+          # pytest-timeout's thread watchdog gives a test-level traceback and
+          # the outer timeout is a final hard bound if native code cannot stop.
+          timeout --signal=TERM --kill-after=10s 90s \
+            python -X faulthandler -m pytest -vv --tb=long --showlocals \
+              --timeout=60 --timeout-method=thread \
+              tests/test_app_wiring.py::test_initialize_all_and_shutdown_all_completes_cleanly \
+            2>&1 | tee /tmp/initialize-shutdown-test.log
+          first_status=${PIPESTATUS[0]}
+          echo "initialize_shutdown_test_exit=$first_status"
+          if compgen -G "core*" >/dev/null; then
+            for core in core*; do
+              gdb -batch -ex 'set pagination off' -ex 'thread apply all bt full' \
+                "$(command -v python)" "$core" || true
+            done
+          fi
+          timeout --signal=TERM --kill-after=10s 90s \
+            python -X faulthandler -m pytest -vv --tb=long --showlocals \
+              --timeout=60 --timeout-method=thread \
+              tests/test_app_subscription_ownership.py::test_shutdown_waits_for_application_owned_inprocess_subscriptions
+          second_status=$?
+          echo "subscription_shutdown_test_exit=$second_status"
+          if [ "$first_status" -ne 0 ] || [ "$second_status" -ne 0 ]; then
+            exit 1
+          fi
+      - name: Upload native crash diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: native-crash-diagnostics-${{ matrix.python-version }}
+          path: |
+            core
+            core.*
+            *.core
+            /tmp/core*
+            /var/lib/apport/coredump/*
+          if-no-files-found: ignore
+
       - name: Run unit and integration tests with coverage
         env:
           PYTHONPATH: .
-        run: pytest --timeout=120 --cov=. --cov-report=xml --cov-report=html --junitxml=junit/test-results-${{ matrix.python-version }}.xml -v
+        run: pytest --timeout=120 --timeout-method=thread --cov=. --cov-report=xml --cov-report=html --junitxml=junit/test-results-${{ matrix.python-version }}.xml -v
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7.0.0
         with:

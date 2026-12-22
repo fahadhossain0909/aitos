@@ -4,7 +4,8 @@ import pytest
 
 from aitos.config.tuning import load_tuning_settings
 from aitos.intelligence.candidate_rotation import CandidateRotationManager
-from aitos.intelligence.scanner import OpportunityScanner
+from aitos.intelligence.scanner import OpportunityScanner, ScanCandidate
+from aitos.models.trade import TradeSide
 from tests.test_scanner import FakeScannerExchange
 
 
@@ -35,7 +36,12 @@ def test_zero_duration_cooldown_is_not_a_permanent_blacklist():
 
 
 @pytest.mark.asyncio
-async def test_candidate_batches_are_yielded_sequentially(event_bus):
+async def test_candidate_batches_are_yielded_sequentially(monkeypatch):
+    """Batch admission is independent of CPU workers, Redis and market IO."""
+    from aitos.eventbus.inprocess_bus import InProcessBus
+
+    event_bus = InProcessBus()
+    await event_bus.initialize({})
     base = load_tuning_settings(profile="low_resource", mode="paper")
     analysis = base.analysis.model_copy(
         update={
@@ -54,15 +60,39 @@ async def test_candidate_batches_are_yielded_sequentially(event_bus):
         top_n=2,
         tuning=base.model_copy(update={"analysis": analysis}),
     )
-    await scanner.initialize({})
-    batches = []
-    async for batch in scanner.iter_candidate_batches():
-        batches.append(batch)
-    assert len(batches) == 2
-    assert any(
-        candidate.symbol == "BTCUSDT" for batch in batches for candidate in batch
-    )
-    await scanner.shutdown()
+
+    async def selected_symbols(*, limit=None):
+        return ["BTCUSDT", "ETHUSDT"][:limit]
+
+    async def scan_symbol(symbol, _reference_klines=None):
+        return ScanCandidate(
+            symbol=symbol,
+            direction=TradeSide.LONG,
+            composite_score=80.0,
+            component_scores={},
+            component_availability={},
+            rationale=["deterministic batch contract"],
+            entry_price=100.0,
+            atr=1.0,
+            regime="trending",
+        )
+
+    monkeypatch.setattr(scanner, "_lightweight_rank_symbols", selected_symbols)
+    monkeypatch.setattr(scanner, "scan_symbol", scan_symbol)
+
+    async def rank_candidates(candidates, top_n=None):
+        return list(candidates)
+
+    monkeypatch.setattr(scanner, "rank", rank_candidates)
+
+    try:
+        await scanner.initialize({})
+        batches = [batch async for batch in scanner.iter_candidate_batches()]
+        assert len(batches) == 2
+        assert [batch[0].symbol for batch in batches] == ["BTCUSDT", "ETHUSDT"]
+    finally:
+        await scanner.shutdown()
+        await event_bus.shutdown(grace_period_seconds=1.0)
 
 
 def test_ranking_hysteresis_retains_incumbent_when_scores_are_close():

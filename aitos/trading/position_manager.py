@@ -14,6 +14,7 @@ from aitos.intelligence.exit_intelligence import (
     ExitIntelligenceEngine,
 )
 from aitos.intelligence.hedge_intelligence import HedgeDecision, HedgeIntelligenceEngine
+from aitos.intelligence.liquidity_intelligence import LiquidityLevel
 from aitos.intelligence.liquidity_tracker import LiquidityEvent
 from aitos.intelligence.market_state import MarketState, MarketStateEngine
 from aitos.intelligence.order_flow_engine import OrderFlowFeatures
@@ -363,6 +364,7 @@ class PositionManager:
         order_flow: OrderFlowFeatures | None = None,
         volume_profile: VolumeProfile | None = None,
         liquidity_events: Sequence[LiquidityEvent] = (),
+        liquidity_levels: Sequence[LiquidityLevel] = (),
         prior_highs: Sequence[float] = (),
         prior_lows: Sequence[float] = (),
         swing_highs: Sequence[float] = (),
@@ -396,6 +398,7 @@ class PositionManager:
             market_state=market_state,
             volume_profile=volume_profile,
             liquidity_events=liquidity_events,
+            liquidity_levels=liquidity_levels,
             prior_highs=prior_highs,
             prior_lows=prior_lows,
             swing_highs=swing_highs,

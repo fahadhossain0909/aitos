@@ -130,6 +130,7 @@ class BybitCanonicalMarketDataAdapter(JsonWebSocketAdapter):
                 ],
                 "last_update_id": update_id,
                 "update_id": update_id,
+                "previous_update_id": data.get("pu"),
                 "cross_sequence": data.get("seq"),
             },
             source=MarketSource.WEBSOCKET,

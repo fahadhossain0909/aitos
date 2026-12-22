@@ -73,6 +73,33 @@ async def test_batches_market_os_events():
 
 
 @pytest.mark.asyncio
+async def test_market_os_flush_uses_repository_cached_insert_path():
+    class CachedRepository(FakeRepository):
+        def __init__(self):
+            super().__init__()
+            self.cached_inserts = []
+
+        async def _insert_rows(self, table, rows, columns, settings=None):
+            self.cached_inserts.append((table, rows, columns, settings))
+
+    repository = CachedRepository()
+    service = MarketOSPersistence(None, repository, batch_size=1)
+
+    await service._handle_orderflow(
+        Event(
+            topic="market.orderflow.BTCUSDT",
+            payload={"trade_count": 2},
+            source_module="test",
+        )
+    )
+
+    assert len(repository.cached_inserts) == 1
+    assert repository.cached_inserts[0][0] == "market_orderflow"
+    assert repository.cached_inserts[0][2] == service._column_names["market_orderflow"]
+    assert repository._client.inserts == []
+
+
+@pytest.mark.asyncio
 async def test_persists_liquidity_and_live_state_events():
     repository = FakeRepository()
     service = MarketOSPersistence(None, repository, batch_size=1)

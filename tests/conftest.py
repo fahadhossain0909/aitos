@@ -84,10 +84,22 @@ async def _cancel_stray_tasks():
         for t in asyncio.all_tasks(loop)
         if not t.done() and t is not asyncio.current_task(loop)
     ]
-    for t in tasks:
-        t.cancel()
+    for task in tasks:
+        task.cancel()
     if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
+        done, pending = await asyncio.wait(tasks, timeout=2.0)
+        if done:
+            await asyncio.gather(*done, return_exceptions=True)
+        if pending:
+            for task in pending:
+                print(
+                    f"[async-watchdog] cancellation did not stop task "
+                    f"{task.get_name()}: {task.get_coro()!r}",
+                    flush=True,
+                )
+            raise RuntimeError(
+                f"{len(pending)} async task(s) ignored cancellation during test teardown"
+            )
     # Also close any remaining Redis connections to avoid resource leaks
     try:
         for task in tasks:

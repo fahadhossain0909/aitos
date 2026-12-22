@@ -46,6 +46,8 @@ env:
   AITOS_DATA_ROOT: /mnt/aitos-staging-data
   BOOT_FREE_RESERVE_BYTES: 8053063680
   DATA_DISK_MIN_FREE_GB: 20
+  STAGING_MIN_MEMORY_KB: 7340032
+  STAGING_MIN_VCPUS: 2
 
 jobs:
   # Environment-scoped variables are only available after a job declares
@@ -221,6 +223,34 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > /tmp/aitos_staging_key
           chmod 600 /tmp/aitos_staging_key
 
+      - name: Initialize isolated staging audit workspace
+        uses: appleboy/ssh-action@v1.2.5
+        env:
+          AITOS_AUDIT_RUN_ID: ${{ github.run_id }}
+          AITOS_AUDIT_RUN_ATTEMPT: ${{ github.run_attempt }}
+          AITOS_AUDIT_COMMIT: ${{ github.sha }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
+          command_timeout: 2m
+          envs: AITOS_AUDIT_RUN_ID,AITOS_AUDIT_RUN_ATTEMPT,AITOS_AUDIT_COMMIT
+          script: |
+            set -Eeuo pipefail
+            AUDIT_DIR="$HOME/aitos-staging-audit"
+            # The existing scripts use this stable path. Clear it before any
+            # step can be skipped, so an old soak/profile/benchmark can never
+            # be mistaken for evidence from this workflow attempt.
+            rm -rf "$AUDIT_DIR"
+            mkdir -p "$AUDIT_DIR"
+            cat > "$AUDIT_DIR/metadata.env" <<EOF
+            run_id=$AITOS_AUDIT_RUN_ID
+            run_attempt=$AITOS_AUDIT_RUN_ATTEMPT
+            commit_sha=$AITOS_AUDIT_COMMIT
+            initialized_at_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            EOF
+            chmod 600 "$AUDIT_DIR/metadata.env"
+
       - name: Verify previous immutable rollback target
         id: rollback_preflight
         uses: appleboy/ssh-action@v1.2.5
@@ -253,14 +283,30 @@ jobs:
             # the image currently serving a healthy staging runtime before
             # replacing it. Otherwise abort before changing any containers.
             previous_id="$(docker image inspect "$previous_image" --format '{{.Id}}')"
-            for container in aitos-paper aitos-learning aitos-storage-maintenance aitos-redis-stream-archive; do
+            for container in aitos-paper aitos-learning aitos-storage-maintenance; do
               state="$(docker inspect --format '{{.State.Status}}' "$container" 2>/dev/null || echo missing)"
               actual_id="$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null || true)"
               [[ "$state" == running && "$actual_id" == "$previous_id" ]] || {
-                echo "::error::Rollback candidate container $container is not running the configured immutable image (state=$state actual=$actual_id expected=$previous_id)."
+                echo "::error::Required rollback service $container is not running the configured immutable image (state=$state actual=$actual_id expected=$previous_id)."
                 exit 1
               }
             done
+            # The archive worker may intentionally be stopped while its
+            # retention/recovery implementation is being changed. Its image
+            # identity is still mandatory, but its previous desired state is
+            # captured and restored if the new deployment must roll back.
+            archive_state="$(docker inspect --format '{{.State.Status}}' aitos-redis-stream-archive 2>/dev/null || echo missing)"
+            archive_id="$(docker inspect --format '{{.Image}}' aitos-redis-stream-archive 2>/dev/null || true)"
+            [[ "$archive_state" == running || "$archive_state" == exited ]] || {
+              echo "::error::Archive rollback container is missing or in an invalid state: $archive_state."
+              exit 1
+            }
+            [[ "$archive_id" == "$previous_id" ]] || {
+              echo "::error::Archive rollback image identity mismatch: actual=$archive_id expected=$previous_id."
+              exit 1
+            }
+            printf 'AITOS_ROLLBACK_ARCHIVE_WAS_RUNNING=%s\n' "$([[ "$archive_state" == running ]] && echo true || echo false)" > "$HOME/.aitos-staging-previous-service-state"
+            chmod 600 "$HOME/.aitos-staging-previous-service-state"
             for container in aitos-learning aitos-redis aitos-clickhouse aitos-neo4j; do
               health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container" 2>/dev/null || echo missing)"
               [[ "$health" == healthy ]] || {
@@ -304,6 +350,8 @@ jobs:
           AITOS_DATA_ROOT: ${{ env.AITOS_DATA_ROOT }}
           BOOT_FREE_RESERVE_BYTES: ${{ env.BOOT_FREE_RESERVE_BYTES }}
           DATA_DISK_MIN_FREE_GB: ${{ env.DATA_DISK_MIN_FREE_GB }}
+          STAGING_MIN_MEMORY_KB: ${{ env.STAGING_MIN_MEMORY_KB }}
+          STAGING_MIN_VCPUS: ${{ env.STAGING_MIN_VCPUS }}
           AITOS_DATA_DISK_UUID: ${{ secrets.AITOS_DATA_DISK_UUID }}
           AITOS_SUDO_PASSWORD: ${{ secrets.AITOS_SUDO_PASSWORD }}
           REDIS_PASSWORD: ${{ secrets.REDIS_PASSWORD }}
@@ -319,7 +367,7 @@ jobs:
           username: ${{ secrets.DEPLOY_USER }}
           key_path: /tmp/aitos_staging_key
           command_timeout: 20m
-          envs: AITOS_DATA_ROOT,BOOT_FREE_RESERVE_BYTES,DATA_DISK_MIN_FREE_GB,AITOS_DATA_DISK_UUID,AITOS_SUDO_PASSWORD,REDIS_PASSWORD,CLICKHOUSE_PASSWORD,NEO4J_PASSWORD,GHCR_USERNAME,GHCR_TOKEN,AITOS_RUNTIME_IMAGE,AITOS_REPO,AITOS_COMMIT
+          envs: AITOS_DATA_ROOT,BOOT_FREE_RESERVE_BYTES,DATA_DISK_MIN_FREE_GB,STAGING_MIN_MEMORY_KB,STAGING_MIN_VCPUS,AITOS_DATA_DISK_UUID,AITOS_SUDO_PASSWORD,REDIS_PASSWORD,CLICKHOUSE_PASSWORD,NEO4J_PASSWORD,GHCR_USERNAME,GHCR_TOKEN,AITOS_RUNTIME_IMAGE,AITOS_REPO,AITOS_COMMIT
           script_path: scripts/deploy_staging_remote.sh
 
       - name: Benchmark ClickHouse durable insert modes
@@ -377,6 +425,27 @@ jobs:
           command_timeout: 100m
           envs: SOAK_TEST_PROFILE
           script_path: scripts/staging_soak_observation.sh
+      - name: Observe active Binance reconnect and book-resync telemetry
+        id: venue_recovery_observation
+        if: steps.staging_observation.outcome == 'success'
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
+          command_timeout: 10m
+          script: |
+            set -Eeuo pipefail
+            cd /opt/aitos-staging
+            docker compose exec -T aitos-paper python3 scripts/collect_venue_recovery_evidence.py \
+              --target binance=http://127.0.0.1:8092/health \
+              --expected-venues binance \
+              --duration-seconds 300 --interval-seconds 5 \
+              --minimum-recoveries 0 --minimum-resyncs 0 \
+              --output /tmp/aitos-venue-recovery.json
+            docker cp aitos-paper:/tmp/aitos-venue-recovery.json \
+              "$HOME/aitos-staging-audit/venue-recovery.json"
+
       - name: Capture staging startup diagnostics
         if: always()
         uses: appleboy/ssh-action@v1.2.5
@@ -462,22 +531,50 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p aitos-staging-audit
-          if scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/report.txt" aitos-staging-audit/report.txt \
-            && scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/exit_code" aitos-staging-audit/exit_code; then
-            test -s aitos-staging-audit/report.txt
-            test -s aitos-staging-audit/exit_code
+          metadata_valid=false
+          if scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/metadata.env" aitos-staging-audit/metadata.env; then
+            if grep -Fxq "run_id=$GITHUB_RUN_ID" aitos-staging-audit/metadata.env \
+              && grep -Fxq "run_attempt=$GITHUB_RUN_ATTEMPT" aitos-staging-audit/metadata.env \
+              && grep -Fxq "commit_sha=$GITHUB_SHA" aitos-staging-audit/metadata.env; then
+              metadata_valid=true
+            fi
+          fi
+          if [[ "$metadata_valid" == true ]]; then
+            if scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/report.txt" aitos-staging-audit/report.txt \
+              && scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/exit_code" aitos-staging-audit/exit_code; then
+              test -s aitos-staging-audit/report.txt
+              test -s aitos-staging-audit/exit_code
+            else
+              printf 'This workflow attempt did not produce a complete runtime audit.\n' > aitos-staging-audit/report.txt
+              printf '99\n' > aitos-staging-audit/exit_code
+            fi
+            if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/soak.txt" aitos-staging-audit/soak.txt; then
+              printf 'This workflow attempt did not produce a soak report.\n' > aitos-staging-audit/soak.txt
+            fi
           else
-            printf 'Deployment stopped before runtime audit; inspect the SSH deployment step logs.\n' > aitos-staging-audit/report.txt
+            printf 'No matching run-scoped audit metadata; refusing to retrieve remote files that may belong to an older run.\n' > aitos-staging-audit/report.txt
             printf '99\n' > aitos-staging-audit/exit_code
+            printf 'NOT_RUN: no matching run-scoped audit metadata.\n' > aitos-staging-audit/soak.txt
           fi
-          if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/soak.txt" aitos-staging-audit/soak.txt; then
-            printf 'Selected staging validation did not produce a report.\n' > aitos-staging-audit/soak.txt
-          fi
-          if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/startup-diagnostics.txt" aitos-staging-audit/startup-diagnostics.txt; then
-            printf 'Startup diagnostics unavailable.\n' > aitos-staging-audit/startup-diagnostics.txt
-          fi
-          if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/clickhouse-insert-benchmark.log" aitos-staging-audit/clickhouse-insert-benchmark.log; then
-            printf 'ClickHouse insert-mode benchmark unavailable.\n' > aitos-staging-audit/clickhouse-insert-benchmark.log
+          mkdir -p aitos-staging-audit/cpu-profile
+          if [[ "$metadata_valid" == true ]]; then
+            if ! scp -r -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/cpu-profile" aitos-staging-audit/; then
+              printf 'CPU profile artifacts were not retrieved in this workflow attempt.\n' > aitos-staging-audit/cpu-profile/RETRIEVAL_FAILED.txt
+            fi
+            if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/startup-diagnostics.txt" aitos-staging-audit/startup-diagnostics.txt; then
+              printf 'Startup diagnostics unavailable in this workflow attempt.\n' > aitos-staging-audit/startup-diagnostics.txt
+            fi
+            if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/clickhouse-insert-benchmark.log" aitos-staging-audit/clickhouse-insert-benchmark.log; then
+              printf 'ClickHouse benchmark unavailable in this workflow attempt.\n' > aitos-staging-audit/clickhouse-insert-benchmark.log
+            fi
+            if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/venue-recovery.json" aitos-staging-audit/venue-recovery.json; then
+              printf '{"status":"NOT_RUN","reason":"active venue recovery observation did not produce evidence"}\n' > aitos-staging-audit/venue-recovery.json
+            fi
+          else
+            printf 'NOT_RUN: no matching run-scoped audit metadata.\n' > aitos-staging-audit/cpu-profile/RETRIEVAL_FAILED.txt
+            printf 'NOT_RUN: no matching run-scoped audit metadata.\n' > aitos-staging-audit/startup-diagnostics.txt
+            printf 'NOT_RUN: no matching run-scoped audit metadata.\n' > aitos-staging-audit/clickhouse-insert-benchmark.log
+            printf '{"status":"NOT_RUN","reason":"no matching run-scoped audit metadata"}\n' > aitos-staging-audit/venue-recovery.json
           fi
 
       - name: Print staging audit report
@@ -514,8 +611,8 @@ jobs:
             echo "::error::ClickHouse insert-mode benchmark failed (outcome=${{ steps.clickhouse_insert_benchmark.outcome }})."
             exit 1
           fi
-          if [ "${{ steps.staging_soak.outcome }}" != "success" ]; then
-            echo "::error::Deployment completed, but selected staging paper validation did not complete successfully (outcome=${{ steps.staging_soak.outcome }})."
+          if [ "${{ steps.staging_observation.outcome }}" != "success" ]; then
+            echo "::error::Deployment completed, but selected staging paper validation did not complete successfully (outcome=${{ steps.staging_observation.outcome }})."
             exit 1
           fi
           status="$(tr -d '[:space:]' < aitos-staging-audit/exit_code)"
@@ -526,7 +623,7 @@ jobs:
           esac
 
       - name: Roll back staging after failed deployment or validation
-        if: ${{ failure() && steps.deploy_image.outcome != 'skipped' && (steps.deploy_image.outcome == 'failure' || steps.clickhouse_insert_benchmark.outcome == 'failure' || steps.staging_soak.outcome == 'failure' || steps.staging_audit_gate.outcome == 'failure') }}
+        if: ${{ failure() && steps.deploy_image.outcome != 'skipped' && (steps.deploy_image.outcome == 'failure' || steps.clickhouse_insert_benchmark.outcome == 'failure' || steps.staging_observation.outcome == 'failure' || steps.venue_recovery_observation.outcome == 'failure' || steps.staging_audit_gate.outcome == 'failure') }}
         uses: appleboy/ssh-action@v1.2.5
         with:
           host: ${{ secrets.DEPLOY_HOST }}

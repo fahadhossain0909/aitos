@@ -69,6 +69,7 @@ class LearningExperienceRecorder(AITOSModule):
                     "journal.decision_recorded",
                     self._on_decision,
                     group=f"learning-{self._source}",
+                    single_active_group=True,
                 )
             )
             self._subscriptions.append(
@@ -76,6 +77,7 @@ class LearningExperienceRecorder(AITOSModule):
                     "journal.outcome_attributed",
                     self._on_outcome,
                     group=f"learning-{self._source}",
+                    single_active_group=True,
                 )
             )
             self._subscriptions.append(
@@ -83,6 +85,7 @@ class LearningExperienceRecorder(AITOSModule):
                     "decision.adl_shadow_evaluated",
                     self._on_adl_shadow,
                     group=f"learning-{self._source}",
+                    single_active_group=True,
                 )
             )
             self._subscriptions.append(
@@ -90,6 +93,7 @@ class LearningExperienceRecorder(AITOSModule):
                     "journal.management_decision_recorded",
                     self._on_management_decision,
                     group=f"learning-{self._source}",
+                    single_active_group=True,
                 )
             )
         except Exception:

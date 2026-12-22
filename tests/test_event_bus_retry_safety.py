@@ -12,6 +12,7 @@ class FakeRedis:
     async def xack(self, stream, group, entry_id):
         self.operations.append("ack")
         self.acks.append((stream, group, entry_id))
+        return 1
 
     async def xadd(self, stream, fields, **kwargs):
         self.operations.append("add")

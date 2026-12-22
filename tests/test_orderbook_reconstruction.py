@@ -52,6 +52,23 @@ def test_chain_break_is_rejected():
         book.apply(DepthUpdate(103, 104, 999, (), (), 1100))
 
 
+def test_sequence_gap_recovery_reseeds_and_resumes_contiguous_replay():
+    book = LocalOrderBook("BTCUSDT")
+    book.seed(snapshot(100))
+    book.apply(DepthUpdate(101, 102, 100, (), (), 1000))
+
+    with pytest.raises(OrderBookSequenceError):
+        book.apply(DepthUpdate(103, 104, 999, (), (), 1100))
+
+    book.seed(snapshot(104))
+    recovered = book.apply(DepthUpdate(105, 106, 104, ((100.0, 8.0),), (), 1200))
+
+    assert recovered is not None
+    assert recovered.last_update_id == 106
+    assert recovered.bids[0] == (100.0, 8.0)
+    assert book.forensics_snapshot()["sequence_gap_count"] == 1
+
+
 def test_zero_quantity_removes_price_level():
     book = LocalOrderBook("BTCUSDT")
     book.seed(snapshot(100))
@@ -214,3 +231,31 @@ def test_orderbook_apply_exposes_per_stage_thread_cpu_and_wall_timings():
         "last_ask_sort_thread_cpu_seconds",
     ):
         assert metrics[key] >= 0.0
+
+
+def test_duplicate_depth_update_is_ignored_idempotently():
+    book = LocalOrderBook("BTCUSDT")
+    book.seed(snapshot(100))
+    update = DepthUpdate(101, 102, 100, ((100.0, 7.0),), (), 1000)
+
+    first = book.apply(update)
+    duplicate = book.apply(update)
+
+    assert first is not None
+    assert duplicate is None
+    assert book.last_update_id == 102
+    assert book.snapshot().bids[0] == (100.0, 7.0)
+    assert book.forensics_snapshot()["stale_updates"] == 1
+
+
+def test_older_out_of_order_depth_update_is_discarded_without_rollback():
+    book = LocalOrderBook("BTCUSDT")
+    book.seed(snapshot(100))
+    book.apply(DepthUpdate(101, 102, 100, ((100.0, 7.0),), (), 1000))
+
+    stale = book.apply(DepthUpdate(101, 101, 100, ((100.0, 1.0),), (), 900))
+
+    assert stale is None
+    assert book.last_update_id == 102
+    assert book.snapshot().bids[0] == (100.0, 7.0)
+    assert book.forensics_snapshot()["stale_updates"] == 1

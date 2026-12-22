@@ -133,3 +133,62 @@ async def test_archive_batch_trims_when_retention_interval_is_due(
         redis_client, writer, "stream:test", cursors, {}
     )
     assert redis_client.trim_calls == 1
+
+
+def test_archive_rotates_files_and_enforces_total_size_cap(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(archive, "ROOT", tmp_path)
+    monkeypatch.setattr(archive, "CURSOR_FILE", tmp_path / ".cursors.json")
+    monkeypatch.setattr(archive, "ARCHIVE_MAX_FILE_BYTES", 1024)
+    monkeypatch.setattr(archive, "ARCHIVE_MAX_TOTAL_BYTES", 1024)
+    monkeypatch.setattr(archive, "ARCHIVE_RETENTION_SECONDS", 7 * 24 * 60 * 60)
+    writer = ArchiveWriter()
+    cursors = {}
+
+    writer.append_and_checkpoint(
+        "stream:test", [("1-0", {"value": "a" * 700})], cursors
+    )
+    first_path = Path(cursors["stream:test"]["file"])
+    assert first_path.name == "archive.jsonl"
+
+    writer.append_and_checkpoint(
+        "stream:test", [("2-0", {"value": "b" * 700})], cursors
+    )
+    second_path = Path(cursors["stream:test"]["file"])
+    assert second_path != first_path
+    assert second_path.exists()
+    assert not first_path.exists()
+    assert cursors["stream:test"]["id"] == "2-0"
+    assert writer.load()["stream:test"]["file"] == str(second_path)
+
+
+def test_archive_retention_can_evict_active_file_without_losing_cursor(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(archive, "ROOT", tmp_path)
+    monkeypatch.setattr(archive, "CURSOR_FILE", tmp_path / ".cursors.json")
+    monkeypatch.setattr(archive, "ARCHIVE_MAX_FILE_BYTES", 1024)
+    monkeypatch.setattr(archive, "ARCHIVE_MAX_TOTAL_BYTES", 1024)
+    monkeypatch.setattr(archive, "ARCHIVE_RETENTION_SECONDS", 7 * 24 * 60 * 60)
+    writer = ArchiveWriter()
+    active = tmp_path / "test" / "archive.jsonl"
+    active.parent.mkdir()
+    active.write_text("x" * 2048, encoding="utf-8")
+    cursors = {
+        "stream:test": {
+            "id": "1-0",
+            "file": str(active),
+            "offset": active.stat().st_size,
+        }
+    }
+
+    writer.save(cursors)
+    writer.prune(cursors)
+
+    assert not active.exists()
+    recovered = writer.recover(writer.load())
+    assert recovered["stream:test"]["id"] == "1-0"
+    writer.append_and_checkpoint("stream:test", [("2-0", {"v": "next"})], recovered)
+    assert recovered["stream:test"]["id"] == "2-0"
+    assert Path(recovered["stream:test"]["file"]).exists()

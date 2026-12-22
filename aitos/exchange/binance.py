@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import time
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -58,6 +59,7 @@ DEFAULT_RATE_LIMIT_CAPACITY = 2000
 DEFAULT_RATE_LIMIT_REFILL_PER_SECOND = 2000 / 60
 MAX_BACKOFF_SECONDS = 60.0
 INITIAL_BACKOFF_SECONDS = 1.0
+RECONNECT_STABLE_SECONDS = 30.0
 ORDERBOOK_BOOTSTRAP_QUEUE_SIZE = 5000
 ORDERBOOK_BOOTSTRAP_READY_TIMEOUT_SECONDS = 30.0
 WS_PING_INTERVAL_SECONDS = float(
@@ -233,6 +235,36 @@ class BinanceFuturesAdapter(ExchangeAdapter):
             if isinstance(connections, dict)
             else {}
         )
+        snapshot["e2e_receive"] = dict(getattr(self, "_e2e_ws_stats", {}))
+        snapshot["e2e_recent"] = list(getattr(self, "_e2e_ws_recent", ()))
+        source_samples = sorted(getattr(self, "_e2e_source_age_samples_ms", ()))
+        wait_samples = sorted(getattr(self, "_e2e_receive_wait_samples_ms", ()))
+
+        def percentile(samples: list[float], fraction: float) -> float | None:
+            if not samples:
+                return None
+            index = min(
+                len(samples) - 1,
+                max(0, int(len(samples) * fraction + 0.999999) - 1),
+            )
+            return round(samples[index], 3)
+
+        snapshot["e2e_receive_percentiles"] = {
+            "source_age_ms": {
+                "count": len(source_samples),
+                "p50": percentile(source_samples, 0.50),
+                "p95": percentile(source_samples, 0.95),
+                "p99": percentile(source_samples, 0.99),
+                "max": round(source_samples[-1], 3) if source_samples else None,
+            },
+            "receive_wait_ms": {
+                "count": len(wait_samples),
+                "p50": percentile(wait_samples, 0.50),
+                "p95": percentile(wait_samples, 0.95),
+                "p99": percentile(wait_samples, 0.99),
+                "max": round(wait_samples[-1], 3) if wait_samples else None,
+            },
+        }
         return snapshot
 
     async def connect(self) -> None:
@@ -618,6 +650,7 @@ class BinanceFuturesAdapter(ExchangeAdapter):
         while True:
             ws = None
             lifetime_timeout = None
+            connected_at: float | None = None
             try:
                 started_at = _now_iso()
                 self._ws_transport.update(
@@ -644,6 +677,7 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                     },
                 )
                 async with self._ws_connector(url) as ws:
+                    connected_at = time.monotonic()
                     handshake_at = _now_iso()
                     self._ws_transport.update(
                         {
@@ -675,7 +709,6 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                             }
                         },
                     )
-                    backoff = INITIAL_BACKOFF_SECONDS
                     first_message = True
                     lifetime_timeout = asyncio.timeout(
                         BINANCE_USDM_WS_MAX_LIFETIME_SECONDS
@@ -853,6 +886,11 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                         }
                     },
                 )
+            if (
+                connected_at is not None
+                and time.monotonic() - connected_at >= RECONNECT_STABLE_SECONDS
+            ):
+                backoff = INITIAL_BACKOFF_SECONDS
             if emit_reconnect:
                 logger.warning(
                     "Binance market stream reconnecting",
