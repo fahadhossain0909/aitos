@@ -173,3 +173,39 @@ def test_collector_blocks_missing_recovery_and_resync_evidence(monkeypatch):
     assert all(
         report["summaries"][venue]["samples"] == 1 for venue in report["targets"]
     )
+
+
+
+def test_collector_blocks_pending_orderbook_resynchronization_even_without_minimum_recovery():
+    def fake_fetch(_url, _timeout):
+        return _health(
+            {
+                "orderbook_recovery": {
+                    "reconnect_recovery_by_symbol": {
+                        "BTCUSDT": {"count": 0, "pending": True}
+                    },
+                    "books": {},
+                }
+            }
+        )
+
+    import scripts.collect_venue_recovery_evidence as evidence
+
+    original = evidence._fetch_health
+    evidence._fetch_health = fake_fetch
+    try:
+        report = collect(
+            {"binance": "https://binance"},
+            duration_seconds=0,
+            interval_seconds=1,
+            timeout_seconds=1,
+            minimum_recoveries=0,
+            minimum_resyncs=0,
+        )
+    finally:
+        evidence._fetch_health = original
+
+    assert report["complete"] is False
+    assert any(
+        "still pending resynchronization" in blocker for blocker in report["blockers"]
+    )
