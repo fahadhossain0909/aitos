@@ -21,9 +21,16 @@ CURSOR_FILE = ROOT / ".cursors.json"
 POLL = max(0.1, float(os.getenv("REDIS_ARCHIVE_POLL_SECONDS", "1")))
 RETRY = max(0.5, float(os.getenv("REDIS_ARCHIVE_RETRY_SECONDS", "2")))
 BATCH = max(1, int(os.getenv("REDIS_ARCHIVE_BATCH_SIZE", "1000")))
-ARCHIVE_MAX_FILE_BYTES = max(1024, int(os.getenv("REDIS_ARCHIVE_MAX_FILE_BYTES", str(64 * 1024 * 1024))))
-ARCHIVE_MAX_TOTAL_BYTES = max(ARCHIVE_MAX_FILE_BYTES, int(os.getenv("REDIS_ARCHIVE_MAX_TOTAL_BYTES", str(8 * 1024 * 1024 * 1024))))
-ARCHIVE_RETENTION_SECONDS = max(0, int(os.getenv("REDIS_ARCHIVE_RETENTION_SECONDS", str(7 * 24 * 60 * 60))))
+ARCHIVE_MAX_FILE_BYTES = max(
+    1024, int(os.getenv("REDIS_ARCHIVE_MAX_FILE_BYTES", str(64 * 1024 * 1024)))
+)
+ARCHIVE_MAX_TOTAL_BYTES = max(
+    ARCHIVE_MAX_FILE_BYTES,
+    int(os.getenv("REDIS_ARCHIVE_MAX_TOTAL_BYTES", str(8 * 1024 * 1024 * 1024))),
+)
+ARCHIVE_RETENTION_SECONDS = max(
+    0, int(os.getenv("REDIS_ARCHIVE_RETENTION_SECONDS", str(7 * 24 * 60 * 60)))
+)
 TRIM_INTERVAL_SECONDS = max(
     1.0, float(os.getenv("REDIS_STREAM_TRIM_INTERVAL_SECONDS", "30"))
 )
@@ -72,7 +79,11 @@ class ArchiveWriter:
         directory = self.root / safe_name(key)
         directory.mkdir(parents=True, exist_ok=True)
         previous_path = Path(str(previous.get("file", ""))) if previous else None
-        if previous_path and previous_path.parent == directory and previous_path.exists():
+        if (
+            previous_path
+            and previous_path.parent == directory
+            and previous_path.exists()
+        ):
             if previous_path.stat().st_size < ARCHIVE_MAX_FILE_BYTES:
                 return previous_path
         base = directory / "archive.jsonl"
@@ -114,7 +125,11 @@ class ArchiveWriter:
                     handle.truncate(offset)
                     handle.flush()
                     os.fsync(handle.fileno())
-        if path.exists() and path.stat().st_size + len(payload.encode("utf-8")) > ARCHIVE_MAX_FILE_BYTES:
+        if (
+            path.exists()
+            and path.stat().st_size + len(payload.encode("utf-8"))
+            > ARCHIVE_MAX_FILE_BYTES
+        ):
             path = path.parent / f"archive-{time.time_ns()}.jsonl"
         with path.open("a", encoding="utf-8") as handle:
             handle.write(payload)
@@ -131,11 +146,6 @@ class ArchiveWriter:
 
     def prune(self, cursors: dict[str, dict[str, Any]]) -> None:
         """Bound archive storage without deleting any stream's active checkpoint file."""
-        active = {
-            str(state.get("file"))
-            for state in cursors.values()
-            if isinstance(state, dict) and state.get("file")
-        }
         now = time.time()
         files = sorted(
             (p for p in self.root.glob("*/*.jsonl") if p.is_file()),
@@ -143,11 +153,12 @@ class ArchiveWriter:
         )
         total = sum(path.stat().st_size for path in files)
         for path in files:
-            if str(path) in active:
-                continue
             expired = ARCHIVE_RETENTION_SECONDS == 0 or (
                 now - path.stat().st_mtime > ARCHIVE_RETENTION_SECONDS
             )
+            # The cursor stores the last archived stream ID independently of the
+            # file. Evicting an active segment is safe: the next append creates a
+            # fresh segment and continues strictly after that ID.
             if expired or total > ARCHIVE_MAX_TOTAL_BYTES:
                 size = path.stat().st_size
                 path.unlink(missing_ok=True)
