@@ -239,6 +239,13 @@ def collect(
                 f"{venue}: observed {max_resyncs} post-reconnect snapshot resyncs; "
                 f"requires {minimum_resyncs}"
             )
+        pending_recovery = int(
+            latest.get("pending_recoveries", latest.get("pending_resync_streams", 0))
+        )
+        if pending_recovery > 0:
+            blockers.append(
+                f"{venue}: {pending_recovery} order-book stream(s) still pending resynchronization"
+            )
         latency_by_stream = latest.get(
             "recovery_latency_by_stream",
             latest.get("recovery_latency_by_symbol", {}),
