@@ -104,6 +104,8 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                 "sequence_gap_reconnects": 0,
                 "sequence_duplicates": 0,
                 "last_book_sequence": None,
+                "last_book_sequence_by_symbol": {},
+                "sequence_resync_pending_by_symbol": {},
                 "last_disconnect_at": None,
             },
         )
@@ -126,6 +128,15 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                     connected_at = time.monotonic()
                     await ws.send(json.dumps(subscribe_message))
                     if stream_key == "_parse_book":
+                        pending_by_symbol = state.setdefault(
+                            "sequence_resync_pending_by_symbol", {}
+                        )
+                        sequence_by_symbol = state.setdefault(
+                            "last_book_sequence_by_symbol", {}
+                        )
+                        for symbol in normalized:
+                            pending_by_symbol[symbol] = True
+                            sequence_by_symbol[symbol] = None
                         state["sequence_resync_pending"] = True
                         state["last_book_sequence"] = None
                     logger.info(
@@ -195,13 +206,28 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                         for event in events:
                             if stream_key == "_parse_book":
                                 event_kind = event.event_type.value
-                                if state.get("sequence_resync_pending"):
+                                symbol = str(event.symbol).upper()
+                                pending_by_symbol = state.setdefault(
+                                    "sequence_resync_pending_by_symbol", {}
+                                )
+                                sequence_by_symbol = state.setdefault(
+                                    "last_book_sequence_by_symbol", {}
+                                )
+                                # Sequence numbers and snapshot readiness are
+                                # scoped to a symbol: multi-symbol venue streams
+                                # interleave independent order-book sequences.
+                                if symbol not in pending_by_symbol:
+                                    pending_by_symbol[symbol] = True
+                                    sequence_by_symbol[symbol] = None
+                                symbol_pending = bool(pending_by_symbol[symbol])
+                                last_sequence = sequence_by_symbol.get(symbol)
+                                if symbol_pending:
                                     if event_kind != "book_snapshot":
                                         state["sequence_resync_failures"] = (
                                             int(state["sequence_resync_failures"]) + 1
                                         )
                                         continue
-                                    state["sequence_resync_pending"] = False
+                                    pending_by_symbol[symbol] = False
                                     state["sequence_resync_successes"] = (
                                         int(state["sequence_resync_successes"]) + 1
                                     )
@@ -216,11 +242,10 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                                             )
                                             + 1
                                         )
-                                    state["last_book_sequence"] = event.sequence
+                                    sequence_by_symbol[symbol] = event.sequence
                                 elif event_kind == "book_snapshot":
-                                    state["last_book_sequence"] = event.sequence
+                                    sequence_by_symbol[symbol] = event.sequence
                                 elif event_kind == "book_delta":
-                                    last_sequence = state.get("last_book_sequence")
                                     previous_sequence = event.payload.get(
                                         "previous_update_id"
                                     )
@@ -232,10 +257,12 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                                         state["sequence_gap_reconnects"] = (
                                             int(state["sequence_gap_reconnects"]) + 1
                                         )
+                                        pending_by_symbol[symbol] = True
+                                        sequence_by_symbol[symbol] = None
                                         state["sequence_resync_pending"] = True
                                         state["last_book_sequence"] = None
                                         raise RuntimeError(
-                                            f"order-book sequence gap: expected previous {last_sequence}, got {previous_sequence}"
+                                            f"{symbol} order-book sequence gap: expected previous {last_sequence}, got {previous_sequence}"
                                         )
                                     if (
                                         event.sequence is not None
@@ -246,7 +273,11 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                                             int(state["sequence_duplicates"]) + 1
                                         )
                                         continue
-                                    state["last_book_sequence"] = event.sequence
+                                    sequence_by_symbol[symbol] = event.sequence
+                                state["sequence_resync_pending"] = any(
+                                    bool(value) for value in pending_by_symbol.values()
+                                )
+                                state["last_book_sequence"] = sequence_by_symbol.get(symbol)
                             publishable.append(event)
                         if not publishable:
                             continue
