@@ -219,3 +219,117 @@ async def test_clean_websocket_close_uses_reconnect_backoff(monkeypatch):
     assert first.sequence == 11
     assert second.sequence == 13
     assert delays == [1.0]
+
+
+
+@pytest.mark.asyncio
+async def test_multi_symbol_book_sequences_and_snapshot_gates_are_isolated():
+    adapter = _BookAdapter(
+        [
+            _FakeWebSocket(
+                [
+                    {"type": "snapshot", "sequence": 10, "symbol": "BTCUSDT"},
+                    {"type": "snapshot", "sequence": 5, "symbol": "ETHUSDT"},
+                    {
+                        "type": "delta",
+                        "sequence": 11,
+                        "previous": 10,
+                        "symbol": "BTCUSDT",
+                    },
+                    {
+                        "type": "delta",
+                        "sequence": 6,
+                        "previous": 5,
+                        "symbol": "ETHUSDT",
+                    },
+                ]
+            )
+        ]
+    )
+
+    def parser(message):
+        event = MarketEvent(
+            event_type=(
+                MarketEventType.BOOK_SNAPSHOT
+                if message["type"] == "snapshot"
+                else MarketEventType.BOOK_DELTA
+            ),
+            exchange="test",
+            market="perpetual",
+            symbol=message["symbol"],
+            event_time=datetime.now(timezone.utc),
+            payload={"previous_update_id": message.get("previous")},
+            source=MarketSource.WEBSOCKET,
+            sequence=message["sequence"],
+        )
+        return event
+
+    parser.__name__ = "_parse_book"
+    stream = adapter._stream(
+        ["BTCUSDT", "ETHUSDT"], {"op": "subscribe"}, parser
+    )
+    events = [await anext(stream) for _ in range(4)]
+    await stream.aclose()
+
+    assert [(event.symbol, event.sequence) for event in events] == [
+        ("BTCUSDT", 10),
+        ("ETHUSDT", 5),
+        ("BTCUSDT", 11),
+        ("ETHUSDT", 6),
+    ]
+    evidence = adapter.forensics_snapshot()["streams"]["_parse_book"]
+    assert evidence["sequence_resync_pending"] is False
+    assert evidence["last_book_sequence_by_symbol"] == {
+        "BTCUSDT": 11,
+        "ETHUSDT": 6,
+    }
+
+
+@pytest.mark.asyncio
+async def test_multi_symbol_book_rejects_delta_until_each_symbol_has_snapshot():
+    adapter = _BookAdapter(
+        [
+            _FakeWebSocket(
+                [
+                    {"type": "snapshot", "sequence": 10, "symbol": "BTCUSDT"},
+                    {
+                        "type": "delta",
+                        "sequence": 6,
+                        "previous": 5,
+                        "symbol": "ETHUSDT",
+                    },
+                    {"type": "snapshot", "sequence": 5, "symbol": "ETHUSDT"},
+                ]
+            )
+        ]
+    )
+
+    def parser(message):
+        return MarketEvent(
+            event_type=(
+                MarketEventType.BOOK_SNAPSHOT
+                if message["type"] == "snapshot"
+                else MarketEventType.BOOK_DELTA
+            ),
+            exchange="test",
+            market="perpetual",
+            symbol=message["symbol"],
+            event_time=datetime.now(timezone.utc),
+            payload={"previous_update_id": message.get("previous")},
+            source=MarketSource.WEBSOCKET,
+            sequence=message["sequence"],
+        )
+
+    parser.__name__ = "_parse_book"
+    stream = adapter._stream(
+        ["BTCUSDT", "ETHUSDT"], {"op": "subscribe"}, parser
+    )
+    first = await anext(stream)
+    second = await anext(stream)
+    await stream.aclose()
+
+    assert (first.symbol, first.sequence) == ("BTCUSDT", 10)
+    assert (second.symbol, second.sequence) == ("ETHUSDT", 5)
+    evidence = adapter.forensics_snapshot()["streams"]["_parse_book"]
+    assert evidence["sequence_resync_failures"] == 1
+    assert evidence["sequence_resync_pending"] is False
