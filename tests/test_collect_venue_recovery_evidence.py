@@ -175,8 +175,7 @@ def test_collector_blocks_missing_recovery_and_resync_evidence(monkeypatch):
     )
 
 
-
-def test_collector_blocks_pending_orderbook_resynchronization_even_without_minimum_recovery():
+def test_collector_blocks_pending_resync_even_when_recovery_minimum_is_zero():
     def fake_fetch(_url, _timeout):
         return _health(
             {
