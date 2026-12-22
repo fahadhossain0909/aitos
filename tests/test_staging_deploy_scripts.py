@@ -224,3 +224,15 @@ def test_staging_artifact_retrieval_requires_matching_run_attempt_and_commit():
         "refusing to retrieve remote files that may belong to an older run" in retrieval
     )
     assert "NOT_RUN: no matching run-scoped audit metadata" in retrieval
+
+
+
+def test_staging_workflow_collects_active_binance_recovery_evidence():
+    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "Observe active Binance reconnect and book-resync telemetry" in workflow
+    assert "--target binance=http://127.0.0.1:8092/health" in workflow
+    assert "--expected-venues binance" in workflow
+    assert "venue-recovery.json" in workflow
+    assert "steps.venue_recovery_observation.outcome == 'failure'" in workflow
