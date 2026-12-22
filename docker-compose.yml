@@ -61,6 +61,9 @@ services:
       REDIS_ARCHIVE_POLL_SECONDS: "0.5"
       REDIS_ARCHIVE_BATCH_SIZE: "1000"
       REDIS_STREAM_MAXLEN_DEFAULT: "3000"
+      REDIS_ARCHIVE_MAX_FILE_BYTES: "16777216"
+      REDIS_ARCHIVE_MAX_TOTAL_BYTES: "4294967296"
+      REDIS_ARCHIVE_RETENTION_SECONDS: "604800"
     volumes:
       - "${REDIS_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/eventbus/redis}/archive:/archive"
     depends_on: {redis: {condition: service_healthy}}
