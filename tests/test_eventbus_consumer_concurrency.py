@@ -238,3 +238,33 @@ async def test_pending_reclaim_preserves_cursor_after_transient_redis_error() ->
     assert reclaimed == []
     assert key not in bus._pending_reclaim_cursors
     assert redis.xautoclaim.await_args.kwargs["start_id"] == "0-100"
+
+
+
+@pytest.mark.asyncio
+async def test_malformed_wire_event_uses_durable_failure_handler(fake_redis):
+    install_eventbus_consumer_concurrency(EventBus)
+    bus = EventBus(redis_client=fake_redis)
+    failure_handler = AsyncMock()
+    bus._handle_failed_event = failure_handler
+    handler = AsyncMock()
+
+    await bus._process_message(
+        "stream:market.trade.MALFORMED",
+        "1-0",
+        {"topic": "market.trade.MALFORMED", "payload": "{not-json"},
+        "malformed-wire-test",
+        handler,
+    )
+
+    handler.assert_not_awaited()
+    failure_handler.assert_awaited_once()
+    args = failure_handler.await_args.args
+    assert args[0:3] == (
+        "stream:market.trade.MALFORMED",
+        "malformed-wire-test",
+        "1-0",
+    )
+    assert args[3]["payload"] == "{not-json"
+    assert isinstance(args[4], Exception)
+    await bus.shutdown()
