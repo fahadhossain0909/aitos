@@ -106,6 +106,7 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                 "last_book_sequence": None,
                 "last_book_sequence_by_symbol": {},
                 "sequence_resync_pending_by_symbol": {},
+                "sequence_resync_after_reconnect_pending_by_symbol": {},
                 "last_disconnect_at": None,
             },
         )
@@ -134,9 +135,14 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                         sequence_by_symbol = state.setdefault(
                             "last_book_sequence_by_symbol", {}
                         )
+                        recovery_by_symbol = state.setdefault(
+                            "sequence_resync_after_reconnect_pending_by_symbol", {}
+                        )
+                        reconnect_recovery = bool(state.get("ever_received_event"))
                         for symbol in normalized:
                             pending_by_symbol[symbol] = True
                             sequence_by_symbol[symbol] = None
+                            recovery_by_symbol[symbol] = reconnect_recovery
                         state["sequence_resync_pending"] = True
                         state["last_book_sequence"] = None
                     logger.info(
@@ -231,7 +237,11 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                                     state["sequence_resync_successes"] = (
                                         int(state["sequence_resync_successes"]) + 1
                                     )
-                                    if state.get("ever_received_event"):
+                                    recovery_by_symbol = state.setdefault(
+                                        "sequence_resync_after_reconnect_pending_by_symbol",
+                                        {},
+                                    )
+                                    if recovery_by_symbol.pop(symbol, False):
                                         state[
                                             "sequence_resync_after_reconnect_successes"
                                         ] = (
