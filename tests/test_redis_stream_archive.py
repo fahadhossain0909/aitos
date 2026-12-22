@@ -136,7 +136,7 @@ async def test_archive_batch_trims_when_retention_interval_is_due(
 
 
 
-def test_archive_rotates_files_and_prunes_only_inactive_segments(
+def test_archive_rotates_files_and_enforces_total_size_cap(
     tmp_path: Path, monkeypatch
 ) -> None:
     monkeypatch.setattr(archive, "ROOT", tmp_path)
@@ -171,11 +171,11 @@ def test_archive_retention_can_evict_active_file_without_losing_cursor(
     monkeypatch.setattr(archive, "CURSOR_FILE", tmp_path / ".cursors.json")
     monkeypatch.setattr(archive, "ARCHIVE_MAX_FILE_BYTES", 1024)
     monkeypatch.setattr(archive, "ARCHIVE_MAX_TOTAL_BYTES", 1024)
-    monkeypatch.setattr(archive, "ARCHIVE_RETENTION_SECONDS", 0)
+    monkeypatch.setattr(archive, "ARCHIVE_RETENTION_SECONDS", 7 * 24 * 60 * 60)
     writer = ArchiveWriter()
     active = tmp_path / "test" / "archive.jsonl"
     active.parent.mkdir()
-    active.write_text('{"stream_id":"1-0"}\\n', encoding="utf-8")
+    active.write_text("x" * 2048, encoding="utf-8")
     cursors = {
         "stream:test": {
             "id": "1-0",
@@ -188,6 +188,8 @@ def test_archive_retention_can_evict_active_file_without_losing_cursor(
 
     assert not active.exists()
     assert cursors["stream:test"]["id"] == "1-0"
-    writer.append_and_checkpoint("stream:test", [("2-0", {"v": "next"})], cursors)
+    writer.append_and_checkpoint(
+        "stream:test", [("2-0", {"v": "next"})], cursors
+    )
     assert cursors["stream:test"]["id"] == "2-0"
     assert Path(cursors["stream:test"]["file"]).exists()
