@@ -21,6 +21,9 @@ CURSOR_FILE = ROOT / ".cursors.json"
 POLL = max(0.1, float(os.getenv("REDIS_ARCHIVE_POLL_SECONDS", "1")))
 RETRY = max(0.5, float(os.getenv("REDIS_ARCHIVE_RETRY_SECONDS", "2")))
 BATCH = max(1, int(os.getenv("REDIS_ARCHIVE_BATCH_SIZE", "1000")))
+ARCHIVE_MAX_FILE_BYTES = max(1024, int(os.getenv("REDIS_ARCHIVE_MAX_FILE_BYTES", str(64 * 1024 * 1024))))
+ARCHIVE_MAX_TOTAL_BYTES = max(ARCHIVE_MAX_FILE_BYTES, int(os.getenv("REDIS_ARCHIVE_MAX_TOTAL_BYTES", str(8 * 1024 * 1024 * 1024))))
+ARCHIVE_RETENTION_SECONDS = max(0, int(os.getenv("REDIS_ARCHIVE_RETENTION_SECONDS", str(7 * 24 * 60 * 60))))
 TRIM_INTERVAL_SECONDS = max(
     1.0, float(os.getenv("REDIS_STREAM_TRIM_INTERVAL_SECONDS", "30"))
 )
@@ -65,10 +68,17 @@ class ArchiveWriter:
         self.root = ROOT
         self.root.mkdir(parents=True, exist_ok=True)
 
-    def _path(self, key: str) -> Path:
+    def _path(self, key: str, previous: dict[str, Any] | None = None) -> Path:
         directory = self.root / safe_name(key)
         directory.mkdir(parents=True, exist_ok=True)
-        return directory / "archive.jsonl"
+        previous_path = Path(str(previous.get("file", ""))) if previous else None
+        if previous_path and previous_path.parent == directory and previous_path.exists():
+            if previous_path.stat().st_size < ARCHIVE_MAX_FILE_BYTES:
+                return previous_path
+        base = directory / "archive.jsonl"
+        if not base.exists():
+            return base
+        return directory / f"archive-{time.time_ns()}.jsonl"
 
     def append_and_checkpoint(
         self,
@@ -78,9 +88,20 @@ class ArchiveWriter:
     ) -> None:
         if not entries:
             return
-        path = self._path(key)
+        records = []
+        for entry_id, fields in entries:
+            record = {
+                "stream": key,
+                "stream_id": decode(entry_id),
+                "fields": {decode(k): decode(v) for k, v in fields.items()},
+            }
+            records.append(
+                json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\\n"
+            )
+        payload = "".join(records)
         previous = cursors.get(key)
-        if previous and previous.get("file") == str(path):
+        path = self._path(key, previous)
+        if path.exists() and previous and previous.get("file") == str(path):
             offset = int(previous.get("offset", 0))
             with path.open("r+b") as handle:
                 handle.seek(0, os.SEEK_END)
@@ -93,16 +114,10 @@ class ArchiveWriter:
                     handle.truncate(offset)
                     handle.flush()
                     os.fsync(handle.fileno())
+        if path.exists() and path.stat().st_size + len(payload.encode("utf-8")) > ARCHIVE_MAX_FILE_BYTES:
+            path = path.parent / f"archive-{time.time_ns()}.jsonl"
         with path.open("a", encoding="utf-8") as handle:
-            for entry_id, fields in entries:
-                record = {
-                    "stream": key,
-                    "stream_id": decode(entry_id),
-                    "fields": {decode(k): decode(v) for k, v in fields.items()},
-                }
-                handle.write(
-                    json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
-                )
+            handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
             end_offset = handle.tell()
@@ -112,6 +127,31 @@ class ArchiveWriter:
             "offset": end_offset,
         }
         self.save(cursors)
+        self.prune(cursors)
+
+    def prune(self, cursors: dict[str, dict[str, Any]]) -> None:
+        """Bound archive storage without deleting any stream's active checkpoint file."""
+        active = {
+            str(state.get("file"))
+            for state in cursors.values()
+            if isinstance(state, dict) and state.get("file")
+        }
+        now = time.time()
+        files = sorted(
+            (p for p in self.root.glob("*/*.jsonl") if p.is_file()),
+            key=lambda p: (p.stat().st_mtime, str(p)),
+        )
+        total = sum(path.stat().st_size for path in files)
+        for path in files:
+            if str(path) in active:
+                continue
+            expired = ARCHIVE_RETENTION_SECONDS == 0 or (
+                now - path.stat().st_mtime > ARCHIVE_RETENTION_SECONDS
+            )
+            if expired or total > ARCHIVE_MAX_TOTAL_BYTES:
+                size = path.stat().st_size
+                path.unlink(missing_ok=True)
+                total -= size
 
     def save(self, cursors: dict[str, dict[str, Any]]) -> None:
         tmp = CURSOR_FILE.with_suffix(".tmp")
