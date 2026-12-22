@@ -221,7 +221,6 @@ async def test_clean_websocket_close_uses_reconnect_backoff(monkeypatch):
     assert delays == [1.0]
 
 
-
 @pytest.mark.asyncio
 async def test_multi_symbol_book_sequences_and_snapshot_gates_are_isolated():
     adapter = _BookAdapter(
@@ -265,9 +264,7 @@ async def test_multi_symbol_book_sequences_and_snapshot_gates_are_isolated():
         return event
 
     parser.__name__ = "_parse_book"
-    stream = adapter._stream(
-        ["BTCUSDT", "ETHUSDT"], {"op": "subscribe"}, parser
-    )
+    stream = adapter._stream(["BTCUSDT", "ETHUSDT"], {"op": "subscribe"}, parser)
     events = [await anext(stream) for _ in range(4)]
     await stream.aclose()
 
