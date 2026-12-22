@@ -425,6 +425,27 @@ jobs:
           command_timeout: 100m
           envs: SOAK_TEST_PROFILE
           script_path: scripts/staging_soak_observation.sh
+      - name: Observe active Binance reconnect and book-resync telemetry
+        id: venue_recovery_observation
+        if: steps.staging_observation.outcome == 'success'
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key_path: /tmp/aitos_staging_key
+          command_timeout: 10m
+          script: |
+            set -Eeuo pipefail
+            cd /opt/aitos-staging
+            docker compose exec -T aitos-paper python3 scripts/collect_venue_recovery_evidence.py \
+              --target binance=http://127.0.0.1:8092/health \
+              --expected-venues binance \
+              --duration-seconds 300 --interval-seconds 5 \
+              --minimum-recoveries 0 --minimum-resyncs 0 \
+              --output /tmp/aitos-venue-recovery.json
+            docker cp aitos-paper:/tmp/aitos-venue-recovery.json \
+              "$HOME/aitos-staging-audit/venue-recovery.json"
+
       - name: Capture staging startup diagnostics
         if: always()
         uses: appleboy/ssh-action@v1.2.5
@@ -546,10 +567,14 @@ jobs:
             if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/clickhouse-insert-benchmark.log" aitos-staging-audit/clickhouse-insert-benchmark.log; then
               printf 'ClickHouse benchmark unavailable in this workflow attempt.\n' > aitos-staging-audit/clickhouse-insert-benchmark.log
             fi
+            if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/venue-recovery.json" aitos-staging-audit/venue-recovery.json; then
+              printf '{"status":"NOT_RUN","reason":"active venue recovery observation did not produce evidence"}\n' > aitos-staging-audit/venue-recovery.json
+            fi
           else
             printf 'NOT_RUN: no matching run-scoped audit metadata.\n' > aitos-staging-audit/cpu-profile/RETRIEVAL_FAILED.txt
             printf 'NOT_RUN: no matching run-scoped audit metadata.\n' > aitos-staging-audit/startup-diagnostics.txt
             printf 'NOT_RUN: no matching run-scoped audit metadata.\n' > aitos-staging-audit/clickhouse-insert-benchmark.log
+            printf '{"status":"NOT_RUN","reason":"no matching run-scoped audit metadata"}\n' > aitos-staging-audit/venue-recovery.json
           fi
 
       - name: Print staging audit report
@@ -598,7 +623,7 @@ jobs:
           esac
 
       - name: Roll back staging after failed deployment or validation
-        if: ${{ failure() && steps.deploy_image.outcome != 'skipped' && (steps.deploy_image.outcome == 'failure' || steps.clickhouse_insert_benchmark.outcome == 'failure' || steps.staging_observation.outcome == 'failure' || steps.staging_audit_gate.outcome == 'failure') }}
+        if: ${{ failure() && steps.deploy_image.outcome != 'skipped' && (steps.deploy_image.outcome == 'failure' || steps.clickhouse_insert_benchmark.outcome == 'failure' || steps.staging_observation.outcome == 'failure' || steps.venue_recovery_observation.outcome == 'failure' || steps.staging_audit_gate.outcome == 'failure') }}
         uses: appleboy/ssh-action@v1.2.5
         with:
           host: ${{ secrets.DEPLOY_HOST }}
