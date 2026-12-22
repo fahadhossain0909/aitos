@@ -237,6 +237,7 @@ def test_rolling_window_automatically_reconciles_after_bounded_update_count():
     assert features.cvd == pytest.approx(reference["cvd"], abs=1e-9)
     assert features.vwap == pytest.approx(reference["vwap"], abs=1e-9)
 
+
 def test_exact_duplicate_trade_delivery_is_idempotent():
     _capture, trades = _captured_trades()
     engine = OrderFlowEngine(max_trades=500)
