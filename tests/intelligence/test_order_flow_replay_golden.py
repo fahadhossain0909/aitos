@@ -236,3 +236,60 @@ def test_rolling_window_automatically_reconciles_after_bounded_update_count():
     assert engine._updates_since_reconcile == 2
     assert features.cvd == pytest.approx(reference["cvd"], abs=1e-9)
     assert features.vwap == pytest.approx(reference["vwap"], abs=1e-9)
+
+def test_exact_duplicate_trade_delivery_is_idempotent():
+    _capture, trades = _captured_trades()
+    engine = OrderFlowEngine(max_trades=500)
+    expected = engine.ingest_many(trades)
+    actual = engine.ingest_many([trades[-1], trades[-1]])
+
+    assert actual == expected
+    assert len(engine.trades) == len(trades)
+
+
+def test_conflicting_duplicate_trade_requires_explicit_correction():
+    _capture, trades = _captured_trades()
+    engine = OrderFlowEngine(max_trades=500)
+    engine.ingest_many(trades)
+    conflicting = replace(trades[-1], quantity=trades[-1].quantity * 2)
+
+    with pytest.raises(ValueError, match="conflicting duplicate trade_id"):
+        engine.ingest(conflicting)
+
+
+def test_late_and_out_of_order_trade_batch_replay_is_canonical():
+    _capture, trades = _captured_trades()
+    shuffled = [trades[index] for index in (4, 1, 3, 0, 2, 5, 7, 6, 9, 8, 11, 10)]
+    engine = OrderFlowEngine(max_trades=500)
+
+    replayed = engine.replay(shuffled)
+    reference = _reference_order_flow(trades)
+
+    assert engine.trades == tuple(trades)
+    assert replayed.trade_count == reference["trade_count"]
+    assert replayed.cvd == pytest.approx(reference["cvd"], abs=1e-12)
+    assert replayed.vwap == pytest.approx(reference["vwap"], abs=1e-9)
+    assert replayed.direction == reference["direction"]
+
+
+def test_replay_deduplicates_exact_retransmissions_before_ordering():
+    _capture, trades = _captured_trades()
+    retransmitted = [trades[3], trades[0], trades[3], *trades[1:]]
+    engine = OrderFlowEngine(max_trades=500)
+
+    features = engine.replay(retransmitted)
+    reference = _reference_order_flow(trades)
+
+    assert features.trade_count == len(trades)
+    assert features.cvd == pytest.approx(reference["cvd"], abs=1e-12)
+    assert features.direction == reference["direction"]
+
+
+def test_replay_rejects_conflicting_versions_of_same_trade_id():
+    _capture, trades = _captured_trades()
+    conflicting = replace(trades[4], price=trades[4].price + 0.1)
+    engine = OrderFlowEngine(max_trades=500)
+
+    with pytest.raises(ValueError, match="conflicting duplicate trade_id"):
+        engine.replay([*trades, conflicting])
+
