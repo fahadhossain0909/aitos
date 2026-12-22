@@ -187,7 +187,8 @@ def test_rollback_preflight_allows_stopped_archive_with_matching_immutable_image
     assert "AITOS_ROLLBACK_ARCHIVE_WAS_RUNNING" in workflow
     assert 'if [[ "$ARCHIVE_WAS_RUNNING" == false ]]' in rollback
     assert "docker compose stop redis-stream-archive" in rollback
-    assert '[[ "$archive_state" == exited ]]' in rollback
+    assert '[[ "$ARCHIVE_WAS_RUNNING" == true && "$archive_state" == running ]]' in rollback
+    assert '[[ "$ARCHIVE_WAS_RUNNING" == false && "$archive_state" == exited ]]' in rollback
 
 
 def test_staging_audit_workspace_is_cleared_before_steps_can_be_skipped():
