@@ -184,12 +184,14 @@ def test_archive_retention_can_evict_active_file_without_losing_cursor(
         }
     }
 
+    writer.save(cursors)
     writer.prune(cursors)
 
     assert not active.exists()
-    assert cursors["stream:test"]["id"] == "1-0"
+    recovered = writer.recover(writer.load())
+    assert recovered["stream:test"]["id"] == "1-0"
     writer.append_and_checkpoint(
-        "stream:test", [("2-0", {"v": "next"})], cursors
+        "stream:test", [("2-0", {"v": "next"})], recovered
     )
-    assert cursors["stream:test"]["id"] == "2-0"
-    assert Path(cursors["stream:test"]["file"]).exists()
+    assert recovered["stream:test"]["id"] == "2-0"
+    assert Path(recovered["stream:test"]["file"]).exists()
