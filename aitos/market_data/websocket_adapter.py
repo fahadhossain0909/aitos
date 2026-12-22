@@ -287,7 +287,9 @@ class JsonWebSocketAdapter(CanonicalMarketDataAdapter):
                                 state["sequence_resync_pending"] = any(
                                     bool(value) for value in pending_by_symbol.values()
                                 )
-                                state["last_book_sequence"] = sequence_by_symbol.get(symbol)
+                                state["last_book_sequence"] = sequence_by_symbol.get(
+                                    symbol
+                                )
                             publishable.append(event)
                         if not publishable:
                             continue
