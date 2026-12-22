@@ -383,3 +383,10 @@ The remaining unchecked P0–P6 items below stay open until their code, regressi
 - Order-book overflow remains a distinct recovery policy: buffered depth diffs are discarded only with an ordered reconnect/resnapshot marker before the newest diff, because the incremental sequence is no longer trustworthy.
 - Regression coverage now asserts that a saturated trade queue delivers every event in FIFO order with zero drops, while order-book saturation emits a resnapshot marker and retains only the newest diff.
 - This closes the intentional local trade-queue discard path. It does not prove zero trade loss across a WebSocket disconnect or kernel/library receive-buffer overflow; exchange trade-ID gap detection and recovery remain separate runtime acceptance requirements.
+
+### F-42 — Equal-time AMT trade ordering and OrderFlow replay edge cases
+
+- AMT previously sorted trade inputs by source timestamp only. Exchanges can emit multiple trades with identical millisecond timestamps, so stable-sort behavior could make the opening trade/session state depend on delivery order. AMT now uses `(timestamp, trade_id)` as its canonical order.
+- Added a deterministic regression that shuffles equal-timestamp trades and requires the full AMT context and opening price to remain identical.
+- Expanded captured-trade OrderFlow replay tests for exact duplicate delivery, conflicting duplicate IDs, late/out-of-order batches, retransmission deduplication, and conflicting replay corrections.
+- **Scope limitation:** this closes deterministic ordering cases for AMT and OrderFlow only. It does not close full cross-feature replay equivalence for OFI, footprint, liquidity, ATR, market structure, MTF, direction gates or risk decisions; the P5 acceptance items remain open until those reference comparisons exist on complete aligned trade/book/kline captures.
