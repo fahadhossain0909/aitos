@@ -174,3 +174,37 @@ def test_staging_deployment_is_paper_only_and_uses_simulated_execution():
         "docker compose up -d aitos-paper aitos-learning aitos-storage-maintenance"
         in deploy
     )
+
+
+
+def test_rollback_preflight_allows_stopped_archive_with_matching_immutable_image():
+    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+        encoding="utf-8"
+    )
+    rollback = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
+
+    assert '[[ "$archive_state" == running || "$archive_state" == exited ]]' in workflow
+    assert '[[ "$archive_id" == "$previous_id" ]]' in workflow
+    assert "AITOS_ROLLBACK_ARCHIVE_WAS_RUNNING" in workflow
+    assert 'if [[ "$ARCHIVE_WAS_RUNNING" == false ]]' in rollback
+    assert 'docker compose stop redis-stream-archive' in rollback
+    assert '[[ "$archive_state" == exited ]]' in rollback
+
+
+def test_staging_audit_workspace_is_cleared_before_steps_can_be_skipped():
+    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+        encoding="utf-8"
+    )
+    init = workflow.split("Initialize isolated staging audit workspace", 1)[1].split(
+        "Verify previous immutable rollback target", 1
+    )[0]
+    assert 'rm -rf "$AUDIT_DIR"' in init
+    assert "run_id=$AITOS_AUDIT_RUN_ID" in init
+    assert "run_attempt=$AITOS_AUDIT_RUN_ATTEMPT" in init
+    assert "commit_sha=$AITOS_AUDIT_COMMIT" in init
+
+
+def test_clickhouse_merge_forensics_casts_system_merge_counters_before_sum():
+    audit = (ROOT / "scripts" / "paper_runtime_audit.sh").read_text(encoding="utf-8")
+    assert "sum(toUInt64OrZero(toString(bytes_read_uncompressed)))" in audit
+    assert "sum(toUInt64OrZero(toString(bytes_written_uncompressed)))" in audit
