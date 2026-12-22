@@ -176,7 +176,6 @@ def test_staging_deployment_is_paper_only_and_uses_simulated_execution():
     )
 
 
-
 def test_rollback_preflight_allows_stopped_archive_with_matching_immutable_image():
     workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
         encoding="utf-8"
@@ -187,9 +186,8 @@ def test_rollback_preflight_allows_stopped_archive_with_matching_immutable_image
     assert '[[ "$archive_id" == "$previous_id" ]]' in workflow
     assert "AITOS_ROLLBACK_ARCHIVE_WAS_RUNNING" in workflow
     assert 'if [[ "$ARCHIVE_WAS_RUNNING" == false ]]' in rollback
-    assert 'docker compose stop redis-stream-archive' in rollback
+    assert "docker compose stop redis-stream-archive" in rollback
     assert '[[ "$archive_state" == exited ]]' in rollback
-
 
 def test_staging_audit_workspace_is_cleared_before_steps_can_be_skipped():
     workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
@@ -210,7 +208,6 @@ def test_clickhouse_merge_forensics_casts_system_merge_counters_before_sum():
     assert "sum(toUInt64OrZero(toString(bytes_written_uncompressed)))" in audit
 
 
-
 def test_staging_artifact_retrieval_requires_matching_run_attempt_and_commit():
     workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
         encoding="utf-8"
@@ -222,5 +219,7 @@ def test_staging_artifact_retrieval_requires_matching_run_attempt_and_commit():
     assert 'grep -Fxq "run_attempt=$GITHUB_RUN_ATTEMPT"' in retrieval
     assert 'grep -Fxq "commit_sha=$GITHUB_SHA"' in retrieval
     assert 'if [[ "$metadata_valid" == true ]]; then' in retrieval
-    assert "refusing to retrieve remote files that may belong to an older run" in retrieval
+    assert (
+        "refusing to retrieve remote files that may belong to an older run" in retrieval
+    )
     assert "NOT_RUN: no matching run-scoped audit metadata" in retrieval
