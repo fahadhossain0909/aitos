@@ -226,7 +226,6 @@ def test_staging_artifact_retrieval_requires_matching_run_attempt_and_commit():
     assert "NOT_RUN: no matching run-scoped audit metadata" in retrieval
 
 
-
 def test_staging_workflow_collects_active_binance_recovery_evidence():
     workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
         encoding="utf-8"
