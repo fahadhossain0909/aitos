@@ -535,15 +535,21 @@ jobs:
             printf '99\\n' > aitos-staging-audit/exit_code
             printf 'NOT_RUN: no matching run-scoped audit metadata.\\n' > aitos-staging-audit/soak.txt
           fi
-          if ! scp -r -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/cpu-profile" aitos-staging-audit/; then
-            mkdir -p aitos-staging-audit/cpu-profile
-            printf 'Required CPU profile artifacts were not retrieved.\n' > aitos-staging-audit/cpu-profile/RETRIEVAL_FAILED.txt
-          fi
-          if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/startup-diagnostics.txt" aitos-staging-audit/startup-diagnostics.txt; then
-            printf 'Startup diagnostics unavailable.\n' > aitos-staging-audit/startup-diagnostics.txt
-          fi
-          if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/clickhouse-insert-benchmark.log" aitos-staging-audit/clickhouse-insert-benchmark.log; then
-            printf 'ClickHouse insert-mode benchmark unavailable.\n' > aitos-staging-audit/clickhouse-insert-benchmark.log
+          mkdir -p aitos-staging-audit/cpu-profile
+          if [[ "$metadata_valid" == true ]]; then
+            if ! scp -r -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/cpu-profile" aitos-staging-audit/; then
+              printf 'CPU profile artifacts were not retrieved in this workflow attempt.\\n' > aitos-staging-audit/cpu-profile/RETRIEVAL_FAILED.txt
+            fi
+            if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/startup-diagnostics.txt" aitos-staging-audit/startup-diagnostics.txt; then
+              printf 'Startup diagnostics unavailable in this workflow attempt.\\n' > aitos-staging-audit/startup-diagnostics.txt
+            fi
+            if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/clickhouse-insert-benchmark.log" aitos-staging-audit/clickhouse-insert-benchmark.log; then
+              printf 'ClickHouse benchmark unavailable in this workflow attempt.\\n' > aitos-staging-audit/clickhouse-insert-benchmark.log
+            fi
+          else
+            printf 'NOT_RUN: no matching run-scoped audit metadata.\\n' > aitos-staging-audit/cpu-profile/RETRIEVAL_FAILED.txt
+            printf 'NOT_RUN: no matching run-scoped audit metadata.\\n' > aitos-staging-audit/startup-diagnostics.txt
+            printf 'NOT_RUN: no matching run-scoped audit metadata.\\n' > aitos-staging-audit/clickhouse-insert-benchmark.log
           fi
 
       - name: Print staging audit report
