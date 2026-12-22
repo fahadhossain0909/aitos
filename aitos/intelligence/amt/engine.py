@@ -152,7 +152,7 @@ class AMTEngine:
     ) -> AMTContext:
         ticks = sorted(
             (t for t in trades if t.quantity > 0 and t.price > 0),
-            key=lambda t: t.timestamp,
+            key=lambda t: (t.timestamp, t.trade_id),
         )
         profile = build_volume_profile(ticks, self.tick_size, self.value_area_pct)
         if not ticks:
