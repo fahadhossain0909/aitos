@@ -292,4 +292,3 @@ def test_replay_rejects_conflicting_versions_of_same_trade_id():
 
     with pytest.raises(ValueError, match="conflicting duplicate trade_id"):
         engine.replay([*trades, conflicting])
-

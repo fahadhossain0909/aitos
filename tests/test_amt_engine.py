@@ -99,16 +99,19 @@ def test_amt_analysis_is_deterministic_for_equal_timestamp_trade_order():
         TradeTick("BTCUSDT", 10, 100.0, 1.0, TradeSide.BUY, False, timestamp),
         TradeTick("BTCUSDT", 20, 102.0, 2.0, TradeSide.BUY, False, timestamp),
         TradeTick(
-            "BTCUSDT", 40, 103.0, 1.0, TradeSide.BUY, False,
+            "BTCUSDT",
+            40,
+            103.0,
+            1.0,
+            TradeSide.BUY,
+            False,
             timestamp + timedelta(minutes=2),
         ),
     ]
     engine = AMTEngine(1.0)
-    
-    first = engine.analyze(ticks)
+        first = engine.analyze(ticks)
     second = engine.analyze([ticks[2], ticks[0], ticks[3], ticks[1]])
 
     assert first == second
     assert first.open_price == 100.0
     assert first.profile == second.profile
-
