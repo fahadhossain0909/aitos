@@ -147,7 +147,9 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     if not callable(failure_handler):
                         raise
                     await assert_current_consumer_fence()
-                    await failure_handler(stream_key, group, entry_id, dict(fields), exc)
+                    await failure_handler(
+                        stream_key, group, entry_id, dict(fields), exc
+                    )
                     return
             except Exception as exc:
                 failure_handler = getattr(self, "_handle_failed_event", None)
