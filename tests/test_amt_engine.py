@@ -92,6 +92,7 @@ def test_double_distribution_detection():
         DayType.NORMAL,
     }
 
+
 def test_amt_analysis_is_deterministic_for_equal_timestamp_trade_order():
     timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
     ticks = [
@@ -109,7 +110,7 @@ def test_amt_analysis_is_deterministic_for_equal_timestamp_trade_order():
         ),
     ]
     engine = AMTEngine(1.0)
-        first = engine.analyze(ticks)
+    first = engine.analyze(ticks)
     second = engine.analyze([ticks[2], ticks[0], ticks[3], ticks[1]])
 
     assert first == second
