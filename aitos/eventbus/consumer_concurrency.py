@@ -136,7 +136,26 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
             except AttributeError:
                 from aitos.core.contracts import Event
 
-                event = Event.from_wire(fields)
+                try:
+                    event = Event.from_wire(fields)
+                except Exception as exc:
+                    # A malformed wire entry is still a durable pending event.
+                    # Route it through the same replacement/DLQ-before-ACK
+                    # policy as handler failures instead of crashing the worker
+                    # and reclaiming the same poison entry forever.
+                    failure_handler = getattr(self, "_handle_failed_event", None)
+                    if not callable(failure_handler):
+                        raise
+                    await assert_current_consumer_fence()
+                    await failure_handler(stream_key, group, entry_id, dict(fields), exc)
+                    return
+            except Exception as exc:
+                failure_handler = getattr(self, "_handle_failed_event", None)
+                if not callable(failure_handler):
+                    raise
+                await assert_current_consumer_fence()
+                await failure_handler(stream_key, group, entry_id, dict(fields), exc)
+                return
 
             handler_started = time.perf_counter()
             response = None
