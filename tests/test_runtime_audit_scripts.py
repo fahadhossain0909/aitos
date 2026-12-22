@@ -108,7 +108,6 @@ def test_startup_readiness_logs_http_status_and_unhealthy_modules_without_json_t
     assert "curl -fsS" not in startup
 
 
-
 def test_clickhouse_forensics_casts_string_compatible_counters_before_aggregation():
     script = (ROOT / "scripts" / "clickhouse_runtime_forensics.sh").read_text(
         encoding="utf-8"
