@@ -189,6 +189,7 @@ def test_rollback_preflight_allows_stopped_archive_with_matching_immutable_image
     assert "docker compose stop redis-stream-archive" in rollback
     assert '[[ "$archive_state" == exited ]]' in rollback
 
+
 def test_staging_audit_workspace_is_cleared_before_steps_can_be_skipped():
     workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
         encoding="utf-8"
