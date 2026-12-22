@@ -240,7 +240,6 @@ async def test_pending_reclaim_preserves_cursor_after_transient_redis_error() ->
     assert redis.xautoclaim.await_args.kwargs["start_id"] == "0-100"
 
 
-
 @pytest.mark.asyncio
 async def test_malformed_wire_event_uses_durable_failure_handler(fake_redis):
     install_eventbus_consumer_concurrency(EventBus)
