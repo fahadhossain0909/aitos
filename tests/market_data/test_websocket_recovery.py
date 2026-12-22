@@ -319,9 +319,7 @@ async def test_multi_symbol_book_rejects_delta_until_each_symbol_has_snapshot():
         )
 
     parser.__name__ = "_parse_book"
-    stream = adapter._stream(
-        ["BTCUSDT", "ETHUSDT"], {"op": "subscribe"}, parser
-    )
+    stream = adapter._stream(["BTCUSDT", "ETHUSDT"], {"op": "subscribe"}, parser)
     first = await anext(stream)
     second = await anext(stream)
     await stream.aclose()
