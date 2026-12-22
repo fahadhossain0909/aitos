@@ -510,16 +510,30 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p aitos-staging-audit
-          if scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/report.txt" aitos-staging-audit/report.txt \
-            && scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/exit_code" aitos-staging-audit/exit_code; then
-            test -s aitos-staging-audit/report.txt
-            test -s aitos-staging-audit/exit_code
-          else
-            printf 'Deployment stopped before runtime audit; inspect the SSH deployment step logs.\n' > aitos-staging-audit/report.txt
-            printf '99\n' > aitos-staging-audit/exit_code
+          metadata_valid=false
+          if scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/metadata.env" aitos-staging-audit/metadata.env; then
+            if grep -Fxq "run_id=$GITHUB_RUN_ID" aitos-staging-audit/metadata.env \
+              && grep -Fxq "run_attempt=$GITHUB_RUN_ATTEMPT" aitos-staging-audit/metadata.env \
+              && grep -Fxq "commit_sha=$GITHUB_SHA" aitos-staging-audit/metadata.env; then
+              metadata_valid=true
+            fi
           fi
-          if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/soak.txt" aitos-staging-audit/soak.txt; then
-            printf 'Selected staging validation did not produce a report.\n' > aitos-staging-audit/soak.txt
+          if [[ "$metadata_valid" == true ]]; then
+            if scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/report.txt" aitos-staging-audit/report.txt \
+              && scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/exit_code" aitos-staging-audit/exit_code; then
+              test -s aitos-staging-audit/report.txt
+              test -s aitos-staging-audit/exit_code
+            else
+              printf 'This workflow attempt did not produce a complete runtime audit.\\n' > aitos-staging-audit/report.txt
+              printf '99\\n' > aitos-staging-audit/exit_code
+            fi
+            if ! scp -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/soak.txt" aitos-staging-audit/soak.txt; then
+              printf 'This workflow attempt did not produce a soak report.\\n' > aitos-staging-audit/soak.txt
+            fi
+          else
+            printf 'No matching run-scoped audit metadata; refusing to retrieve remote files that may belong to an older run.\\n' > aitos-staging-audit/report.txt
+            printf '99\\n' > aitos-staging-audit/exit_code
+            printf 'NOT_RUN: no matching run-scoped audit metadata.\\n' > aitos-staging-audit/soak.txt
           fi
           if ! scp -r -i /tmp/aitos_staging_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$DEPLOY_USER@$DEPLOY_HOST:aitos-staging-audit/cpu-profile" aitos-staging-audit/; then
             mkdir -p aitos-staging-audit/cpu-profile
