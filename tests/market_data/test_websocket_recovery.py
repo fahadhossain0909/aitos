@@ -279,6 +279,7 @@ async def test_multi_symbol_book_sequences_and_snapshot_gates_are_isolated():
     ]
     evidence = adapter.forensics_snapshot()["streams"]["_parse_book"]
     assert evidence["sequence_resync_pending"] is False
+    assert evidence["sequence_resync_after_reconnect_successes"] == 0
     assert evidence["last_book_sequence_by_symbol"] == {
         "BTCUSDT": 11,
         "ETHUSDT": 6,
