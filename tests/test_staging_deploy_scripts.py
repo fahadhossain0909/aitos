@@ -208,3 +208,19 @@ def test_clickhouse_merge_forensics_casts_system_merge_counters_before_sum():
     audit = (ROOT / "scripts" / "paper_runtime_audit.sh").read_text(encoding="utf-8")
     assert "sum(toUInt64OrZero(toString(bytes_read_uncompressed)))" in audit
     assert "sum(toUInt64OrZero(toString(bytes_written_uncompressed)))" in audit
+
+
+
+def test_staging_artifact_retrieval_requires_matching_run_attempt_and_commit():
+    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
+        encoding="utf-8"
+    )
+    retrieval = workflow.split("Retrieve staging audit report", 1)[1].split(
+        "Print staging audit report", 1
+    )[0]
+    assert 'grep -Fxq "run_id=$GITHUB_RUN_ID"' in retrieval
+    assert 'grep -Fxq "run_attempt=$GITHUB_RUN_ATTEMPT"' in retrieval
+    assert 'grep -Fxq "commit_sha=$GITHUB_SHA"' in retrieval
+    assert 'if [[ "$metadata_valid" == true ]]; then' in retrieval
+    assert "refusing to retrieve remote files that may belong to an older run" in retrieval
+    assert "NOT_RUN: no matching run-scoped audit metadata" in retrieval
