@@ -102,8 +102,12 @@ while (( SECONDS < deadline )); do
   learning_health="$(docker inspect --format '{{.State.Health.Status}}' aitos-learning 2>/dev/null || true)"
   maintenance_state="$(docker inspect --format '{{.State.Status}}' aitos-storage-maintenance 2>/dev/null || true)"
   archive_state="$(docker inspect --format '{{.State.Status}}' aitos-redis-stream-archive 2>/dev/null || true)"
-  archive_ready=true
-  [[ "$ARCHIVE_WAS_RUNNING" == true || "$archive_state" == exited ]] || archive_ready=false
+  archive_ready=false
+  if [[ "$ARCHIVE_WAS_RUNNING" == true && "$archive_state" == running ]]; then
+    archive_ready=true
+  elif [[ "$ARCHIVE_WAS_RUNNING" == false && "$archive_state" == exited ]]; then
+    archive_ready=true
+  fi
   if [[ "$redis_health" == healthy && "$clickhouse_health" == healthy && "$neo4j_health" == healthy && "$paper_health" == healthy && "$learning_health" == healthy && "$maintenance_state" == running && "$archive_ready" == true ]]; then
     process_live=true
     echo "Rollback image identity and process liveness restored."
