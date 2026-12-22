@@ -145,13 +145,15 @@ class ArchiveWriter:
         self.prune(cursors)
 
     def prune(self, cursors: dict[str, dict[str, Any]]) -> None:
-        """Bound archive storage without deleting any stream's active checkpoint file."""
+        """Bound archive storage while retaining durable stream IDs in cursors."""
         now = time.time()
         files = sorted(
             (p for p in self.root.glob("*/*.jsonl") if p.is_file()),
             key=lambda p: (p.stat().st_mtime, str(p)),
         )
         total = sum(path.stat().st_size for path in files)
+        removed_bytes = 0
+        removed_files = 0
         for path in files:
             expired = ARCHIVE_RETENTION_SECONDS == 0 or (
                 now - path.stat().st_mtime > ARCHIVE_RETENTION_SECONDS
@@ -163,6 +165,15 @@ class ArchiveWriter:
                 size = path.stat().st_size
                 path.unlink(missing_ok=True)
                 total -= size
+                removed_bytes += size
+                removed_files += 1
+        if removed_files:
+            print(
+                "Redis archive retention evicted "
+                f"{removed_files} file(s), {removed_bytes} bytes; "
+                f"{total} bytes remain",
+                flush=True,
+            )
 
     def save(self, cursors: dict[str, dict[str, Any]]) -> None:
         tmp = CURSOR_FILE.with_suffix(".tmp")
