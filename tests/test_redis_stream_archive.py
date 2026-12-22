@@ -164,7 +164,7 @@ def test_archive_rotates_files_and_prunes_only_inactive_segments(
     assert writer.load()["stream:test"]["file"] == str(second_path)
 
 
-def test_archive_retention_never_deletes_active_checkpoint_files(
+def test_archive_retention_can_evict_active_file_without_losing_cursor(
     tmp_path: Path, monkeypatch
 ) -> None:
     monkeypatch.setattr(archive, "ROOT", tmp_path)
@@ -176,11 +176,18 @@ def test_archive_retention_never_deletes_active_checkpoint_files(
     active = tmp_path / "test" / "archive.jsonl"
     active.parent.mkdir()
     active.write_text('{"stream_id":"1-0"}\\n', encoding="utf-8")
-    stale = tmp_path / "test" / "archive-old.jsonl"
-    stale.write_text("old" * 1000, encoding="utf-8")
-    cursors = {"stream:test": {"id": "1-0", "file": str(active), "offset": active.stat().st_size}}
+    cursors = {
+        "stream:test": {
+            "id": "1-0",
+            "file": str(active),
+            "offset": active.stat().st_size,
+        }
+    }
 
     writer.prune(cursors)
 
-    assert active.exists()
-    assert not stale.exists()
+    assert not active.exists()
+    assert cursors["stream:test"]["id"] == "1-0"
+    writer.append_and_checkpoint("stream:test", [("2-0", {"v": "next"})], cursors)
+    assert cursors["stream:test"]["id"] == "2-0"
+    assert Path(cursors["stream:test"]["file"]).exists()
