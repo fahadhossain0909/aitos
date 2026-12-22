@@ -169,7 +169,7 @@ def test_collector_blocks_missing_recovery_and_resync_evidence(monkeypatch):
     )
 
     assert report["complete"] is False
-    assert len(report["blockers"]) == 6
+    assert len(report["blockers"]) == 8
     assert all(
         report["summaries"][venue]["samples"] == 1 for venue in report["targets"]
     )
