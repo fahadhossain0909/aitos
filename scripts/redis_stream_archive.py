@@ -96,7 +96,7 @@ class ArchiveWriter:
                 "fields": {decode(k): decode(v) for k, v in fields.items()},
             }
             records.append(
-                json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\\n"
+                json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
             )
         payload = "".join(records)
         previous = cursors.get(key)
