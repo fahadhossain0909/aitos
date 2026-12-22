@@ -305,7 +305,7 @@ jobs:
               echo "::error::Archive rollback image identity mismatch: actual=$archive_id expected=$previous_id."
               exit 1
             }
-            printf 'AITOS_ROLLBACK_ARCHIVE_WAS_RUNNING=%s\\n' "$([[ "$archive_state" == running ]] && echo true || echo false)" > "$HOME/.aitos-staging-previous-service-state"
+            printf 'AITOS_ROLLBACK_ARCHIVE_WAS_RUNNING=%s\n' "$([[ "$archive_state" == running ]] && echo true || echo false)" > "$HOME/.aitos-staging-previous-service-state"
             chmod 600 "$HOME/.aitos-staging-previous-service-state"
             for container in aitos-learning aitos-redis aitos-clickhouse aitos-neo4j; do
               health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container" 2>/dev/null || echo missing)"
