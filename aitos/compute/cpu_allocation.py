@@ -120,9 +120,7 @@ def allocate_cpu_capacity(
     if requested_scanner_workers > MAX_SCANNER_WORKERS and (
         max_scanner_workers > MAX_SCANNER_WORKERS
     ):
-        raise ValueError(
-            f"max_scanner_workers must not exceed {MAX_SCANNER_WORKERS}"
-        )
+        raise ValueError(f"max_scanner_workers must not exceed {MAX_SCANNER_WORKERS}")
 
     effective = float(resources.effective_cpus)
     loop_reserved = _loop_reserved_cpus(effective)

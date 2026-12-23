@@ -43,7 +43,9 @@ def test_allocation_scales_across_supported_cpu_configurations(
     assert allocation.scanner_workers == expected_scanner
     assert allocation.background_workers == expected_background
     # The event loop always keeps its reserve.
-    assert allocation.compute_cpus == pytest.approx(max(0.0, cpus - allocation.loop_reserved_cpus))
+    assert allocation.compute_cpus == pytest.approx(
+        max(0.0, cpus - allocation.loop_reserved_cpus)
+    )
     assert allocation.scanner_workers + allocation.background_workers <= max(
         1, int(allocation.compute_cpus)
     )
@@ -64,11 +66,15 @@ def test_allocation_caps_scanner_by_effective_quota_not_host():
 
 def test_allocation_honors_requested_workers_up_to_available_cores():
     assert (
-        allocate_cpu_capacity(_resources(4.0), requested_scanner_workers=4).scanner_workers
+        allocate_cpu_capacity(
+            _resources(4.0), requested_scanner_workers=4
+        ).scanner_workers
         == 3
     )
     assert (
-        allocate_cpu_capacity(_resources(8.0), requested_scanner_workers=4).scanner_workers
+        allocate_cpu_capacity(
+            _resources(8.0), requested_scanner_workers=4
+        ).scanner_workers
         == 4
     )
 

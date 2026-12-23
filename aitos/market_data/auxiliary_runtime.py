@@ -142,8 +142,7 @@ class BinanceAuxiliaryMarketDataRuntime:
                             self._ticker_handler_errors += 1
                         if (
                             self._ticker_publish_symbols is not None
-                            and event.symbol.upper()
-                            not in self._ticker_publish_symbols
+                            and event.symbol.upper() not in self._ticker_publish_symbols
                         ):
                             self._ticker_skipped_publish += 1
                             continue

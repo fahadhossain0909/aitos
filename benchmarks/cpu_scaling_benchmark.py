@@ -89,9 +89,7 @@ async def measure(mode: str, tasks: int, repeats: int, klines, trades) -> dict:
             for _ in range(tasks):
                 _busy_kernel()
         elif mode == "kernel-pool":
-            await asyncio.gather(
-                *(_run_kernel() for _ in range(tasks))
-            )
+            await asyncio.gather(*(_run_kernel() for _ in range(tasks)))
         else:
             await asyncio.gather(
                 *(
@@ -113,10 +111,14 @@ async def measure(mode: str, tasks: int, repeats: int, klines, trades) -> dict:
         "p50_ms": round(statistics.median(ordered), 2),
         "p95_ms": round(ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))], 2),
         "max_ms": round(ordered[-1], 2),
-        "throughput_tasks_per_s": round(tasks / (statistics.median(ordered) / 1000.0), 2),
-        "loop_lag_p95_ms": round(ordered_lag[int(len(ordered_lag) * 0.95) - 1], 2)
-        if len(ordered_lag) > 1
-        else round(ordered_lag[0], 2),
+        "throughput_tasks_per_s": round(
+            tasks / (statistics.median(ordered) / 1000.0), 2
+        ),
+        "loop_lag_p95_ms": (
+            round(ordered_lag[int(len(ordered_lag) * 0.95) - 1], 2)
+            if len(ordered_lag) > 1
+            else round(ordered_lag[0], 2)
+        ),
         "loop_lag_max_ms": round(ordered_lag[-1], 2),
     }
 

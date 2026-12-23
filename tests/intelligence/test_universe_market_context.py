@@ -144,9 +144,7 @@ class PipelineFakeRedis(FakeRedis):
 @pytest.mark.asyncio
 async def test_started_flush_loop_batches_ticker_updates_into_one_pipeline():
     redis = PipelineFakeRedis()
-    service = UniverseMarketContext(
-        redis, flush_interval_seconds=0.05, ttl_seconds=30
-    )
+    service = UniverseMarketContext(redis, flush_interval_seconds=0.05, ttl_seconds=30)
     await service.start()
     now = datetime.now(timezone.utc)
     try:

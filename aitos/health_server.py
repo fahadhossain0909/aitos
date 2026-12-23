@@ -857,9 +857,7 @@ class HealthServer:
         with self._snapshot_lock:
             cached = self._metrics_cache.get(True)
             if cached is not None and now - cached[0] < METRICS_CACHE_TTL_SECONDS:
-                return web.Response(
-                    text=cached[1], content_type="text/plain"
-                )
+                return web.Response(text=cached[1], content_type="text/plain")
         text = self._metrics_text(include_data_flow=True)
         with self._snapshot_lock:
             self._metrics_cache[True] = (now, text)
