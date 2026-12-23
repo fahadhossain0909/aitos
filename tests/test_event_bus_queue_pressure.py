@@ -182,5 +182,47 @@ async def test_queue_pressure_snapshot_reports_unread_and_pending_counts(monkeyp
         "pending_count_exact": True,
         "oldest_unread_age_seconds": 3.5,
         "oldest_pending_idle_seconds": 12.5,
+        "oldest_available_age_seconds": 3.5,
         "max_age_seconds": 12.5,
+        # The oldest remaining entry is newer than the group cursor: the
+        # capped stream discarded entries this group had not delivered.
+        "trimmed_ahead_groups": 1,
+        "trimmed_streams": ["stream:market.trade.BTCUSDT"],
     }
+
+
+@pytest.mark.asyncio
+async def test_queue_pressure_snapshot_does_not_flag_trim_when_group_is_caught_up(
+    monkeypatch,
+):
+    from aitos.eventbus import redis_bus
+
+    monkeypatch.setattr(redis_bus.time, "time", lambda: 1_800_000_000.0)
+
+    class CaughtUpRedis(PendingRedis):
+        async def xinfo_groups(self, stream):
+            return [
+                {
+                    "name": "scanner",
+                    "lag": 0,
+                    "last-delivered-id": "1799999996600-0",
+                }
+            ]
+
+        async def xpending(self, stream, group):
+            return {"pending": 0}
+
+        async def xrange(self, stream, *, min, max, count):
+            return [(f"{1_799_999_996_500}-0", {b"payload": b"entry"})]
+
+    bus = EventBus(CaughtUpRedis(idle_ms=0))
+    bus._known_topics.add("market.trade.BTCUSDT")
+    bus._subscriptions = [
+        SimpleNamespace(topic_pattern="market.trade.*", group="scanner")
+    ]
+
+    pressure = await bus.queue_pressure_snapshot()
+
+    assert pressure["trimmed_ahead_groups"] == 0
+    assert pressure["trimmed_streams"] == []
+    assert pressure["oldest_available_age_seconds"] == 3.5

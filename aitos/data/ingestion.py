@@ -330,7 +330,17 @@ class DataIngestionService(_LegacyDataIngestionService):
                 self._universe_market_context = UniverseMarketContext(
                     getattr(self._event_bus, "_redis", None)
                 )
-            await self._universe_market_context.start(MarketDataBus(self._event_bus))
+            # The universe context is hot state, not history: feed it
+            # in-process from the all-market ticker frame instead of making
+            # every ticker a Redis stream event with its own round-trip.
+            await self._universe_market_context.start()
+            if self._auxiliary_runtime is not None:
+                self._auxiliary_runtime.set_ticker_snapshot_handler(
+                    self._universe_market_context.on_ticker
+                )
+                self._auxiliary_runtime.set_ticker_publish_symbols(
+                    DEEP_HISTORICAL_SYMBOLS
+                )
             self._universe_context_started = True
             if self._scanner is not None:
                 self._scanner._aitos_universe_market_context = (

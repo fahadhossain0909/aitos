@@ -430,19 +430,25 @@ class CanonicalMarketDataPersistenceSink:
         versioned_writer = getattr(
             self._repository, "save_market_event_versioned", None
         )
+        writes = []
+        expected_versioned = False
         if versioned_batch_writer is not None:
-            await self._record_table_write(
-                "market_event_versions", versioned_batch_writer, events
+            writes.append(
+                self._record_table_write(
+                    "market_event_versions", versioned_batch_writer, events
+                )
             )
-            self._versioned_events += len(events)
+            expected_versioned = True
         elif versioned_writer is not None and len(events) == 1:
             # Compatibility is safe only for a singleton. Falling back to one
             # INSERT per event inside a multi-event batch recreates the
             # ClickHouse N+1 write amplification seen in staging.
-            await self._record_table_write(
-                "market_event_versions", versioned_writer, events[0]
+            writes.append(
+                self._record_table_write(
+                    "market_event_versions", versioned_writer, events[0]
+                )
             )
-            self._versioned_events += 1
+            expected_versioned = True
         elif self._canonical_only or versioned_writer is not None:
             raise RuntimeError(
                 "versioned market-event persistence requires the bulk "
@@ -456,26 +462,30 @@ class CanonicalMarketDataPersistenceSink:
         else:
             trades = grouped.get(MarketEventType.TRADE, [])
         if trades:
-            await self._record_table_write(
-                "trade_ticks",
-                self._repository.save_trade_ticks,
-                [TradeTick.from_dict(dict(event.payload)) for event in trades],
+            writes.append(
+                self._record_table_write(
+                    "trade_ticks",
+                    self._repository.save_trade_ticks,
+                    [TradeTick.from_dict(dict(event.payload)) for event in trades],
+                )
             )
 
         if not self._canonical_only:
             deltas = grouped.get(MarketEventType.BOOK_DELTA, [])
         if deltas:
-            await self._record_table_write(
-                "depth_events",
-                self._repository.save_depth_events,
-                [
-                    {
-                        "symbol": event.symbol,
-                        "event_time": event.event_time,
-                        "payload": dict(event.payload),
-                    }
-                    for event in deltas
-                ],
+            writes.append(
+                self._record_table_write(
+                    "depth_events",
+                    self._repository.save_depth_events,
+                    [
+                        {
+                            "symbol": event.symbol,
+                            "event_time": event.event_time,
+                            "payload": dict(event.payload),
+                        }
+                        for event in deltas
+                    ],
+                )
             )
 
         if not self._canonical_only:
@@ -494,11 +504,24 @@ class CanonicalMarketDataPersistenceSink:
                         asks=snapshot.asks[: self._historical_orderbook_levels],
                     )
                 )
-            await self._record_table_write(
-                "order_book_snapshots",
-                self._repository.save_order_book_snapshots,
-                snapshots,
+            writes.append(
+                self._record_table_write(
+                    "order_book_snapshots",
+                    self._repository.save_order_book_snapshots,
+                    snapshots,
+                )
             )
+
+        if writes:
+            # Independent tables have independent insert locks; serialize only
+            # per table, not the whole batch. Every write must finish before
+            # the completion futures are resolved (ACK after durability).
+            results = await asyncio.gather(*writes, return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+        if expected_versioned:
+            self._versioned_events += len(events)
 
         try:
             from aitos.forensics.data_flow_hooks import (
@@ -527,11 +550,12 @@ class CanonicalMarketDataPersistenceSink:
                     latency_ms=latency_ms,
                     extra={"phase": "persisted", "event_type": event.event_type.value},
                 )
-                set_queue(
-                    PipelineStage.PERSISTENCE.value,
-                    depth=self._pending_queue_depth(),
-                    symbol=event.symbol,
-                )
+            # Queue depth is a batch-level gauge; recording it once avoids a
+            # registry lock per persisted event.
+            set_queue(
+                PipelineStage.PERSISTENCE.value,
+                depth=self._pending_queue_depth(),
+            )
         except Exception:
             # Observability must not turn successful persistence into a failure.
             pass

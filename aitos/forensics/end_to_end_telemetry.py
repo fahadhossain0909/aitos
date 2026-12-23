@@ -209,12 +209,21 @@ async def _watchdog(eventbus: Any) -> None:
         eventbus._e2e_loop_lag_ms = lag
         eventbus._e2e_loop_lag_max_ms = max(eventbus._e2e_loop_lag_max_ms, lag)
         if lag >= 100:
-            from aitos.logging_setup import get_logger
+            from aitos.logging_setup import IntervalLogGate, get_logger
 
-            get_logger("aitos.forensics.e2e").warning(
-                "event-loop scheduling lag",
-                extra={"aitos_extra": {"lag_ms": round(lag, 3)}},
-            )
+            gate = getattr(eventbus, "_e2e_lag_log_gate", None)
+            if gate is None:
+                gate = IntervalLogGate(5.0)
+                eventbus._e2e_lag_log_gate = gate
+            allowed, suppressed = gate.allow()
+            if allowed:
+                extra = {"lag_ms": round(lag, 3)}
+                if suppressed:
+                    extra["suppressed_since_last"] = suppressed
+                get_logger("aitos.forensics.e2e").warning(
+                    "event-loop scheduling lag",
+                    extra={"aitos_extra": extra},
+                )
 
 
 def _install_parser_wrappers() -> None:

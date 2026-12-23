@@ -34,6 +34,10 @@ CONSUMER_BLOCK_MS = 100
 CONSUMER_BATCH_SIZE = 100
 PENDING_RECLAIM_IDLE_MS = 15_000
 PENDING_RECLAIM_BATCH_SIZE = 100
+# Pressure sampling runs XINFO/XRANGE/XPENDING per group on the trading loop.
+# Callers (scanner admission) sample far more often than backlog meaningfully
+# changes, so serve a short-lived copy instead of re-querying Redis each time.
+QUEUE_LAG_CACHE_SECONDS = 2.0
 # Bound recovery work to two XAUTOCLAIM round-trips per consumer cycle. The
 # saved cursor resumes on the next cycle, so large PELs still drain fairly while
 # a transient Redis stall cannot monopolize the loop with a 1,000-entry sweep.
@@ -62,6 +66,30 @@ STREAM_MAXLEN_DEFAULTS = {
 
 def _stream_key(topic: str) -> str:
     return f"stream:{topic}"
+
+
+def _stream_id_text(value: Any) -> str:
+    return value.decode() if isinstance(value, (bytes, bytearray)) else str(value)
+
+
+def _stream_id_ms(entry_id: str) -> int:
+    try:
+        return int(entry_id.split("-", 1)[0])
+    except (TypeError, ValueError):
+        return 0
+
+
+def _stream_id_gt(left: str, right: str) -> bool:
+    """Compare Redis stream IDs (ms-seq) numerically, not lexically."""
+
+    def _parts(value: str) -> tuple[int, int]:
+        ms, _, seq = str(value).partition("-")
+        try:
+            return int(ms), int(seq or 0)
+        except ValueError:
+            return 0, 0
+
+    return _parts(left) > _parts(right)
 
 
 def _normalize_fields(fields: dict[Any, Any]) -> dict[str, Any]:
@@ -267,6 +295,11 @@ class EventBus(AITOSModule):
             or max_groups < 1
         ):
             raise ValueError("max_groups must be a positive integer")
+        cached = getattr(self, "_queue_lag_cache", None)
+        if cached is not None:
+            cached_at, cached_value = cached
+            if time.monotonic() - cached_at < QUEUE_LAG_CACHE_SECONDS:
+                return cached_value
         pairs: set[tuple[str, str]] = set()
         for subscription in self._subscriptions:
             for topic in self._known_topics:
@@ -355,7 +388,9 @@ class EventBus(AITOSModule):
                     },
                 )
                 return None
-        return max(0, max_age_ms) / 1000.0 if observed_groups else None
+        result = max(0, max_age_ms) / 1000.0 if observed_groups else None
+        self._queue_lag_cache = (time.monotonic(), result)
+        return result
 
     async def queue_pressure_snapshot(
         self, *, max_groups: int = 8
@@ -387,6 +422,9 @@ class EventBus(AITOSModule):
         pending_count_exact = True
         oldest_unread_ms = 0
         oldest_pending_idle_ms = 0
+        oldest_available_ms = 0
+        trimmed_ahead_groups = 0
+        trimmed_streams: list[str] = []
         for stream_key, group in pairs:
             try:
                 groups = await self._redis.xinfo_groups(stream_key)
@@ -410,23 +448,33 @@ class EventBus(AITOSModule):
                 last_id = group_info.get(
                     "last-delivered-id", group_info.get(b"last-delivered-id")
                 )
-                if lag is not None and int(lag) > 0 and last_id is not None:
-                    last_id_text = (
-                        last_id.decode() if isinstance(last_id, bytes) else str(last_id)
+                # A capped stream trims oldest entries regardless of consumer
+                # progress. When the oldest remaining entry is newer than the
+                # group cursor, unread data was silently discarded and ``lag``
+                # alone would understate the loss.
+                first = await self._redis.xrange(stream_key, min="-", max="+", count=1)
+                if first:
+                    first_id_text = _stream_id_text(first[0][0])
+                    oldest_available_ms = max(
+                        oldest_available_ms,
+                        now_ms - _stream_id_ms(first_id_text),
                     )
+                    if last_id is not None and _stream_id_gt(
+                        first_id_text, _stream_id_text(last_id)
+                    ):
+                        trimmed_ahead_groups += 1
+                        if stream_key not in trimmed_streams:
+                            trimmed_streams.append(stream_key)
+                if lag is not None and int(lag) > 0 and last_id is not None:
+                    last_id_text = _stream_id_text(last_id)
                     unread = await self._redis.xrange(
                         stream_key, min=f"({last_id_text}", max="+", count=1
                     )
                     if unread:
-                        entry_id = unread[0][0]
-                        entry_id_text = (
-                            entry_id.decode()
-                            if isinstance(entry_id, bytes)
-                            else str(entry_id)
-                        )
+                        entry_id_text = _stream_id_text(unread[0][0])
                         oldest_unread_ms = max(
                             oldest_unread_ms,
-                            now_ms - int(entry_id_text.split("-", 1)[0]),
+                            now_ms - _stream_id_ms(entry_id_text),
                         )
 
                 summary_fn = getattr(self._redis, "xpending", None)
@@ -477,7 +525,12 @@ class EventBus(AITOSModule):
             "pending_count_exact": pending_count_exact,
             "oldest_unread_age_seconds": round(oldest_unread_ms / 1000.0, 3),
             "oldest_pending_idle_seconds": round(oldest_pending_idle_ms / 1000.0, 3),
+            "oldest_available_age_seconds": round(oldest_available_ms / 1000.0, 3),
             "max_age_seconds": round(max_age_ms / 1000.0, 3),
+            # Non-zero means a capped stream discarded entries a group had
+            # not delivered yet: lag is no longer a truthful backlog bound.
+            "trimmed_ahead_groups": trimmed_ahead_groups,
+            "trimmed_streams": sorted(trimmed_streams)[:8],
         }
 
     async def unsubscribe(

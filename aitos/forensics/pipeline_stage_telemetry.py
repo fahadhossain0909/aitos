@@ -218,9 +218,20 @@ class _WSReceiveProxy:
         recent.append(sample)
         _logger().debug("market-data websocket receive", extra={"aitos_extra": sample})
         if source_age_ms is not None and source_age_ms >= 1000:
-            _logger().warning(
-                "market-data websocket receive lag", extra={"aitos_extra": sample}
-            )
+            gate = getattr(self._adapter, "_ws_lag_log_gate", None)
+            if gate is None:
+                from aitos.logging_setup import IntervalLogGate
+
+                gate = IntervalLogGate(5.0)
+                self._adapter._ws_lag_log_gate = gate
+            allowed, suppressed = gate.allow(stream)
+            if allowed:
+                if suppressed:
+                    sample = {**sample, "suppressed_since_last": suppressed}
+                _logger().warning(
+                    "market-data websocket receive lag",
+                    extra={"aitos_extra": sample},
+                )
         return message
 
     async def recv(self, *args: Any, **kwargs: Any) -> Any:
