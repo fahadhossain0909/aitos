@@ -35,7 +35,9 @@ class UniverseMarketContext:
         self.ttl_seconds = max(5, ttl_seconds)
         self.max_symbols = max(50, max_symbols)
         self._memory: OrderedDict[str, dict[str, Any]] = OrderedDict()
-        self._pending: OrderedDict[str, str] = OrderedDict()
+        # Rows stay as dicts until flush: JSON serialization is a flush-time
+        # cost, not a per-ticker cost on the market-data hot path.
+        self._pending: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._max_pending_fields = max(64, int(max_pending_fields))
         self._flush_interval = max(0.1, float(flush_interval_seconds))
         self._flush_task: asyncio.Task | None = None
@@ -119,7 +121,7 @@ class UniverseMarketContext:
         while len(self._memory) > self.max_symbols:
             self._memory.popitem(last=False)
         if self.redis is not None:
-            self._pending[symbol] = json.dumps(row, separators=(",", ":"))
+            self._pending[symbol] = row
             while len(self._pending) > self._max_pending_fields:
                 self._pending.popitem(last=False)
                 self.metrics["pending_dropped"] += 1
@@ -146,14 +148,22 @@ class UniverseMarketContext:
             )
             if callable(pipeline_factory):
                 pipe = pipeline_factory(transaction=False)
-                pipe.hset(KEY, mapping=fields)
+                pipe.hset(
+                    KEY,
+                    mapping={
+                        field: json.dumps(value, separators=(",", ":"))
+                        for field, value in fields.items()
+                    },
+                )
                 if refresh_ttl:
                     self._last_redis_expire_at = now_monotonic
                     pipe.expire(KEY, self.ttl_seconds)
                 await pipe.execute()
             else:
                 for field, value in fields.items():
-                    await self.redis.hset(KEY, field, value)
+                    await self.redis.hset(
+                        KEY, field, json.dumps(value, separators=(",", ":"))
+                    )
                 if refresh_ttl:
                     self._last_redis_expire_at = now_monotonic
                     await self.redis.expire(KEY, self.ttl_seconds)

@@ -31,6 +31,10 @@ SENSITIVE_KEYS = {
 
 _LISTENER: QueueListener | None = None
 _LISTENER_ATEXIT_REGISTERED = False
+# A stalled stdout/Docker pipe must not let LogRecords (including exception
+# frames) grow without bound in the listener queue.
+LOG_QUEUE_MAXSIZE = 100_000
+_DROPPED_LOG_RECORDS = [0]
 
 
 def _safe_context(context: dict[str, Any]) -> dict[str, Any]:
@@ -65,6 +69,17 @@ class _PassThroughQueueHandler(QueueHandler):
 
     def prepare(self, record: logging.LogRecord) -> logging.LogRecord:
         return record
+
+    def enqueue(self, record: logging.LogRecord) -> None:
+        try:
+            self.queue.put_nowait(record)
+        except queue.Full:
+            _DROPPED_LOG_RECORDS[0] += 1
+
+
+def dropped_log_records() -> int:
+    """Count of records dropped because the log queue was saturated."""
+    return _DROPPED_LOG_RECORDS[0]
 
 
 def _stop_listener() -> None:
@@ -110,7 +125,7 @@ def configure_logging(level: str = "INFO") -> None:
             pass
     console = logging.StreamHandler(sys.stdout)
     console.setFormatter(JSONFormatter())
-    log_queue: queue.SimpleQueue = queue.SimpleQueue()
+    log_queue: queue.Queue = queue.Queue(maxsize=LOG_QUEUE_MAXSIZE)
     root.addHandler(_PassThroughQueueHandler(log_queue))
     listener = QueueListener(log_queue, console, respect_handler_level=True)
     listener.start()

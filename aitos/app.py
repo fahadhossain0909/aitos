@@ -292,6 +292,10 @@ async def build_system(
         world_intelligence_provider=world_intelligence_provider,
     )
     adaptive_compute = create_adaptive_compute_runtime(tuning)
+    from aitos.intelligence.scanner_cpu import resolve_cpu_allocation
+
+    cpu_allocation = resolve_cpu_allocation()
+    scanner._aitos_cpu_allocation = cpu_allocation
     if adaptive_compute is not None:
         scanner._aitos_adaptive_compute_runtime = adaptive_compute
         scanner._aitos_symbol_telemetry_collector = SymbolTelemetryCollector(
@@ -306,7 +310,7 @@ async def build_system(
             max(1, int(tuning.analysis.lightweight_concurrency)),
             initial_limit=min(
                 max(1, int(tuning.analysis.lightweight_concurrency)),
-                adaptive_compute.budget.cpu_workers,
+                cpu_allocation.scanner_workers,
             ),
         )
         # Optional background work is independently admitted; it never shares
@@ -315,7 +319,7 @@ async def build_system(
             max(1, int(tuning.hardware.max_background_tasks)),
             initial_limit=min(
                 max(1, int(tuning.hardware.max_background_tasks)),
-                adaptive_compute.budget.background_task_limit,
+                cpu_allocation.background_workers,
             ),
         )
         scanner._aitos_protected_symbols = {scanner._reference_symbol}
@@ -327,6 +331,7 @@ async def build_system(
                     "memory_limit_mb": adaptive_compute.resources.memory_limit_mb,
                     "memory_budget_mb": adaptive_compute.budget.memory_budget_mb,
                     "cpu_workers": adaptive_compute.budget.cpu_workers,
+                    "cpu_allocation": cpu_allocation.health_snapshot(),
                     "cpu_capacity_units": adaptive_compute.budget.cpu_capacity_units,
                     "telemetry_window_seconds": 60,
                 }

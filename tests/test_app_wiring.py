@@ -796,7 +796,10 @@ async def test_build_system_wires_adaptive_concurrency_gate(event_bus, monkeypat
     assert background_gate.max_concurrency == max(
         1, int(components.scanner._tuning.hardware.max_background_tasks)
     )
+    from aitos.intelligence.scanner_cpu import resolve_cpu_allocation
+
+    allocation = resolve_cpu_allocation()
     assert (await background_gate.snapshot()).limit == min(
-        background_gate.max_concurrency, 1
+        background_gate.max_concurrency, allocation.background_workers
     )
     assert components.scanner._aitos_adaptive_compute_runtime is adaptive_runtime

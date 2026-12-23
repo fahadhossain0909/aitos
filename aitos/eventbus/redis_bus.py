@@ -172,6 +172,7 @@ class EventBus(AITOSModule):
         self._last_error: str | None = None
         self._known_topics: set[str] = set()
         self._ensured_groups: set[tuple[str, str]] = set()
+        self._trimmed_unread_detected = 0
         self._pending_reclaim_cursors: dict[tuple[str, str, str], str] = {}
         self._subscriptions: list[Subscription] = []
         self._pending_replies: dict[str, asyncio.Future] = {}
@@ -213,12 +214,24 @@ class EventBus(AITOSModule):
 
     async def health_check(self) -> HealthStatus:
         start = time.monotonic()
+        persistence: dict[str, Any] = {"available": False, "error_type": "NotSampled"}
         try:
             await asyncio.wait_for(
                 self._redis.ping(), timeout=REDIS_HEALTH_PING_TIMEOUT_SECONDS
             )
             latency_ms = (time.monotonic() - start) * 1000
             status = ModuleStatus.HEALTHY
+            persistence = await self._redis_persistence_snapshot()
+            if persistence.get("error"):
+                # AOF/RDB failures block writes (MISCONF) while PING still
+                # succeeds. Surface them as degradation instead of a healthy bus.
+                status = ModuleStatus.DEGRADED
+                self._last_error = (
+                    "redis persistence error: "
+                    f"loading={persistence.get('loading')} "
+                    f"aof={persistence.get('aof_last_write_status')} "
+                    f"rdb={persistence.get('rdb_last_bgsave_status')}"
+                )
         except Exception as exc:
             latency_ms = (time.monotonic() - start) * 1000
             status = ModuleStatus.UNHEALTHY
@@ -242,6 +255,8 @@ class EventBus(AITOSModule):
                 "last_acked_at": self._last_acked_at,
                 "last_error": self._last_error,
                 "health_ping_timeout_seconds": REDIS_HEALTH_PING_TIMEOUT_SECONDS,
+                "redis_persistence": persistence,
+                "trimmed_unread_detected": self._trimmed_unread_detected,
                 "consumer": {
                     "read_latency": self._sample_summary(
                         self._consumer_read_samples_ms
@@ -279,6 +294,52 @@ class EventBus(AITOSModule):
             },
         )
 
+    async def _redis_persistence_snapshot(self) -> dict[str, Any]:
+        """Read-only AOF/RDB health so persistence failure is never silent."""
+        info_fn = getattr(self._redis, "info", None)
+        if not callable(info_fn):
+            return {"available": False, "error_type": "NotSupported"}
+        try:
+            info = await asyncio.wait_for(
+                info_fn("persistence"), timeout=REDIS_HEALTH_PING_TIMEOUT_SECONDS
+            )
+        except Exception as exc:
+            return {
+                "available": False,
+                "error_type": type(exc).__name__,
+                "error_message": str(exc)[:200],
+            }
+
+        def value(name: str, default: Any = None) -> Any:
+            raw = info.get(name, info.get(name.encode(), default))
+            if isinstance(raw, bytes):
+                raw = raw.decode(errors="replace")
+            return raw
+
+        def as_int(name: str) -> int:
+            try:
+                return int(value(name, 0) or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        aof_status = str(value("aof_last_write_status", "unknown"))
+        rdb_status = str(value("rdb_last_bgsave_status", "unknown"))
+        loading = as_int("loading")
+        return {
+            "available": True,
+            "loading": loading,
+            "aof_enabled": bool(as_int("aof_enabled")),
+            "aof_last_write_status": aof_status,
+            "aof_last_bgrewrite_status": str(
+                value("aof_last_bgrewrite_status", "unknown")
+            ),
+            "aof_current_size": as_int("aof_current_size"),
+            "rdb_last_bgsave_status": rdb_status,
+            "rdb_last_save_time": as_int("rdb_last_save_time"),
+            "rdb_changes_since_last_save": as_int("rdb_changes_since_last_save"),
+            "error": bool(loading) or aof_status == "err" or rdb_status == "err",
+        }
+
     async def queue_lag_seconds(self, *, max_groups: int = 8) -> float | None:
         """Return the oldest observable unread/pending age across active groups.
 
@@ -296,10 +357,15 @@ class EventBus(AITOSModule):
         ):
             raise ValueError("max_groups must be a positive integer")
         cached = getattr(self, "_queue_lag_cache", None)
-        if cached is not None:
-            cached_at, cached_value = cached
-            if time.monotonic() - cached_at < QUEUE_LAG_CACHE_SECONDS:
-                return cached_value
+        if cached is None:
+            cached = {}
+            self._queue_lag_cache = cached
+        cached_sample = cached.get(max_groups)
+        if (
+            cached_sample is not None
+            and time.monotonic() - cached_sample[0] < QUEUE_LAG_CACHE_SECONDS
+        ):
+            return cached_sample[1]
         pairs: set[tuple[str, str]] = set()
         for subscription in self._subscriptions:
             for topic in self._known_topics:
@@ -350,6 +416,31 @@ class EventBus(AITOSModule):
                         )
                         event_time_ms = int(entry_id_text.split("-", 1)[0])
                         max_age_ms = max(max_age_ms, now_ms - event_time_ms)
+                    elif lag is not None and int(lag) > 0:
+                        # Unread entries are gone from the capped stream.
+                        # Report unknown instead of a healthy zero backlog.
+                        self._trimmed_unread_detected += 1
+                        gate = getattr(self, "_trim_log_gate", None)
+                        if gate is None:
+                            from aitos.logging_setup import IntervalLogGate
+
+                            gate = IntervalLogGate(30.0)
+                            self._trim_log_gate = gate
+                        allowed, suppressed = gate.allow(stream_key)
+                        if allowed:
+                            logger.warning(
+                                "unread stream entries were trimmed before delivery",
+                                extra={
+                                    "aitos_extra": {
+                                        "stream": stream_key,
+                                        "group": group,
+                                        "lag": int(lag),
+                                        "suppressed_since_last": suppressed,
+                                    }
+                                },
+                            )
+                        self._queue_lag_cache[max_groups] = (time.monotonic(), None)
+                        return None
 
                 pending = await self._redis.xpending_range(
                     stream_key, group, min="-", max="+", count=100
@@ -389,7 +480,7 @@ class EventBus(AITOSModule):
                 )
                 return None
         result = max(0, max_age_ms) / 1000.0 if observed_groups else None
-        self._queue_lag_cache = (time.monotonic(), result)
+        self._queue_lag_cache[max_groups] = (time.monotonic(), result)
         return result
 
     async def queue_pressure_snapshot(
@@ -476,6 +567,11 @@ class EventBus(AITOSModule):
                             oldest_unread_ms,
                             now_ms - _stream_id_ms(entry_id_text),
                         )
+                    else:
+                        # Redis reports unread entries but none remain: a
+                        # capped stream discarded them. Record it here and let
+                        # the pressure snapshot report the aggregate.
+                        self._trimmed_unread_detected += 1
 
                 summary_fn = getattr(self._redis, "xpending", None)
                 if callable(summary_fn):

@@ -65,8 +65,8 @@ from aitos.intelligence.rest_recovery import get_shared_rest_recovery_coordinato
 from aitos.intelligence.rl_policy import NeutralRLScorer, RLPolicyScorer
 from aitos.intelligence.scanner_cpu import (
     compute_scanner_feature_bundle,
+    cpu_allocation_snapshot,
     run_scanner_cpu,
-    warm_scanner_cpu_executor,
 )
 from aitos.logging_setup import get_logger
 from aitos.market_data.bus import MarketDataBus
@@ -795,23 +795,6 @@ class OpportunityScanner(AITOSModule):
                     "could not auto-load footprint tick sizes",
                     extra={"aitos_extra": {"error": str(exc), "symbols": missing}},
                 )
-        # Start the spawn-based CPU pool before the first scan. Lazily created
-        # workers pay interpreter spawn and import cost inside the first
-        # scans, which then blow the analysis deadline while doing no actual
-        # analysis. Warmup is bounded and must never block startup.
-        try:
-            worker_pids = await asyncio.wait_for(
-                warm_scanner_cpu_executor(), timeout=60.0
-            )
-            logger.info(
-                "scanner cpu pool warmed",
-                extra={"aitos_extra": {"worker_pids": worker_pids}},
-            )
-        except Exception as exc:
-            logger.warning(
-                "scanner cpu pool warmup failed",
-                extra={"aitos_extra": {"error": str(exc), "error_type": type(exc).__name__}},
-            )
         self._initialized = True
 
     @staticmethod
@@ -869,6 +852,9 @@ class OpportunityScanner(AITOSModule):
                 "hits": self._feature_bundle_cache_hits,
                 "misses": self._feature_bundle_cache_misses,
             },
+            # Effective CPU capacity, per-pool worker bounds and cgroup
+            # throttling, so scale decisions are observable from /health.
+            "cpu_allocation": cpu_allocation_snapshot(),
         }
 
     async def health_check(self) -> HealthStatus:

@@ -226,3 +226,24 @@ async def test_queue_pressure_snapshot_does_not_flag_trim_when_group_is_caught_u
     assert pressure["trimmed_ahead_groups"] == 0
     assert pressure["trimmed_streams"] == []
     assert pressure["oldest_available_age_seconds"] == 3.5
+
+
+@pytest.mark.asyncio
+async def test_queue_lag_is_unknown_when_unread_entries_were_trimmed():
+    class TrimmedRedis:
+        async def xinfo_groups(self, stream):
+            return [{"name": "scanner", "lag": 5, "last-delivered-id": "1000-0"}]
+
+        async def xrange(self, stream, *, min, max, count):
+            return []
+
+    bus = EventBus(TrimmedRedis())
+    bus._known_topics.add("market.trade.BTCUSDT")
+    bus._subscriptions = [
+        SimpleNamespace(topic_pattern="market.trade.*", group="scanner")
+    ]
+
+    # Unread entries are gone from the capped stream: report unknown rather
+    # than a healthy zero-second backlog.
+    assert await bus.queue_lag_seconds() is None
+    assert bus._trimmed_unread_detected == 1

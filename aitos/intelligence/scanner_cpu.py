@@ -18,26 +18,59 @@ from multiprocessing import get_context
 from typing import Any
 
 
-def _scanner_cpu_worker_count() -> int:
-    raw = os.getenv("AITOS_SCANNER_CPU_WORKERS", "2")
+from aitos.compute.cpu_allocation import (
+    DEFAULT_SCANNER_WORKERS,
+    MAX_SCANNER_WORKERS,
+    allocate_cpu_capacity,
+)
+from aitos.compute.resource_governor import detect_cpu_throttling, detect_resources
+
+
+def _requested_scanner_workers() -> int:
+    raw = os.getenv("AITOS_SCANNER_CPU_WORKERS", str(DEFAULT_SCANNER_WORKERS))
     try:
         requested = int(raw)
     except ValueError as exc:
         raise ValueError("AITOS_SCANNER_CPU_WORKERS must be an integer") from exc
-    if not 1 <= requested <= 4:
-        raise ValueError("AITOS_SCANNER_CPU_WORKERS must be between 1 and 4")
-    # Reserve at least one logical CPU for the Paper event loop, websocket
-    # callbacks, Redis consumers and persistence coordination. On a 2-vCPU
-    # VPS this caps CPU-heavy scanner work at one spawned process even when
-    # the operator asks for a larger pool.
-    available_cpus = max(1, os.cpu_count() or requested)
-    scanner_budget = max(1, available_cpus - 1)
-    return min(requested, scanner_budget)
+    if not 1 <= requested <= MAX_SCANNER_WORKERS:
+        raise ValueError(
+            f"AITOS_SCANNER_CPU_WORKERS must be between 1 and {MAX_SCANNER_WORKERS}"
+        )
+    return requested
+
+
+def resolve_cpu_allocation():
+    return allocate_cpu_capacity(
+        detect_resources(), requested_scanner_workers=_requested_scanner_workers()
+    )
+
+
+def _scanner_cpu_worker_count() -> int:
+    # Effective capacity (affinity + cgroup quota), not the host's nominal
+    # CPU count: a 2-vCPU container on a 64-core host must not spawn a pool
+    # sized for the host. One core is reserved for the event loop.
+    return resolve_cpu_allocation().scanner_workers
 
 
 _SCANNER_CPU_WORKERS = _scanner_cpu_worker_count()
 _EXECUTOR: ProcessPoolExecutor | None = None
 _WORKER_PROFILE_SEQUENCE = 0
+
+
+def cpu_allocation_snapshot() -> dict[str, Any]:
+    """Bounded, low-overhead CPU capacity/worker/throttling view for health."""
+    allocation = resolve_cpu_allocation()
+    throttling = detect_cpu_throttling()
+    return {
+        **allocation.health_snapshot(),
+        "worker_pool_size": _SCANNER_CPU_WORKERS,
+        "cpu_throttling": {
+            "nr_periods": throttling.nr_periods,
+            "nr_throttled": throttling.nr_throttled,
+            "throttled_fraction": round(throttling.throttled_fraction, 4),
+            "throttled_seconds": round(throttling.throttled_seconds, 3),
+        },
+    }
 
 
 def _cpu_slot_for_loop() -> asyncio.Semaphore:

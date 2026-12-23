@@ -136,3 +136,38 @@ Not met:
   live Redis/Neo4j/ClickHouse services. No new non-integration failure.
 - Known pre-existing flakes under host load: multiprocess SQLite reservation
   test and sleep-based runtime restart test.
+
+## Addendum - CPU-aware scheduling and Redis durability visibility (2026-12-23)
+
+Continuation work on the same PR branch. See also
+`engineering/CPU_LATENCY_BASELINE.md`,
+`engineering/CPU_AWARE_SCHEDULER_DESIGN.md`,
+`engineering/CPU_SCALING_BENCHMARKS.md` and
+`engineering/STAGING_READINESS_REPORT.md`.
+
+### Implemented
+
+- `aitos/compute/cpu_allocation.py`: effective-capacity allocation with a
+  loop reserve, bounded scanner/background worker counts and per-class worker
+  limits. `scanner_cpu` now sizes its process pool from cgroup quota/affinity
+  instead of `os.cpu_count()`, and the adaptive gates start at those bounds.
+- `resource_governor.detect_cpu_throttling()`: cgroup v1/v2 CPU throttling
+  counters; exported with the allocation in scanner health.
+- EventBus health now reports Redis AOF/RDB/loading status and degrades when
+  persistence is failing; `queue_lag_seconds()` returns unknown (and counts
+  the event) when a capped stream discarded unread entries instead of
+  reporting a zero backlog.
+- HMIE defers ticker JSON serialization to the 1 Hz Redis flush; the log queue
+  is bounded (100k records) with a dropped-record counter.
+- `benchmarks/cpu_scaling_benchmark.py`: CPU-bound kernel scales 2.4x/4.4x at
+  2/4 workers; scanner feature bundle is serialization-bound and the pool's
+  value is event-loop protection, not raw throughput.
+
+### Still open (evidence in the baseline/report)
+
+- Partial-batch persistence retries can duplicate rows; Market OS ACKs before
+  durability.
+- Per-table insert lock limits async-insert coalescing and creates many parts.
+- Duplicate local + Redis dispatch for the live scanner cache.
+- Health payload is still large and probe cost remains non-trivial.
+- Staging: Redis AOF corruption and tmpfs data root block deployment.
