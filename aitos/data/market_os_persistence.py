@@ -210,6 +210,11 @@ class MarketOSPersistence(AITOSModule):
             ],
         }
         self._flush_lock = asyncio.Lock()
+        # Serialize writes per table. Buffer mutation stays short under the
+        # shared lock, while each table preserves batch order across retries.
+        self._table_flush_locks = {
+            table: asyncio.Lock() for table in self._buffers
+        }
         self._flush_task: asyncio.Task[None] | None = None
 
     @property
@@ -538,6 +543,14 @@ class MarketOSPersistence(AITOSModule):
             await self._flush_table(table, None)
 
     async def _flush_table(self, table: str, event: Event | None) -> None:
+        if self._repository is None:
+            return
+        async with self._table_flush_locks[table]:
+            await self._flush_table_serialized(table, event)
+
+    async def _flush_table_serialized(
+        self, table: str, event: Event | None
+    ) -> None:
         if self._repository is None:
             return
         async with self._flush_lock:
