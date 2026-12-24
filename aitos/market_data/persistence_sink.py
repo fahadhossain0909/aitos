@@ -458,7 +458,7 @@ class CanonicalMarketDataPersistenceSink:
                     events,
                     idempotency_key=self._batch_idempotency_key(
                         "market_event_versions", events
-                    )
+                    ),
                 )
             )
             expected_versioned = True
@@ -490,9 +490,7 @@ class CanonicalMarketDataPersistenceSink:
                     "trade_ticks",
                     self._repository.save_trade_ticks,
                     [TradeTick.from_dict(dict(event.payload)) for event in trades],
-                    idempotency_key=self._batch_idempotency_key(
-                        "trade_ticks", trades
-                    ),
+                    idempotency_key=self._batch_idempotency_key("trade_ticks", trades),
                 )
             )
 
@@ -511,9 +509,7 @@ class CanonicalMarketDataPersistenceSink:
                         }
                         for event in deltas
                     ],
-                    idempotency_key=self._batch_idempotency_key(
-                        "depth_events", deltas
-                    ),
+                    idempotency_key=self._batch_idempotency_key("depth_events", deltas),
                 )
             )
 
