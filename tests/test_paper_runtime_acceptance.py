@@ -687,8 +687,7 @@ def test_acceptance_blocks_scanner_execution_that_misses_analysis_deadline():
 def test_acceptance_fails_closed_when_scanner_execution_samples_are_missing():
     health = _healthy_payload()
     scanner = next(
-        item for item in health["modules"]
-        if item["module_id"] == "opportunity-scanner"
+        item for item in health["modules"] if item["module_id"] == "opportunity-scanner"
     )["details"]["scan_runtime"]
     scanner["symbol_execution"]["count"] = 0
 
@@ -699,9 +698,7 @@ def test_acceptance_fails_closed_when_scanner_execution_samples_are_missing():
         _redis_groups(),
     )
 
-    assert any(
-        "insufficient scanner execution samples" in item for item in blockers
-    )
+    assert any("insufficient scanner execution samples" in item for item in blockers)
 
 
 def test_acceptance_requires_measured_shared_decode_and_isolated_copy_cost():
