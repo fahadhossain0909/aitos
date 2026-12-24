@@ -288,3 +288,51 @@ async def test_queue_pressure_snapshot_flags_trim_only_when_unread_entries_are_m
     assert pressure["trimmed_ahead_groups"] == 1
     assert pressure["trimmed_streams"] == ["stream:market.trade.BTCUSDT"]
     assert bus._trimmed_unread_detected == 1
+
+
+
+def test_stream_event_decode_is_shared_across_consumer_groups(monkeypatch):
+    from aitos.core.contracts import Event
+
+    bus = EventBus(PendingRedis())
+    raw = Event(
+        topic="market.trade.BTCUSDT",
+        payload={"price": 100.0, "nested": {"size": 2}},
+        source_module="test",
+    ).to_wire()
+    calls = 0
+    original = Event.from_wire.__func__
+
+    def counted(cls, fields):
+        nonlocal calls
+        calls += 1
+        return original(cls, fields)
+
+    monkeypatch.setattr(Event, "from_wire", classmethod(counted))
+    first = bus._decode_stream_event("stream:market.trade.BTCUSDT", "10-0", raw)
+    second = bus._decode_stream_event("stream:market.trade.BTCUSDT", "10-0", raw)
+
+    assert first is second
+    assert calls == 1
+    assert bus._decoded_event_cache_hits == 1
+    assert bus._decoded_event_cache_misses == 1
+
+
+def test_stream_event_decode_cache_separates_stream_entries():
+    from aitos.core.contracts import Event
+
+    bus = EventBus(PendingRedis())
+    raw = Event(
+        topic="market.trade.BTCUSDT",
+        payload={"price": 100.0},
+        source_module="test",
+    ).to_wire()
+
+    first = bus._decode_stream_event("stream:market.trade.BTCUSDT", "10-0", raw)
+    second = bus._decode_stream_event("stream:market.trade.BTCUSDT", "11-0", raw)
+    third = bus._decode_stream_event("stream:market.trade.ETHUSDT", "10-0", raw)
+
+    assert first is not second
+    assert first is not third
+    assert bus._decoded_event_cache_misses == 3
+    assert len(bus._decoded_event_cache) == 3
