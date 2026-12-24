@@ -93,8 +93,7 @@ def test_redis_forensics_measures_from_paper_container_and_reads_server_executio
     assert "SLOWLOG GET 128" in script
 
 
-def test_startup_readiness_logs_http_status_and_unhealthy_modules_without_json_traceback(
-):
+def test_startup_readiness_logs_http_status_and_unhealthy_modules_without_json_traceback():
     script = (ROOT / "scripts" / "staging_soak_readiness.sh").read_text(
         encoding="utf-8"
     )
