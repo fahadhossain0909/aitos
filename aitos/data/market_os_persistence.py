@@ -1,8 +1,9 @@
 """Durable persistence for Market OS and live trading analytics.
 
-Market-data features and trading-intelligence events are persisted asynchronously
-through bounded batches. Persistence is observational: it never sits on the
-critical live-ingestion/trading path.
+Events are accumulated in bounded batches. The dedicated persistence consumer
+holds its Redis acknowledgement until the corresponding ClickHouse batch is
+confirmed, so transient storage failures apply backpressure instead of silently
+discarding or prematurely acknowledging analytics events.
 """
 
 from __future__ import annotations
@@ -88,6 +89,7 @@ class MarketOSPersistence(AITOSModule):
         repository: MarketDataRepository | None,
         batch_size: int = BATCH_SIZE,
         flush_interval_seconds: float = BATCH_FLUSH_INTERVAL_SECONDS,
+        max_pending_rows: int | None = None,
     ) -> None:
         self._event_bus = event_bus
         self._repository = repository
@@ -108,6 +110,12 @@ class MarketOSPersistence(AITOSModule):
         )
         self._last_event_time: str | None = None
         self._batch_size = max(1, batch_size)
+        self._max_pending_rows = max(
+            self._batch_size,
+            int(max_pending_rows)
+            if max_pending_rows is not None
+            else self._batch_size * 4,
+        )
         self._flush_interval_seconds = max(0.05, flush_interval_seconds)
         self._buffers: dict[str, list[list[Any]]] = {
             "market_orderflow": [],
@@ -342,6 +350,10 @@ class MarketOSPersistence(AITOSModule):
                 "failed_rows_total": self._errors,
                 "failed_tables": sorted(self._failed_tables),
                 "pending_rows": sum(len(rows) for rows in self._buffers.values()),
+                "pending_rows_by_table": {
+                    table: len(rows) for table, rows in self._buffers.items()
+                },
+                "max_pending_rows_per_table": self._max_pending_rows,
                 "pending_batches": sum(bool(rows) for rows in self._buffers.values()),
                 "retry_attempts": self._retry_attempts,
                 "last_error_type": self._last_error_type,
@@ -528,6 +540,13 @@ class MarketOSPersistence(AITOSModule):
                 return
             waiter = self._buffer_event_waiters[table].get(event.event_id)
             if waiter is None:
+                if len(self._buffers[table]) >= self._max_pending_rows:
+                    # Fail the handler so Redis retains/retries the event. Do
+                    # not grow an unbounded in-memory queue during DB outages.
+                    raise RuntimeError(
+                        f"Market OS pending buffer is full for {table} "
+                        f"({self._max_pending_rows} rows)"
+                    )
                 waiter = asyncio.get_running_loop().create_future()
                 self._buffers[table].append(row)
                 self._buffer_waiters[table].append(waiter)
