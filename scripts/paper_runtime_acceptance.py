@@ -1074,15 +1074,9 @@ def evaluate(
     minimum_scanner_samples = int(
         os.getenv("AITOS_ACCEPTANCE_MIN_SCANNER_SAMPLES", "20")
     )
-    max_scanner_p95 = float(
-        os.getenv("AITOS_ACCEPTANCE_MAX_SCANNER_P95_MS", "4500")
-    )
-    max_scanner_p99 = float(
-        os.getenv("AITOS_ACCEPTANCE_MAX_SCANNER_P99_MS", "5000")
-    )
-    max_scanner_max = float(
-        os.getenv("AITOS_ACCEPTANCE_MAX_SCANNER_MAX_MS", "5000")
-    )
+    max_scanner_p95 = float(os.getenv("AITOS_ACCEPTANCE_MAX_SCANNER_P95_MS", "4500"))
+    max_scanner_p99 = float(os.getenv("AITOS_ACCEPTANCE_MAX_SCANNER_P99_MS", "5000"))
+    max_scanner_max = float(os.getenv("AITOS_ACCEPTANCE_MAX_SCANNER_MAX_MS", "5000"))
     if not isinstance(scan_runtime, dict) or not isinstance(symbol_execution, dict):
         blockers.append("missing scanner symbol-execution latency telemetry")
     else:
