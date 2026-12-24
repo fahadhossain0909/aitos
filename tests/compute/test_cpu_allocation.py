@@ -141,7 +141,6 @@ def test_detect_cpu_throttling_degrades_to_zero_without_counters(tmp_path):
     assert snapshot.throttled_fraction == 0.0
 
 
-
 def test_allocation_rejects_scanner_cap_above_hard_limit():
     with pytest.raises(ValueError, match="max_scanner_workers"):
         allocate_cpu_capacity(
