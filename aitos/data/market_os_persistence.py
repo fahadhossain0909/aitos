@@ -125,6 +125,9 @@ class MarketOSPersistence(AITOSModule):
             "live_analytics_events": [],
             "market_events": [],
         }
+        self._inflight_rows: dict[str, int] = {
+            table: 0 for table in self._buffers
+        }
         # EventBus ACKs only after the corresponding row is durably flushed.
         # Keep one waiter per event ID so Redis redelivery after a failed flush
         # attaches to the existing buffered row instead of duplicating it.
@@ -349,10 +352,15 @@ class MarketOSPersistence(AITOSModule):
                 "errors": self._errors,
                 "failed_rows_total": self._errors,
                 "failed_tables": sorted(self._failed_tables),
-                "pending_rows": sum(len(rows) for rows in self._buffers.values()),
+                "pending_rows": sum(
+                    len(self._buffers[table]) + self._inflight_rows[table]
+                    for table in self._buffers
+                ),
                 "pending_rows_by_table": {
-                    table: len(rows) for table, rows in self._buffers.items()
+                    table: len(self._buffers[table]) + self._inflight_rows[table]
+                    for table in self._buffers
                 },
+                "inflight_rows_by_table": dict(self._inflight_rows),
                 "max_pending_rows_per_table": self._max_pending_rows,
                 "pending_batches": sum(bool(rows) for rows in self._buffers.values()),
                 "retry_attempts": self._retry_attempts,
@@ -593,6 +601,7 @@ class MarketOSPersistence(AITOSModule):
             self._buffers[table] = []
             self._buffer_waiters[table] = []
             self._buffer_event_ids[table] = []
+            self._inflight_rows[table] += len(rows)
         write_started = time.perf_counter()
         try:
             repository_insert = getattr(self._repository, "_insert_rows", None)
@@ -614,6 +623,7 @@ class MarketOSPersistence(AITOSModule):
             else:
                 self._last_retry_outcome = "persisted"
             async with self._flush_lock:
+                self._inflight_rows[table] -= len(rows)
                 for event_id, waiter in zip(event_ids, waiters):
                     if self._buffer_event_waiters[table].get(event_id) is waiter:
                         self._buffer_event_waiters[table].pop(event_id, None)
@@ -631,6 +641,7 @@ class MarketOSPersistence(AITOSModule):
             # The insert outcome may be unknown, so preserve the exact batch
             # and its waiters for retry instead of silently dropping it.
             async with self._flush_lock:
+                self._inflight_rows[table] -= len(rows)
                 self._buffers[table][0:0] = rows
                 self._buffer_waiters[table][0:0] = waiters
                 self._buffer_event_ids[table][0:0] = event_ids
@@ -648,6 +659,7 @@ class MarketOSPersistence(AITOSModule):
             self._last_retry_outcome = "requeued"
             self._last_retry_at = datetime.now(timezone.utc).isoformat()
             async with self._flush_lock:
+                self._inflight_rows[table] -= len(rows)
                 self._buffers[table][0:0] = rows
                 self._buffer_waiters[table][0:0] = waiters
                 self._buffer_event_ids[table][0:0] = event_ids
