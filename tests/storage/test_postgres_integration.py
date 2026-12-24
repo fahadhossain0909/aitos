@@ -299,27 +299,37 @@ async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeov
                 "WHERE batch_id = $1",
                 batch["batch_id"],
             )
-        second_claim = await restarted.claim_market_event_batch(
-            batch_id=batch["batch_id"],
-            lease_owner="worker-b",
-            lease_fence=2,
-            lease_seconds=30,
+        takeovers = await asyncio.gather(
+            restarted.claim_market_event_batch(
+                batch_id=batch["batch_id"],
+                lease_owner="worker-b",
+                lease_fence=2,
+                lease_seconds=30,
+            ),
+            market.claim_market_event_batch(
+                batch_id=batch["batch_id"],
+                lease_owner="worker-c",
+                lease_fence=3,
+                lease_seconds=30,
+            ),
         )
-        assert second_claim is not None
-        assert second_claim["lease_fence"] == 2
+        winners = [claim for claim in takeovers if claim is not None]
+        assert len(winners) == 1
+        second_claim = winners[0]
         assert len(second_claim["items"]) == 1
+        winning_owner = second_claim["lease_owner"]
+        winning_fence = second_claim["lease_fence"]
 
         # The expired owner cannot commit projection completion after takeover.
         with pytest.raises(RuntimeError, match="stale or expired"):
             await market.complete_market_event_batch(
                 batch_id=batch["batch_id"], lease_owner="worker-a", lease_fence=1
             )
-        assert (
-            await restarted.complete_market_event_batch(
-                batch_id=batch["batch_id"], lease_owner="worker-b", lease_fence=2
-            )
-            == 1
-        )
+        assert await restarted.complete_market_event_batch(
+            batch_id=batch["batch_id"],
+            lease_owner=winning_owner,
+            lease_fence=winning_fence,
+        ) == 1
 
         after_restart = await market.record_market_event_delivery(
             stream_key=stream_key,
