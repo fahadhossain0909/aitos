@@ -172,3 +172,40 @@ async def test_ticker_snapshot_handler_bypasses_gateway_for_untracked_symbols():
 
 async def _record(published, event):
     published.append(event)
+
+
+
+@pytest.mark.asyncio
+async def test_ticker_publish_allowlist_tracks_rotating_symbols_and_keeps_anchors():
+    adapter = _TickerAdapter(
+        [
+            _ticker_event("BTCUSDT"),
+            _ticker_event("ETHUSDT"),
+            _ticker_event("SOLUSDT"),
+        ]
+    )
+    published = []
+    gateway = MarketDataGateway(
+        "binance", "usd_m_futures", lambda event: _record(published, event)
+    )
+    runtime = BinanceAuxiliaryMarketDataRuntime(
+        adapter, gateway, ["BTCUSDT", "SOLUSDT"]
+    )
+    runtime.set_ticker_snapshot_handler(lambda _event: asyncio.sleep(0))
+    runtime.set_ticker_publish_symbols(["BTCUSDT"])
+
+    # A staged scanner rotation must publish its current universe to the
+    # shadow/other durable consumers, while retaining explicit history anchors.
+    await runtime.update_symbols(["ETHUSDT"])
+    assert runtime._ticker_publish_symbols == {"BTCUSDT", "ETHUSDT"}
+
+    await runtime.start()
+    try:
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if len(published) >= 2:
+                break
+        assert [event.symbol for event in published] == ["BTCUSDT", "ETHUSDT"]
+        assert runtime.snapshot()["ticker_routing"]["skipped_publish"] == 1
+    finally:
+        await runtime.stop()
