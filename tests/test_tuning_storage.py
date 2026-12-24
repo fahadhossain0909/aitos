@@ -6,7 +6,12 @@ from unittest.mock import AsyncMock, call
 
 import pytest
 
-from aitos.data.repository import MarketDataRepository
+from aitos.data.repository import (
+    CREATE_DEPTH_EVENTS,
+    CREATE_ORDER_BOOK_SNAPSHOTS,
+    CREATE_TRADE_TICKS,
+    MarketDataRepository,
+)
 
 
 def test_clickhouse_repository_reads_storage_tuning(monkeypatch):
@@ -125,3 +130,12 @@ async def test_clickhouse_retry_token_is_stable_per_insert_chunk():
         item.kwargs["settings"]["async_insert_deduplicate"] == 1
         for item in repository._client.insert.await_args_list
     )
+
+
+def test_fresh_market_tables_enable_bounded_non_replicated_deduplication():
+    for ddl in (
+        CREATE_DEPTH_EVENTS,
+        CREATE_ORDER_BOOK_SNAPSHOTS,
+        CREATE_TRADE_TICKS,
+    ):
+        assert "non_replicated_deduplication_window = 10000" in ddl
