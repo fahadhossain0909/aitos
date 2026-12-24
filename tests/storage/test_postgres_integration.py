@@ -325,11 +325,14 @@ async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeov
             await market.complete_market_event_batch(
                 batch_id=batch["batch_id"], lease_owner="worker-a", lease_fence=1
             )
-        assert await restarted.complete_market_event_batch(
-            batch_id=batch["batch_id"],
-            lease_owner=winning_owner,
-            lease_fence=winning_fence,
-        ) == 1
+        assert (
+            await restarted.complete_market_event_batch(
+                batch_id=batch["batch_id"],
+                lease_owner=winning_owner,
+                lease_fence=winning_fence,
+            )
+            == 1
+        )
 
         after_restart = await market.record_market_event_delivery(
             stream_key=stream_key,
