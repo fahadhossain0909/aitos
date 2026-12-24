@@ -187,7 +187,11 @@ Continuation work on the same PR branch. See also
   across consumer groups while returning isolated payload copies. It avoids
   repeated JSON parsing/Event construction, but deep-copy cost remains and
   no handler execution or ACK is shared. Consumer batches remain bounded by
-  `CONSUMER_BATCH_SIZE` and each handler's configured `max_in_flight`.
+  `CONSUMER_BATCH_SIZE` and each handler's configured `max_in_flight`. Pending
+  reclaim now shares that same global batch budget across wildcard streams and
+  rotates the first stream inspected to reduce starvation by a perpetually busy
+  symbol; XAUTOCLAIM receives only the remaining budget, avoiding over-claiming
+  entries that cannot be handled in the current pass.
 - No live schema migration, Redis mutation, or VPS deployment was performed.
 
 ### Historical findings - status after the 2026-12-24 follow-up
