@@ -225,3 +225,20 @@ Continuation work on the same PR branch. See also
 - Market-data trade/book stream caps and per-consumer decode/freeze fan-out remain measured bottlenecks; no symbol-aware routing redesign has been accepted or validated yet.
 - The 10-minute soak still showed main-thread CPU near 92% of one core and `/health` 503 in 4/11 samples under overload. The latter is fail-closed readiness evidence, not a reason to weaken health checks. `/live` is the liveness endpoint.
 - The documented 10-minute results are local paper-stack measurements, not proof for the current VPS image. No deployment or VPS mutation was performed as part of this follow-up.
+
+
+## Follow-up - durable inbox foundation and fan-out acceptance (2026-12-24)
+
+### Added to PR #285
+
+- PostgreSQL migration 8 adds an append-only-identity inbox keyed by `(stream_key, consumer_group, entry_id)` with a second uniqueness constraint on `(stream_key, consumer_group, event_id)`. Conflicting identity reuse or payload mutation fails closed.
+- Batch headers and ordered batch-item membership are stored transactionally; the batch is not reconstructed from a retry's current in-memory grouping.
+- Batch claims carry an owner, monotonic fence and expiry. A successor can reclaim an expired batch with a higher fence; stale owners cannot mark the batch projected. The integration test exercises caller-ACK loss, process adapter restart, duplicate publication, fixed batch membership and two concurrent takeover contenders.
+- EventBus health now reports separate decode and isolated-handler-copy latency distributions in addition to shared-cache hit/miss counters. The paper runtime acceptance evaluator can require measured cache hits, decode/copy samples, and scanner symbol-execution p50/p95/p99/max against the configured 5-second analysis deadline. The paper audit invokes the shared-decode requirement.
+
+### Explicitly not accepted yet
+
+- The PostgreSQL inbox APIs are a durable foundation, **not yet wired into** `CanonicalMarketDataPersistenceSink` or the Redis delivery context. Therefore they do not yet close the live crash window and must not be described as end-to-end crash-safe exactly-once.
+- The ClickHouse projector still needs to consume persisted batch membership, use the PostgreSQL fence for takeover, and mark completion only after every required projection succeeds. Canonical logical reads must deduplicate by event identity while allowing physical ClickHouse duplicates to remain.
+- Runtime acceptance still requires a reproducible CI paper-mode soak with resource samples (including container CPU), queue-depth trend, Redis RTT, durable persistence latency and HTTP health over the complete window. The existing staging audit is not a substitute for this CI soak.
+- No PostgreSQL migration was executed against a deployed database; no Redis mutation, ClickHouse mutation, VPS deployment or live order was performed.
