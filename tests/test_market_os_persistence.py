@@ -379,3 +379,46 @@ async def test_market_os_redelivery_reuses_buffered_row_after_failed_insert():
     assert len(repository._client.inserts) == 1
     assert service._events_persisted == 1
     assert service._buffers["market_orderflow"] == []
+
+
+@pytest.mark.asyncio
+async def test_cancelled_market_os_flush_requeues_rows_and_waiters():
+    class BlockingClient(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.block_next_insert = True
+            self.insert_started = asyncio.Event()
+
+        async def insert(self, table, rows, column_names):
+            if self.block_next_insert:
+                self.block_next_insert = False
+                self.insert_started.set()
+                await asyncio.Event().wait()
+            await super().insert(table, rows, column_names)
+
+    repository = FakeRepository()
+    repository._client = BlockingClient()
+    service = MarketOSPersistence(None, repository, batch_size=10)
+    event = Event(
+        topic="market.orderflow.BTCUSDT",
+        payload={"trade_count": 3},
+        source_module="test",
+    )
+    handler = asyncio.create_task(service._handle_orderflow(event))
+    await asyncio.sleep(0)
+
+    flush = asyncio.create_task(service._flush_table("market_orderflow", None))
+    await repository._client.insert_started.wait()
+    flush.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await flush
+
+    assert len(service._buffers["market_orderflow"]) == 1
+    assert len(service._buffer_waiters["market_orderflow"]) == 1
+    assert not handler.done()
+
+    await service._flush_table("market_orderflow", None)
+    await handler
+
+    assert len(repository._client.inserts) == 1
+    assert service._events_persisted == 1
