@@ -295,7 +295,6 @@ async def test_pending_reclaim_budget_is_clamped_to_safe_page_limit() -> None:
     assert redis.xautoclaim.await_args.kwargs["count"] == PENDING_RECLAIM_BATCH_SIZE
 
 
-
 def test_shared_decode_cache_measures_copy_cost_and_isolates_handler_payloads():
     bus = EventBus(redis_client=AsyncMock())
     event = Event(
