@@ -36,7 +36,7 @@ def test_staging_soak_embedded_python_is_syntactically_valid():
     script = (ROOT / "scripts" / "staging_soak_observation.sh").read_text(
         encoding="utf-8"
     )
-    marker = "python3 -c \'"
+    marker = "python3 -c '"
     assert marker in script
     source = script.split(marker, 1)[1].split("\n    '; then", 1)[0]
     ast.parse(textwrap.dedent(source))
