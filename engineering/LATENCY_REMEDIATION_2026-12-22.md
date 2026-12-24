@@ -171,3 +171,17 @@ Continuation work on the same PR branch. See also
 - Duplicate local + Redis dispatch for the live scanner cache.
 - Health payload is still large and probe cost remains non-trivial.
 - Staging: Redis AOF corruption and tmpfs data root block deployment.
+
+## Follow-up - persistence ACK and bounded-memory hardening (2026-12-24)
+
+- `MarketOSPersistence` now keeps each Redis handler pending until the corresponding ClickHouse insert returns successfully. Failed or cancelled flushes put the exact rows, event IDs and waiter objects back at the front of that table's buffer; per-table flush locks preserve order.
+- Same-process redelivery reuses a pending waiter or is suppressed by a bounded 100,000-ID per-table cache after a successful insert. This is deliberately **not** described as crash-safe exactly-once delivery.
+- Per-table capacity now counts both buffered and in-flight rows. When the combined count reaches the configured limit, the handler fails so Redis retains the event for retry. Health exposes buffered plus in-flight counts by table.
+- Regression coverage includes ACK-after-flush, failed-flush redelivery, cancellation/requeue, per-table serialization, successful redelivery suppression, outage backpressure and in-flight capacity.
+
+### Still not proven / blocked
+
+- A process crash after ClickHouse accepted an insert but before Redis ACK can still cause duplicate rows on redelivery. The current Market OS tables use `MergeTree`; the process-local cache cannot close that crash window. A durable deduplication design needs an explicitly reviewed ClickHouse engine/settings migration or a new canonical projection with query semantics and backfill/rollback plan. No production/staging schema was changed.
+- Market-data trade/book stream caps and per-consumer decode/freeze fan-out remain measured bottlenecks; no symbol-aware routing redesign has been accepted or validated yet.
+- The 10-minute soak still showed main-thread CPU near 92% of one core and `/health` 503 in 4/11 samples under overload. The latter is fail-closed readiness evidence, not a reason to weaken health checks. `/live` is the liveness endpoint.
+- The documented 10-minute results are local paper-stack measurements, not proof for the current VPS image. No deployment or VPS mutation was performed as part of this follow-up.
