@@ -6,7 +6,7 @@ import asyncio
 import fnmatch
 import os
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -38,6 +38,11 @@ PENDING_RECLAIM_BATCH_SIZE = 100
 # Callers (scanner admission) sample far more often than backlog meaningfully
 # changes, so serve a short-lived copy instead of re-querying Redis each time.
 QUEUE_LAG_CACHE_SECONDS = 2.0
+# Multiple consumer groups decode the same immutable Redis entry independently.
+# Share the decoded Event briefly across groups to avoid repeated JSON parsing
+# and recursive payload freezing on the trading event loop.
+DECODED_EVENT_CACHE_TTL_SECONDS = 2.0
+DECODED_EVENT_CACHE_MAX_ENTRIES = 4096
 # Bound recovery work to two XAUTOCLAIM round-trips per consumer cycle. The
 # saved cursor resumes on the next cycle, so large PELs still drain fairly while
 # a transient Redis stall cannot monopolize the loop with a 1,000-entry sweep.
@@ -195,6 +200,11 @@ class EventBus(AITOSModule):
         self._consumer_handler_completion_samples_ms: deque[float] = deque(maxlen=2048)
         self._consumer_ack_samples_ms: deque[float] = deque(maxlen=2048)
         self._consumer_batch_sizes: deque[int] = deque(maxlen=2048)
+        self._decoded_event_cache: OrderedDict[
+            tuple[str, str, str], tuple[float, Event]
+        ] = OrderedDict()
+        self._decoded_event_cache_hits = 0
+        self._decoded_event_cache_misses = 0
 
     @property
     def module_id(self) -> str:
@@ -257,6 +267,13 @@ class EventBus(AITOSModule):
                 "health_ping_timeout_seconds": REDIS_HEALTH_PING_TIMEOUT_SECONDS,
                 "redis_persistence": persistence,
                 "trimmed_unread_detected": self._trimmed_unread_detected,
+                "decoded_event_cache": {
+                    "size": len(self._decoded_event_cache),
+                    "max_entries": DECODED_EVENT_CACHE_MAX_ENTRIES,
+                    "ttl_seconds": DECODED_EVENT_CACHE_TTL_SECONDS,
+                    "hits": self._decoded_event_cache_hits,
+                    "misses": self._decoded_event_cache_misses,
+                },
                 "consumer": {
                     "read_latency": self._sample_summary(
                         self._consumer_read_samples_ms
@@ -1204,6 +1221,41 @@ class EventBus(AITOSModule):
             raise
         return (time.perf_counter() - ack_started) * 1000.0
 
+    def _decode_stream_event(
+        self, stream_key: str, entry_id: Any, fields: dict[str, Any]
+    ) -> Event:
+        """Decode/freeze one Redis entry once for all local consumer groups.
+
+        Redis stream IDs are unique within a stream, while event_id protects
+        against a stream being deleted and recreated with a reused millisecond
+        ID. The cache is process-local, TTL-bounded and size-bounded; it is only
+        an optimization and never participates in ACK/recovery correctness.
+        """
+        raw_event_id = fields.get("event_id", fields.get(b"event_id"))
+        if isinstance(raw_event_id, (bytes, bytearray)):
+            raw_event_id = raw_event_id.decode()
+        if raw_event_id is None:
+            self._decoded_event_cache_misses += 1
+            return Event.from_wire(fields)
+
+        key = (stream_key, _stream_id_text(entry_id), str(raw_event_id))
+        now = time.monotonic()
+        cached = self._decoded_event_cache.get(key)
+        if cached is not None:
+            cached_at, event = cached
+            if now - cached_at <= DECODED_EVENT_CACHE_TTL_SECONDS:
+                self._decoded_event_cache.move_to_end(key)
+                self._decoded_event_cache_hits += 1
+                return event
+            self._decoded_event_cache.pop(key, None)
+
+        event = Event.from_wire(fields)
+        self._decoded_event_cache[key] = (now, event)
+        self._decoded_event_cache_misses += 1
+        while len(self._decoded_event_cache) > DECODED_EVENT_CACHE_MAX_ENTRIES:
+            self._decoded_event_cache.popitem(last=False)
+        return event
+
     async def _consume_loop(
         self,
         topic_pattern: str,
@@ -1282,7 +1334,9 @@ class EventBus(AITOSModule):
                     self._last_consumed_at = datetime.now(timezone.utc).isoformat()
                     failures = 0
                     try:
-                        event = Event.from_wire(fields)
+                        event = self._decode_stream_event(
+                            entry[0], entry[1], fields
+                        )
                     except Exception as exc:
                         if max_in_flight == 1:
                             fields["_delivery_attempts"] = MAX_DELIVERY_ATTEMPTS - 1
