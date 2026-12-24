@@ -405,7 +405,7 @@ MIGRATIONS = (
               (account_scope, trade_id, updated_at)
             """,
         ),
-    ),,
+    ),
     Migration(
         version=8,
         name="durable_market_event_inbox_and_batches",
