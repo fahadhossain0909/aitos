@@ -141,7 +141,6 @@ def test_fresh_market_tables_enable_bounded_non_replicated_deduplication():
         assert "non_replicated_deduplication_window = 10000" in ddl
 
 
-
 @pytest.mark.asyncio
 async def test_market_event_logical_reads_deduplicate_and_report_physical_rows():
     logical_result = SimpleNamespace(
@@ -161,9 +160,7 @@ async def test_market_event_logical_reads_deduplicate_and_report_physical_rows()
     events = await repository.get_market_events_versioned(
         "binance:spot:BTCUSDT", limit=50
     )
-    counts = await repository.get_market_event_projection_counts(
-        "binance:spot:BTCUSDT"
-    )
+    counts = await repository.get_market_event_projection_counts("binance:spot:BTCUSDT")
 
     assert events == [{"event_id": "event-1", "event_revision": 2}]
     logical_query = client.query.await_args_list[0]
