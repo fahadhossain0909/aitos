@@ -18,7 +18,7 @@ from paper_runtime_acceptance import (  # noqa: E402
 
 
 def _healthy_payload():
-    return {
+    payload = {
         "status": "healthy",
         "modules": [
             {
@@ -190,6 +190,25 @@ def _healthy_payload():
             },
         ],
     }
+
+    payload["modules"].append(
+        {
+            "module_id": "opportunity-scanner",
+            "details": {
+                "scan_runtime": {
+                    "configured_timeout_seconds": 5.0,
+                    "symbol_execution": {
+                        "count": 100,
+                        "p50_ms": 100,
+                        "p95_ms": 500,
+                        "p99_ms": 900,
+                        "max_ms": 1200,
+                    },
+                }
+            },
+        }
+    )
+    return payload
 
 
 def _redis_groups():
@@ -624,3 +643,42 @@ def test_cpu_profile_summary_reports_function_level_cpu_cost(tmp_path):
     assert report["scope"].startswith("main runtime thread")
     assert report["top_functions"]
     assert any(item["function"] == "profiled_work" for item in report["top_functions"])
+
+
+
+def test_acceptance_blocks_scanner_execution_that_misses_analysis_deadline():
+    health = _healthy_payload()
+    scanner = next(
+        item for item in health["modules"]
+        if item["module_id"] == "opportunity-scanner"
+    )["details"]["scan_runtime"]["symbol_execution"]
+    scanner.update({"p95_ms": 5600, "p99_ms": 6200, "max_ms": 7100})
+
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+    )
+
+    assert any("scanner symbol execution p95_ms" in item for item in blockers)
+    assert any("scanner symbol execution p99_ms" in item for item in blockers)
+    assert any("scanner symbol execution max_ms" in item for item in blockers)
+
+
+def test_acceptance_fails_closed_when_scanner_execution_samples_are_missing():
+    health = _healthy_payload()
+    scanner = next(
+        item for item in health["modules"]
+        if item["module_id"] == "opportunity-scanner"
+    )["details"]["scan_runtime"]
+    scanner["symbol_execution"]["count"] = 0
+
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+    )
+
+    assert any("insufficient scanner execution samples" in item for item in blockers)
