@@ -163,6 +163,33 @@ Continuation work on the same PR branch. See also
   2/4 workers; scanner feature bundle is serialization-bound and the pool's
   value is event-loop protection, not raw throughput.
 
+### Retry deduplication and Redis consumer fan-out follow-up
+
+- The canonical persistence sink now derives stable per-table retry tokens from
+  source event IDs and passes them through to ClickHouse async inserts. The
+  repository enables `async_insert_deduplicate` and per-chunk
+  `insert_deduplication_token` settings when a token is supplied.
+- Freshly created legacy market tables (`trade_ticks`, `depth_events`,
+  `order_book_snapshots`) now request a bounded
+  `non_replicated_deduplication_window = 10000`. `CREATE TABLE IF NOT EXISTS`
+  does not retrofit an existing table. Existing staging tables must be checked
+  with `SHOW CREATE TABLE` and require an explicitly approved ALTER/migration
+  before this protection can be relied on there.
+- This is bounded, best-effort retry deduplication, not crash-safe exactly-once:
+  the server window can expire, and a retried event can be coalesced into a
+  different batch (therefore a different token). Canonical
+  `market_event_versions` uses `ReplacingMergeTree(event_revision)` keyed by
+  instrument/event ID, but physical duplicates may remain until merges and
+  readers requiring uniqueness must use an appropriate FINAL/versioned view.
+  A durable event-level ledger or migration to event-keyed deduplicating
+  projections is still required for a full guarantee.
+- Redis consumer fan-out now reuses a TTL-/size-bounded decoded event cache
+  across consumer groups while returning isolated payload copies. It avoids
+  repeated JSON parsing/Event construction, but deep-copy cost remains and
+  no handler execution or ACK is shared. Consumer batches remain bounded by
+  `CONSUMER_BATCH_SIZE` and each handler's configured `max_in_flight`.
+- No live schema migration, Redis mutation, or VPS deployment was performed.
+
 ### Historical findings - status after the 2026-12-24 follow-up
 
 - The Market OS persistence ACK path has since been changed to wait for the
