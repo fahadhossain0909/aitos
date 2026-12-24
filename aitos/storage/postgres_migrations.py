@@ -405,6 +405,81 @@ MIGRATIONS = (
               (account_scope, trade_id, updated_at)
             """,
         ),
+    ),,
+    Migration(
+        version=8,
+        name="durable_market_event_inbox_and_batches",
+        statements=(
+            """
+            CREATE TABLE IF NOT EXISTS aitos_market_event_inbox (
+                stream_key TEXT NOT NULL,
+                consumer_group TEXT NOT NULL,
+                entry_id TEXT NOT NULL,
+                event_id TEXT NOT NULL,
+                payload JSONB NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending','batched','projected','dead_letter')),
+                batch_id TEXT,
+                batch_position INTEGER,
+                first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                projected_at TIMESTAMPTZ,
+                projection_attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                PRIMARY KEY (stream_key, consumer_group, entry_id),
+                UNIQUE (stream_key, consumer_group, event_id),
+                CHECK (
+                    (batch_id IS NULL AND batch_position IS NULL)
+                    OR (batch_id IS NOT NULL AND batch_position >= 0)
+                )
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_aitos_market_inbox_pending
+            ON aitos_market_event_inbox
+                (consumer_group, stream_key, first_seen_at, entry_id)
+            WHERE status IN ('pending','batched')
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS aitos_market_event_batches (
+                batch_id TEXT PRIMARY KEY,
+                stream_key TEXT NOT NULL,
+                consumer_group TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (state IN ('pending','leased','projected','failed')),
+                expected_count INTEGER NOT NULL CHECK (expected_count > 0),
+                lease_owner TEXT,
+                lease_fence BIGINT NOT NULL DEFAULT 0 CHECK (lease_fence >= 0),
+                lease_until TIMESTAMPTZ,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                projected_at TIMESTAMPTZ,
+                last_error TEXT
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_aitos_market_batches_recovery
+            ON aitos_market_event_batches
+                (state, lease_until, created_at)
+            WHERE state IN ('pending','leased')
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS aitos_market_event_batch_items (
+                batch_id TEXT NOT NULL
+                    REFERENCES aitos_market_event_batches(batch_id),
+                stream_key TEXT NOT NULL,
+                consumer_group TEXT NOT NULL,
+                entry_id TEXT NOT NULL,
+                ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
+                PRIMARY KEY (batch_id, ordinal),
+                UNIQUE (stream_key, consumer_group, entry_id),
+                FOREIGN KEY (stream_key, consumer_group, entry_id)
+                    REFERENCES aitos_market_event_inbox
+                        (stream_key, consumer_group, entry_id)
+            )
+            """,
+        ),
     ),
 )
 
