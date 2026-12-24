@@ -130,6 +130,26 @@ def _healthy_payload():
                 "details": {
                     "consumed_events": 1000,
                     "acked_events": 1000,
+                    "decoded_event_cache": {
+                        "size": 1,
+                        "max_entries": 4096,
+                        "hits": 500,
+                        "misses": 100,
+                        "decode_latency": {
+                            "count": 100,
+                            "p50_ms": 0.1,
+                            "p95_ms": 0.2,
+                            "p99_ms": 0.3,
+                            "max_ms": 0.5,
+                        },
+                        "handler_copy_latency": {
+                            "count": 600,
+                            "p50_ms": 0.1,
+                            "p95_ms": 0.2,
+                            "p99_ms": 0.3,
+                            "max_ms": 0.5,
+                        },
+                    },
                     "consumer": {
                         "read_latency": {
                             "count": 1,
@@ -682,3 +702,33 @@ def test_acceptance_fails_closed_when_scanner_execution_samples_are_missing():
     )
 
     assert any("insufficient scanner execution samples" in item for item in blockers)
+
+
+
+def test_acceptance_requires_measured_shared_decode_and_isolated_copy_cost():
+    blockers, _ = evaluate(
+        _healthy_payload(),
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        require_shared_decode=True,
+    )
+    assert blockers == []
+
+
+def test_acceptance_fails_closed_when_shared_decode_has_no_cache_hits():
+    health = _healthy_payload()
+    event_bus = next(
+        item for item in health["modules"] if item["module_id"] == "event-bus"
+    )["details"]
+    event_bus["decoded_event_cache"]["hits"] = 0
+
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        require_shared_decode=True,
+    )
+
+    assert any("no measured cross-group hits" in item for item in blockers)
