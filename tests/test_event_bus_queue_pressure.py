@@ -249,7 +249,6 @@ async def test_queue_lag_is_unknown_when_unread_entries_were_trimmed():
     assert bus._trimmed_unread_detected == 1
 
 
-
 @pytest.mark.asyncio
 async def test_queue_pressure_snapshot_flags_trim_only_when_unread_entries_are_missing(
     monkeypatch,
