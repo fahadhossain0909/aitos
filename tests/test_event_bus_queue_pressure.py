@@ -339,3 +339,44 @@ def test_stream_event_decode_cache_separates_stream_entries():
     assert first is not third
     assert bus._decoded_event_cache_misses == 3
     assert len(bus._decoded_event_cache) == 3
+
+
+@pytest.mark.parametrize("entry_ids", [("10-0", "11-0", "12-0")])
+def test_stream_event_decode_cache_evicts_oldest_when_full(monkeypatch, entry_ids):
+    from aitos.eventbus import redis_bus
+    from aitos.core.contracts import Event
+
+    monkeypatch.setattr(redis_bus, "DECODED_EVENT_CACHE_MAX_ENTRIES", 2)
+    bus = EventBus(PendingRedis())
+    raw = Event(
+        topic="market.trade.BTCUSDT",
+        payload={"price": 100.0},
+        source_module="test",
+    ).to_wire()
+
+    for entry_id in entry_ids:
+        bus._decode_stream_event("stream:market.trade.BTCUSDT", entry_id, raw)
+
+    assert len(bus._decoded_event_cache) == 2
+    assert ("stream:market.trade.BTCUSDT", "10-0", raw["event_id"]) not in bus._decoded_event_cache
+
+
+def test_stream_event_decode_cache_expires_entries(monkeypatch):
+    from aitos.eventbus import redis_bus
+    from aitos.core.contracts import Event
+
+    now = [100.0]
+    monkeypatch.setattr(redis_bus.time, "monotonic", lambda: now[0])
+    bus = EventBus(PendingRedis())
+    raw = Event(
+        topic="market.trade.BTCUSDT",
+        payload={"price": 100.0},
+        source_module="test",
+    ).to_wire()
+
+    bus._decode_stream_event("stream:market.trade.BTCUSDT", "10-0", raw)
+    now[0] += redis_bus.DECODED_EVENT_CACHE_TTL_SECONDS + 0.01
+    bus._decode_stream_event("stream:market.trade.BTCUSDT", "10-0", raw)
+
+    assert bus._decoded_event_cache_misses == 2
+    assert bus._decoded_event_cache_hits == 0
