@@ -498,7 +498,7 @@ async def test_market_os_suppresses_redelivery_after_successful_flush():
 async def test_market_os_pending_buffer_is_bounded_during_storage_outage():
     repository = FakeRepository()
     service = MarketOSPersistence(
-        None, repository, batch_size=2, max_pending_rows=2
+        None, repository, batch_size=10, max_pending_rows=2
     )
     events = [
         Event(
