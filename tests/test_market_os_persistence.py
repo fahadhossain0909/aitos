@@ -492,3 +492,35 @@ async def test_market_os_suppresses_redelivery_after_successful_flush():
     assert len(repository._client.inserts) == 1
     assert service._events_persisted == 1
     assert event.event_id in service._persisted_event_ids["market_orderflow"]
+
+
+@pytest.mark.asyncio
+async def test_market_os_pending_buffer_is_bounded_during_storage_outage():
+    repository = FakeRepository()
+    service = MarketOSPersistence(
+        None, repository, batch_size=2, max_pending_rows=2
+    )
+    events = [
+        Event(
+            topic="market.orderflow.BTCUSDT",
+            payload={"trade_count": index},
+            source_module="test",
+        )
+        for index in (1, 2, 3)
+    ]
+    handlers = [
+        asyncio.create_task(service._handle_orderflow(event))
+        for event in events[:2]
+    ]
+    await asyncio.sleep(0)
+
+    with pytest.raises(RuntimeError, match="pending buffer is full"):
+        await service._handle_orderflow(events[2])
+
+    assert len(service._buffers["market_orderflow"]) == 2
+    assert len(service._buffers["market_orderflow"]) <= service._max_pending_rows
+
+    await service._flush_table("market_orderflow", None)
+    await asyncio.gather(*handlers)
+    assert len(repository._client.inserts) == 1
+    assert len(repository._client.inserts[0][1]) == 2
