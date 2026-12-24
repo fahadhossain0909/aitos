@@ -422,3 +422,55 @@ async def test_cancelled_market_os_flush_requeues_rows_and_waiters():
 
     assert len(repository._client.inserts) == 1
     assert service._events_persisted == 1
+
+
+@pytest.mark.asyncio
+async def test_market_os_flushes_are_serialized_per_table():
+    class FirstInsertBlockingClient(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.first_started = asyncio.Event()
+            self.release_first = asyncio.Event()
+            self.calls = 0
+
+        async def insert(self, table, rows, column_names):
+            self.calls += 1
+            if self.calls == 1:
+                self.first_started.set()
+                await self.release_first.wait()
+            await super().insert(table, rows, column_names)
+
+    repository = FakeRepository()
+    repository._client = FirstInsertBlockingClient()
+    service = MarketOSPersistence(None, repository, batch_size=1)
+
+    first = asyncio.create_task(
+        service._handle_orderflow(
+            Event(
+                topic="market.orderflow.BTCUSDT",
+                payload={"trade_count": 1},
+                source_module="test",
+            )
+        )
+    )
+    await repository._client.first_started.wait()
+
+    second = asyncio.create_task(
+        service._handle_orderflow(
+            Event(
+                topic="market.orderflow.BTCUSDT",
+                payload={"trade_count": 2},
+                source_module="test",
+            )
+        )
+    )
+    await asyncio.sleep(0)
+    assert repository._client.calls == 1
+
+    repository._client.release_first.set()
+    await asyncio.gather(first, second)
+
+    inserted_trade_counts = [
+        rows[0][3] for _table, rows, _columns in repository._client.inserts
+    ]
+    assert inserted_trade_counts == [1, 2]
