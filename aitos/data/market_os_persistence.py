@@ -361,6 +361,17 @@ class MarketOSPersistence(AITOSModule):
                     logger.exception("Market OS flush task failed during shutdown")
                 self._flush_task = None
             await self._flush_all()
+            # If ClickHouse remains unavailable at shutdown, release every
+            # blocked consumer explicitly. The rows stay buffered for restart
+            # recovery; no handler is allowed to wait forever.
+            for table, waiters in self._buffer_waiters.items():
+                for waiter in waiters:
+                    if not waiter.done():
+                        waiter.set_exception(
+                            RuntimeError(
+                                f"Market OS shutdown before {table} became durable"
+                            )
+                        )
         finally:
             self._initialized = False
 
