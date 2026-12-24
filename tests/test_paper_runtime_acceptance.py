@@ -665,12 +665,10 @@ def test_cpu_profile_summary_reports_function_level_cpu_cost(tmp_path):
     assert any(item["function"] == "profiled_work" for item in report["top_functions"])
 
 
-
 def test_acceptance_blocks_scanner_execution_that_misses_analysis_deadline():
     health = _healthy_payload()
     scanner = next(
-        item for item in health["modules"]
-        if item["module_id"] == "opportunity-scanner"
+        item for item in health["modules"] if item["module_id"] == "opportunity-scanner"
     )["details"]["scan_runtime"]["symbol_execution"]
     scanner.update({"p95_ms": 5600, "p99_ms": 6200, "max_ms": 7100})
 
@@ -701,8 +699,9 @@ def test_acceptance_fails_closed_when_scanner_execution_samples_are_missing():
         _redis_groups(),
     )
 
-    assert any("insufficient scanner execution samples" in item for item in blockers)
-
+    assert any(
+        "insufficient scanner execution samples" in item for item in blockers
+    )
 
 
 def test_acceptance_requires_measured_shared_decode_and_isolated_copy_cost():
