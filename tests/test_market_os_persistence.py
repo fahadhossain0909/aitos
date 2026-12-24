@@ -511,9 +511,7 @@ async def test_market_os_capacity_includes_inflight_batch():
 
     repository = FakeRepository()
     repository._client = BlockingClient()
-    service = MarketOSPersistence(
-        None, repository, batch_size=1, max_pending_rows=1
-    )
+    service = MarketOSPersistence(None, repository, batch_size=1, max_pending_rows=1)
     first = Event(
         topic="market.orderflow.BTCUSDT",
         payload={"trade_count": 1},
