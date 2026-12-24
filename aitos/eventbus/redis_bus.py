@@ -207,6 +207,8 @@ class EventBus(AITOSModule):
         ] = OrderedDict()
         self._decoded_event_cache_hits = 0
         self._decoded_event_cache_misses = 0
+        self._decoded_event_decode_samples_ms: deque[float] = deque(maxlen=2048)
+        self._decoded_event_copy_samples_ms: deque[float] = deque(maxlen=2048)
 
     @property
     def module_id(self) -> str:
@@ -275,6 +277,12 @@ class EventBus(AITOSModule):
                     "ttl_seconds": DECODED_EVENT_CACHE_TTL_SECONDS,
                     "hits": self._decoded_event_cache_hits,
                     "misses": self._decoded_event_cache_misses,
+                    "decode_latency": self._sample_summary(
+                        self._decoded_event_decode_samples_ms
+                    ),
+                    "handler_copy_latency": self._sample_summary(
+                        self._decoded_event_copy_samples_ms
+                    ),
                 },
                 "consumer": {
                     "read_latency": self._sample_summary(
@@ -1244,7 +1252,12 @@ class EventBus(AITOSModule):
             raw_event_id = raw_event_id.decode()
         if raw_event_id is None:
             self._decoded_event_cache_misses += 1
-            return Event.from_wire(fields)
+            decode_started = time.perf_counter()
+            event = Event.from_wire(fields)
+            self._decoded_event_decode_samples_ms.append(
+                (time.perf_counter() - decode_started) * 1000.0
+            )
+            return event
 
         key = (stream_key, _stream_id_text(entry_id), str(raw_event_id))
         now = time.monotonic()
@@ -1256,15 +1269,29 @@ class EventBus(AITOSModule):
                 self._decoded_event_cache_hits += 1
                 # Never expose the cached payload to handlers: legacy handlers
                 # receive an independent mutable dict for each delivery.
-                return replace(event, payload=copy.deepcopy(event.payload))
+                copy_started = time.perf_counter()
+                isolated = replace(event, payload=copy.deepcopy(event.payload))
+                self._decoded_event_copy_samples_ms.append(
+                    (time.perf_counter() - copy_started) * 1000.0
+                )
+                return isolated
             self._decoded_event_cache.pop(key, None)
 
+        decode_started = time.perf_counter()
         event = Event.from_wire(fields)
+        self._decoded_event_decode_samples_ms.append(
+            (time.perf_counter() - decode_started) * 1000.0
+        )
         self._decoded_event_cache[key] = (now, event)
         self._decoded_event_cache_misses += 1
         while len(self._decoded_event_cache) > DECODED_EVENT_CACHE_MAX_ENTRIES:
             self._decoded_event_cache.popitem(last=False)
-        return replace(event, payload=copy.deepcopy(event.payload))
+        copy_started = time.perf_counter()
+        isolated = replace(event, payload=copy.deepcopy(event.payload))
+        self._decoded_event_copy_samples_ms.append(
+            (time.perf_counter() - copy_started) * 1000.0
+        )
+        return isolated
 
     async def _consume_loop(
         self,
