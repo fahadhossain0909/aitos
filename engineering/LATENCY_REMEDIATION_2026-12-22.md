@@ -163,14 +163,23 @@ Continuation work on the same PR branch. See also
   2/4 workers; scanner feature bundle is serialization-bound and the pool's
   value is event-loop protection, not raw throughput.
 
-### Still open (evidence in the baseline/report)
+### Historical findings - status after the 2026-12-24 follow-up
 
-- Partial-batch persistence retries can duplicate rows; Market OS ACKs before
-  durability.
-- Per-table insert lock limits async-insert coalescing and creates many parts.
-- Duplicate local + Redis dispatch for the live scanner cache.
-- Health payload is still large and probe cost remains non-trivial.
-- Staging: Redis AOF corruption and tmpfs data root block deployment.
+- The Market OS persistence ACK path has since been changed to wait for the
+  corresponding ClickHouse flush. The earlier statement that it ACKed before
+  durability is superseded. The separate canonical market-data persistence
+  sink also waits for durable completion, but a partially successful multi-table
+  batch can still be retried as a whole and duplicate rows.
+- Per-table insert locks still serialize writes to the same table. Independent
+  tables in one batch run concurrently; same-table async-insert coalescing and
+  part-count impact still need measurement before changing this ordering.
+- The local scanner-cache dispatch path and Redis consumers still both exist.
+  Whether a given event is duplicated depends on the subscriber wiring; do not
+  remove either path until runtime traces prove which consumers receive both.
+- Health/metrics caching and log throttling reduce repeated work, but the
+  health payload remains large and overload probe cost is still measurable.
+- Staging remains NO-GO: Redis AOF corruption, non-durable tmpfs data paths and
+  missing verified backup/restore evidence are independent blockers.
 
 ## Follow-up - persistence ACK and bounded-memory hardening (2026-12-24)
 
