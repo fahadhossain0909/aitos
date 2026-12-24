@@ -72,6 +72,9 @@ class DataIngestionService(_LegacyDataIngestionService):
     """Legacy-compatible facade backed by bounded canonical market-data runtimes."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._publish_all_ticker_symbols = bool(
+            kwargs.pop("publish_all_ticker_symbols", False)
+        )
         live_trade_handler = kwargs.get("live_trade_handler")
         live_orderbook_handler = kwargs.get("live_orderbook_handler")
         scanner = next(
@@ -339,7 +342,9 @@ class DataIngestionService(_LegacyDataIngestionService):
                     self._universe_market_context.on_ticker
                 )
                 self._auxiliary_runtime.set_ticker_publish_symbols(
-                    DEEP_HISTORICAL_SYMBOLS
+                    None
+                    if self._publish_all_ticker_symbols
+                    else DEEP_HISTORICAL_SYMBOLS
                 )
             self._universe_context_started = True
             if self._scanner is not None:
