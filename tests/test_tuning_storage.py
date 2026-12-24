@@ -89,3 +89,39 @@ async def test_market_event_versions_use_durable_async_insert():
     assert settings["async_insert_use_adaptive_busy_timeout"] == 1
     assert settings["async_insert_busy_timeout_ms"] > 0
     assert repository._last_event_time == event_time.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_clickhouse_retry_token_is_stable_per_insert_chunk():
+    repository = MarketDataRepository(batch_size=2, query_timeout_seconds=5)
+    repository._initialized = True
+    repository._client = SimpleNamespace(
+        insert=AsyncMock(),
+        create_insert_context=None,
+    )
+
+    async def insert_attempt():
+        await repository._insert_rows(
+            "trade_ticks",
+            [[1], [2], [3], [4], [5]],
+            column_names=["value"],
+            idempotency_key="aitos:trade_ticks:stable-batch",
+        )
+        return [
+            item.kwargs["settings"]["insert_deduplication_token"]
+            for item in repository._client.insert.await_args_list[-3:]
+        ]
+
+    first = await insert_attempt()
+    second = await insert_attempt()
+
+    assert first == second
+    assert first == [
+        "aitos:trade_ticks:stable-batch:0",
+        "aitos:trade_ticks:stable-batch:1",
+        "aitos:trade_ticks:stable-batch:2",
+    ]
+    assert all(
+        item.kwargs["settings"]["async_insert_deduplicate"] == 1
+        for item in repository._client.insert.await_args_list
+    )
