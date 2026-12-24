@@ -184,10 +184,10 @@ async def test_queue_pressure_snapshot_reports_unread_and_pending_counts(monkeyp
         "oldest_pending_idle_seconds": 12.5,
         "oldest_available_age_seconds": 3.5,
         "max_age_seconds": 12.5,
-        # The oldest remaining entry is newer than the group cursor: the
-        # capped stream discarded entries this group had not delivered.
-        "trimmed_ahead_groups": 1,
-        "trimmed_streams": ["stream:market.trade.BTCUSDT"],
+        # Unread entries still exist after the cursor, so this is backlog,
+        # not proof that retention trimmed undelivered entries.
+        "trimmed_ahead_groups": 0,
+        "trimmed_streams": [],
     }
 
 
@@ -246,4 +246,46 @@ async def test_queue_lag_is_unknown_when_unread_entries_were_trimmed():
     # Unread entries are gone from the capped stream: report unknown rather
     # than a healthy zero-second backlog.
     assert await bus.queue_lag_seconds() is None
+    assert bus._trimmed_unread_detected == 1
+
+
+
+@pytest.mark.asyncio
+async def test_queue_pressure_snapshot_flags_trim_only_when_unread_entries_are_missing(
+    monkeypatch,
+):
+    from aitos.eventbus import redis_bus
+
+    monkeypatch.setattr(redis_bus.time, "time", lambda: 1_800_000_000.0)
+
+    class TrimmedRedis(PendingRedis):
+        async def xinfo_groups(self, stream):
+            return [
+                {
+                    "name": "scanner",
+                    "lag": 4,
+                    "last-delivered-id": "1000-0",
+                }
+            ]
+
+        async def xrange(self, stream, *, min, max, count):
+            if min == "-":
+                return [("2000-0", {b"payload": b"newest retained"})]
+            assert min == "(1000-0"
+            return []
+
+        async def xpending(self, stream, group):
+            return {"pending": 0}
+
+    bus = EventBus(TrimmedRedis())
+    bus._known_topics.add("market.trade.BTCUSDT")
+    bus._subscriptions = [
+        SimpleNamespace(topic_pattern="market.trade.*", group="scanner")
+    ]
+
+    pressure = await bus.queue_pressure_snapshot()
+
+    assert pressure["unread_count"] == 4
+    assert pressure["trimmed_ahead_groups"] == 1
+    assert pressure["trimmed_streams"] == ["stream:market.trade.BTCUSDT"]
     assert bus._trimmed_unread_detected == 1
