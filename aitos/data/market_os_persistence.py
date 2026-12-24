@@ -116,6 +116,18 @@ class MarketOSPersistence(AITOSModule):
             "live_analytics_events": [],
             "market_events": [],
         }
+        # EventBus ACKs only after the corresponding row is durably flushed.
+        # Keep one waiter per event ID so Redis redelivery after a failed flush
+        # attaches to the existing buffered row instead of duplicating it.
+        self._buffer_waiters: dict[str, list[asyncio.Future[None]]] = {
+            table: [] for table in self._buffers
+        }
+        self._buffer_event_ids: dict[str, list[str]] = {
+            table: [] for table in self._buffers
+        }
+        self._buffer_event_waiters: dict[str, dict[str, asyncio.Future[None]]] = {
+            table: {} for table in self._buffers
+        }
         self._column_names = {
             "market_orderflow": [
                 "time",
@@ -487,12 +499,21 @@ class MarketOSPersistence(AITOSModule):
         if self._repository is None:
             return
         async with self._flush_lock:
-            self._buffers[table].append(row)
+            waiter = self._buffer_event_waiters[table].get(event.event_id)
+            if waiter is None:
+                waiter = asyncio.get_running_loop().create_future()
+                self._buffers[table].append(row)
+                self._buffer_waiters[table].append(waiter)
+                self._buffer_event_ids[table].append(event.event_id)
+                self._buffer_event_waiters[table][event.event_id] = waiter
+            # A retry for an event already buffered reuses its original row
+            # and completion future. It must not append a duplicate projection.
             flush_now = len(self._buffers[table]) >= self._batch_size
         if flush_now:
             await self._flush_table(table, event)
-        else:
-            self._record_success(event)
+        # The Redis consumer handler remains pending until ClickHouse confirms
+        # the insert. A periodic flush handles batches below the size threshold.
+        await waiter
 
     async def _flush_loop(self) -> None:
         try:
@@ -513,7 +534,11 @@ class MarketOSPersistence(AITOSModule):
             rows = self._buffers[table]
             if not rows:
                 return
+            waiters = self._buffer_waiters[table]
+            event_ids = self._buffer_event_ids[table]
             self._buffers[table] = []
+            self._buffer_waiters[table] = []
+            self._buffer_event_ids[table] = []
         write_started = time.perf_counter()
         try:
             repository_insert = getattr(self._repository, "_insert_rows", None)
@@ -534,6 +559,12 @@ class MarketOSPersistence(AITOSModule):
                 self._last_retry_outcome = "recovered"
             else:
                 self._last_retry_outcome = "persisted"
+            async with self._flush_lock:
+                for event_id, waiter in zip(event_ids, waiters):
+                    if self._buffer_event_waiters[table].get(event_id) is waiter:
+                        self._buffer_event_waiters[table].pop(event_id, None)
+                    if not waiter.done():
+                        waiter.set_result(None)
         except Exception as exc:
             self._table_write_samples_ms[table].append(
                 (time.perf_counter() - write_started) * 1000.0
@@ -548,6 +579,8 @@ class MarketOSPersistence(AITOSModule):
             self._last_retry_at = datetime.now(timezone.utc).isoformat()
             async with self._flush_lock:
                 self._buffers[table][0:0] = rows
+                self._buffer_waiters[table][0:0] = waiters
+                self._buffer_event_ids[table][0:0] = event_ids
             logger.exception(
                 "failed to persist Market OS batch",
                 extra={
