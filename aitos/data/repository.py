@@ -49,12 +49,14 @@ CREATE TABLE IF NOT EXISTS order_book_snapshots (
     time DateTime64(3, 'UTC'), symbol String, bid_levels String, ask_levels String,
     spread Float64, depth_ratio Float64, last_update_id UInt64
 ) ENGINE = MergeTree() PARTITION BY toYYYYMM(time) ORDER BY (symbol, time)
+SETTINGS non_replicated_deduplication_window = 10000
 """
 CREATE_TRADE_TICKS = """
 CREATE TABLE IF NOT EXISTS trade_ticks (
     time DateTime64(3, 'UTC'), symbol String, trade_id UInt64, price Float64,
     quantity Float64, side String, is_buyer_maker UInt8
 ) ENGINE = MergeTree() PARTITION BY toYYYYMM(time) ORDER BY (symbol, time)
+SETTINGS non_replicated_deduplication_window = 10000
 """
 CREATE_FUNDING_RATES = """
 CREATE TABLE IF NOT EXISTS funding_rates (
@@ -68,6 +70,7 @@ CREATE TABLE IF NOT EXISTS depth_events (
 ) ENGINE = MergeTree()
 PARTITION BY toYYYYMM(event_time)
 ORDER BY (symbol, event_time, final_update_id)
+SETTINGS non_replicated_deduplication_window = 10000
 """
 CREATE_OPEN_INTEREST = """
 CREATE TABLE IF NOT EXISTS open_interest (
