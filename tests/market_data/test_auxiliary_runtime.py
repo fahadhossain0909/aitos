@@ -174,7 +174,6 @@ async def _record(published, event):
     published.append(event)
 
 
-
 @pytest.mark.asyncio
 async def test_ticker_publish_allowlist_tracks_rotating_symbols_and_keeps_anchors():
     adapter = _TickerAdapter(
