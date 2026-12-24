@@ -1337,9 +1337,7 @@ class EventBus(AITOSModule):
                     self._last_consumed_at = datetime.now(timezone.utc).isoformat()
                     failures = 0
                     try:
-                        event = self._decode_stream_event(
-                            entry[0], entry[1], fields
-                        )
+                        event = self._decode_stream_event(entry[0], entry[1], fields)
                     except Exception as exc:
                         if max_in_flight == 1:
                             fields["_delivery_attempts"] = MAX_DELIVERY_ATTEMPTS - 1
