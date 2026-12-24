@@ -414,7 +414,7 @@ class CanonicalMarketDataPersistenceSink:
     def _batch_idempotency_key(table: str, events: list[MarketEvent]) -> str:
         """Stable token for retrying the exact same logical table batch."""
         event_ids = sorted({str(event.event_id) for event in events})
-        material = "\\n".join(event_ids).encode("utf-8")
+        material = "\n".join(event_ids).encode("utf-8")
         digest = hashlib.sha256(material).hexdigest()
         return f"aitos:{table}:{digest}"
 
@@ -453,8 +453,12 @@ class CanonicalMarketDataPersistenceSink:
         if versioned_batch_writer is not None:
             writes.append(
                 self._record_table_write(
-                    "market_event_versions", versioned_batch_writer, events,
-                    idempotency_key=self._batch_idempotency_key("market_event_versions", events)
+                    "market_event_versions",
+                    versioned_batch_writer,
+                    events,
+                    idempotency_key=self._batch_idempotency_key(
+                        "market_event_versions", events
+                    )
                 )
             )
             expected_versioned = True
@@ -486,7 +490,9 @@ class CanonicalMarketDataPersistenceSink:
                     "trade_ticks",
                     self._repository.save_trade_ticks,
                     [TradeTick.from_dict(dict(event.payload)) for event in trades],
-                    idempotency_key=self._batch_idempotency_key("trade_ticks", trades),
+                    idempotency_key=self._batch_idempotency_key(
+                        "trade_ticks", trades
+                    ),
                 )
             )
 
@@ -505,7 +511,9 @@ class CanonicalMarketDataPersistenceSink:
                         }
                         for event in deltas
                     ],
-                    idempotency_key=self._batch_idempotency_key("depth_events", deltas),
+                    idempotency_key=self._batch_idempotency_key(
+                        "depth_events", deltas
+                    ),
                 )
             )
 
@@ -530,7 +538,9 @@ class CanonicalMarketDataPersistenceSink:
                     "order_book_snapshots",
                     self._repository.save_order_book_snapshots,
                     snapshots,
-                    idempotency_key=self._batch_idempotency_key("order_book_snapshots", books),
+                    idempotency_key=self._batch_idempotency_key(
+                        "order_book_snapshots", books
+                    ),
                 )
             )
 
