@@ -367,11 +367,10 @@ class MarketOSPersistence(AITOSModule):
             for table, waiters in self._buffer_waiters.items():
                 for waiter in waiters:
                     if not waiter.done():
-                        waiter.set_exception(
-                            RuntimeError(
-                                f"Market OS shutdown before {table} became durable"
-                            )
-                        )
+                        # The Redis consumer remains unacked and will recover
+                        # this event after restart; cancel only the in-process
+                        # waiter rather than emitting an unobserved exception.
+                        waiter.cancel()
         finally:
             self._initialized = False
 
@@ -524,7 +523,7 @@ class MarketOSPersistence(AITOSModule):
             await self._flush_table(table, event)
         # The Redis consumer handler remains pending until ClickHouse confirms
         # the insert. A periodic flush handles batches below the size threshold.
-        await waiter
+        await asyncio.shield(waiter)
 
     async def _flush_loop(self) -> None:
         try:
