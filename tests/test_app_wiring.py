@@ -612,6 +612,7 @@ async def test_opt_in_market_shadow_consumer_follows_app_lifecycle(event_bus):
 
     assert components.market_shadow_consumer is consumer
     assert components.data_ingestion.market_data_bus is not None
+    assert components.data_ingestion._publish_all_ticker_symbols is True
     assert consumer.snapshot().started is False
 
     await initialize_all(components)
