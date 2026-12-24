@@ -231,7 +231,6 @@ async def test_postgres_market_and_journal_round_trip():
         await retry_journal.shutdown()
 
 
-
 @pytest.mark.asyncio
 async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeover():
     dsn = os.getenv("AITOS_TEST_POSTGRES_URL")
@@ -247,16 +246,22 @@ async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeov
     payload = {"event_id": "event-1", "symbol": "BTCUSDT", "trade": {"price": 100}}
     try:
         first = await market.record_market_event_delivery(
-            stream_key=stream_key, consumer_group=group, entry_id="1-0",
-            event_id="event-1", payload=payload,
+            stream_key=stream_key,
+            consumer_group=group,
+            entry_id="1-0",
+            event_id="event-1",
+            payload=payload,
         )
         assert first["status"] == "pending"
         assert first["duplicate_delivery"] is False
 
         # Lost caller acknowledgement: retrying the same Redis identity is idempotent.
         retry = await restarted.record_market_event_delivery(
-            stream_key=stream_key, consumer_group=group, entry_id="1-0",
-            event_id="event-1", payload=payload,
+            stream_key=stream_key,
+            consumer_group=group,
+            entry_id="1-0",
+            event_id="event-1",
+            payload=payload,
         )
         assert retry["entry_id"] == "1-0"
         assert retry["status"] == "pending"
@@ -264,8 +269,11 @@ async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeov
         # A duplicate publication with a new Redis ID resolves to the same
         # durable event identity; it must not create a second inbox row.
         duplicate = await restarted.record_market_event_delivery(
-            stream_key=stream_key, consumer_group=group, entry_id="2-0",
-            event_id="event-1", payload=payload,
+            stream_key=stream_key,
+            consumer_group=group,
+            entry_id="2-0",
+            event_id="event-1",
+            payload=payload,
         )
         assert duplicate["duplicate_delivery"] is True
         assert duplicate["entry_id"] == "1-0"
@@ -276,8 +284,10 @@ async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeov
         assert batch is not None
         assert batch["entry_ids"] == ["1-0"]
         first_claim = await market.claim_market_event_batch(
-            batch_id=batch["batch_id"], lease_owner="worker-a",
-            lease_fence=1, lease_seconds=30,
+            batch_id=batch["batch_id"],
+            lease_owner="worker-a",
+            lease_fence=1,
+            lease_seconds=30,
         )
         assert first_claim is not None
         assert first_claim["items"][0]["event_id"] == "event-1"
@@ -290,8 +300,10 @@ async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeov
                 batch["batch_id"],
             )
         second_claim = await restarted.claim_market_event_batch(
-            batch_id=batch["batch_id"], lease_owner="worker-b",
-            lease_fence=2, lease_seconds=30,
+            batch_id=batch["batch_id"],
+            lease_owner="worker-b",
+            lease_fence=2,
+            lease_seconds=30,
         )
         assert second_claim is not None
         assert second_claim["lease_fence"] == 2
@@ -302,20 +314,28 @@ async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeov
             await market.complete_market_event_batch(
                 batch_id=batch["batch_id"], lease_owner="worker-a", lease_fence=1
             )
-        assert await restarted.complete_market_event_batch(
-            batch_id=batch["batch_id"], lease_owner="worker-b", lease_fence=2
-        ) == 1
+        assert (
+            await restarted.complete_market_event_batch(
+                batch_id=batch["batch_id"], lease_owner="worker-b", lease_fence=2
+            )
+            == 1
+        )
 
         after_restart = await market.record_market_event_delivery(
-            stream_key=stream_key, consumer_group=group, entry_id="1-0",
-            event_id="event-1", payload=payload,
+            stream_key=stream_key,
+            consumer_group=group,
+            entry_id="1-0",
+            event_id="event-1",
+            payload=payload,
         )
         assert after_restart["status"] == "projected"
         async with market._pool.acquire() as conn:
             count = await conn.fetchval(
                 "SELECT count(*) FROM aitos_market_event_inbox "
                 "WHERE stream_key = $1 AND consumer_group = $2 AND event_id = $3",
-                stream_key, group, "event-1",
+                stream_key,
+                group,
+                "event-1",
             )
         assert count == 1
     finally:
