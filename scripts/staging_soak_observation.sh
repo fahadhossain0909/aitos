@@ -2,6 +2,8 @@ set -Eeuo pipefail
 cd /opt/aitos-staging
 mkdir -p "$HOME/aitos-staging-audit"
 REPORT="$HOME/aitos-staging-audit/soak.txt"
+QUEUE_HISTORY_FILE="$HOME/aitos-staging-audit/queue-depth-history.tsv"
+: > "$QUEUE_HISTORY_FILE"
 STATE_FILE="$HOME/aitos-staging-audit/soak-state.env"
 test -s "$STATE_FILE" || { echo "Missing persisted soak baseline: $STATE_FILE"; exit 1; }
 declare -A BASELINE_RESTARTS
@@ -56,7 +58,7 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
       echo "paper_container_cpu_pct=$PAPER_CPU_PCT max_allowed_pct=$MAX_PAPER_CPU_PCT"
     fi
     echo "--- market-data, event-loop and persistence acceptance telemetry ---"
-    if ! AITOS_HEALTH_HTTP_STATUS="$SOAK_HEALTH_HTTP" AITOS_HEALTH_BODY="$SOAK_HEALTH_BODY" REDIS_PASSWORD="$REDIS_PASSWORD" AITOS_QUEUE_HISTORY_PATH="$HOME/aitos-staging-audit/queue-depth-history.tsv" AITOS_ACCEPTANCE_MAX_QUEUE_GROWTH_PER_CYCLE="${AITOS_ACCEPTANCE_MAX_QUEUE_GROWTH_PER_CYCLE:-100}" python3 -c '
+    if ! AITOS_HEALTH_HTTP_STATUS="$SOAK_HEALTH_HTTP" AITOS_HEALTH_BODY="$SOAK_HEALTH_BODY" REDIS_PASSWORD="$REDIS_PASSWORD" AITOS_QUEUE_HISTORY_PATH="$QUEUE_HISTORY_FILE" AITOS_ACCEPTANCE_MAX_QUEUE_GROWTH_PER_CYCLE="${AITOS_ACCEPTANCE_MAX_QUEUE_GROWTH_PER_CYCLE:-100}" python3 -c '
     import json, os, subprocess, sys
     from pathlib import Path
     data = json.load(open(os.environ["AITOS_HEALTH_BODY"], encoding="utf-8"))
@@ -81,15 +83,15 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
         history_path = Path(queue_history_path)
         try:
             previous = [
-                int(line.split("\\t", 1)[1])
+                int(line.split("\t", 1)[1])
                 for line in history_path.read_text(encoding="utf-8").splitlines()
-                if "\\t" in line
+                if "\t" in line
             ][-2:]
         except FileNotFoundError:
             previous = []
         history_path.parent.mkdir(parents=True, exist_ok=True)
         with history_path.open("a", encoding="utf-8") as history_file:
-            history_file.write(f"{int(__import__('time').time())}\\t{int(queue_depth)}\\n")
+            history_file.write(f"{int(__import__('time').time())}\t{int(queue_depth)}\n")
         samples = previous + [int(queue_depth)]
         max_growth = int(os.environ.get("AITOS_ACCEPTANCE_MAX_QUEUE_GROWTH_PER_CYCLE", "100"))
         if (
