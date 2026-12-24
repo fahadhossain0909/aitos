@@ -386,6 +386,9 @@ async def build_system(
         repository=market_data_repository,
         live_trade_handler=scanner.accept_live_trade,
         live_orderbook_handler=scanner.accept_live_order_book,
+        # The optional cross-market shadow consumer is a live-only Redis
+        # subscriber; preserve the complete ticker universe only when enabled.
+        publish_all_ticker_symbols=market_shadow_consumer is not None,
     )
     # Share the bounded structural-liquidity snapshot with the position context.
     scanner._aitos_liquidity_state_store = data_ingestion.live_state
