@@ -701,7 +701,8 @@ def test_acceptance_fails_closed_when_scanner_execution_samples_are_missing():
     assert any("insufficient scanner execution samples" in item for item in blockers)
 
 
-def test_acceptance_requires_measured_shared_decode_and_isolated_copy_cost():
+def test_acceptance_requires_measured_shared_decode_and_isolated_copy_cost(monkeypatch):
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "40")
     blockers, _ = evaluate(
         _healthy_payload(),
         _diagnostics(),
