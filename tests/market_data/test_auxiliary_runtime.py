@@ -175,6 +175,35 @@ async def _record(published, event):
 
 
 @pytest.mark.asyncio
+async def test_ticker_shadow_consumer_mode_preserves_full_universe():
+    adapter = _TickerAdapter([_ticker_event("BTCUSDT"), _ticker_event("ETHUSDT")])
+    published = []
+    gateway = MarketDataGateway(
+        "binance", "usd_m_futures", lambda event: _record(published, event)
+    )
+    runtime = BinanceAuxiliaryMarketDataRuntime(adapter, gateway, ["BTCUSDT"])
+    seen = []
+
+    async def on_snapshot(event):
+        seen.append(event.symbol)
+
+    runtime.set_ticker_snapshot_handler(on_snapshot)
+    runtime.set_ticker_publish_symbols(None)
+
+    await runtime.start()
+    try:
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if len(seen) >= 2 and len(published) >= 2:
+                break
+        assert seen == ["BTCUSDT", "ETHUSDT"]
+        assert [event.symbol for event in published] == ["BTCUSDT", "ETHUSDT"]
+        assert runtime.snapshot()["ticker_routing"]["skipped_publish"] == 0
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
 async def test_ticker_publish_allowlist_tracks_rotating_symbols_and_keeps_anchors():
     adapter = _TickerAdapter(
         [
