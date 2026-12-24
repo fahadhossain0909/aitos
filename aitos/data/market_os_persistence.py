@@ -28,6 +28,7 @@ from aitos.logging_setup import get_logger
 logger = get_logger("aitos.data.market_os_persistence")
 BATCH_SIZE = 500
 BATCH_FLUSH_INTERVAL_SECONDS = 1.0
+RECENT_EVENT_ID_CACHE_SIZE = 100_000
 
 CREATE_MARKET_ORDERFLOW = """
 CREATE TABLE IF NOT EXISTS market_orderflow (
@@ -127,6 +128,15 @@ class MarketOSPersistence(AITOSModule):
         }
         self._buffer_event_waiters: dict[str, dict[str, asyncio.Future[None]]] = {
             table: {} for table in self._buffers
+        }
+        # Suppress a Redis redelivery that arrives after a successful ClickHouse
+        # insert but before its ACK is observed. This bounded cache complements
+        # the pending-buffer map; it is process-local, not a crash-safe ledger.
+        self._persisted_event_ids: dict[str, set[str]] = {
+            table: set() for table in self._buffers
+        }
+        self._persisted_event_id_order: dict[str, deque[str]] = {
+            table: deque() for table in self._buffers
         }
         self._column_names = {
             "market_orderflow": [
@@ -514,6 +524,8 @@ class MarketOSPersistence(AITOSModule):
         if self._repository is None:
             return
         async with self._flush_lock:
+            if event.event_id in self._persisted_event_ids[table]:
+                return
             waiter = self._buffer_event_waiters[table].get(event.event_id)
             if waiter is None:
                 waiter = asyncio.get_running_loop().create_future()
@@ -586,6 +598,13 @@ class MarketOSPersistence(AITOSModule):
                 for event_id, waiter in zip(event_ids, waiters):
                     if self._buffer_event_waiters[table].get(event_id) is waiter:
                         self._buffer_event_waiters[table].pop(event_id, None)
+                    if event_id not in self._persisted_event_ids[table]:
+                        self._persisted_event_ids[table].add(event_id)
+                        order = self._persisted_event_id_order[table]
+                        order.append(event_id)
+                        while len(order) > RECENT_EVENT_ID_CACHE_SIZE:
+                            expired = order.popleft()
+                            self._persisted_event_ids[table].discard(expired)
                     if not waiter.done():
                         waiter.set_result(None)
         except asyncio.CancelledError:
