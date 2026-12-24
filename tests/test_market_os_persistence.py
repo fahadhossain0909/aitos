@@ -371,11 +371,10 @@ async def test_market_os_redelivery_reuses_buffered_row_after_failed_insert():
         await service._handle_orderflow(event)
 
     assert len(service._buffers["market_orderflow"]) == 1
-    with pytest.raises(RuntimeError, match="temporary ClickHouse"):
-        await service._handle_orderflow(event)
-    assert len(service._buffers["market_orderflow"]) == 1
 
-    await service._flush_table("market_orderflow", None)
+    # Redelivery reuses the original buffered row and retries the flush.
+    # The handler returns only after the durable insert succeeds.
+    await service._handle_orderflow(event)
 
     assert len(repository._client.inserts) == 1
     assert service._events_persisted == 1
