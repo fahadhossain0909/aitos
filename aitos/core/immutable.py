@@ -9,7 +9,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-
 _SCALAR_TYPES = frozenset({str, int, float, bool, type(None)})
 
 
