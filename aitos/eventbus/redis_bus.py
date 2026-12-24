@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import fnmatch
 import os
 import time
 from collections import OrderedDict, deque
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -1246,7 +1247,9 @@ class EventBus(AITOSModule):
             if now - cached_at <= DECODED_EVENT_CACHE_TTL_SECONDS:
                 self._decoded_event_cache.move_to_end(key)
                 self._decoded_event_cache_hits += 1
-                return event
+                # Never expose the cached payload to handlers: legacy handlers
+                # receive an independent mutable dict for each delivery.
+                return replace(event, payload=copy.deepcopy(event.payload))
             self._decoded_event_cache.pop(key, None)
 
         event = Event.from_wire(fields)
@@ -1254,7 +1257,7 @@ class EventBus(AITOSModule):
         self._decoded_event_cache_misses += 1
         while len(self._decoded_event_cache) > DECODED_EVENT_CACHE_MAX_ENTRIES:
             self._decoded_event_cache.popitem(last=False)
-        return event
+        return replace(event, payload=copy.deepcopy(event.payload))
 
     async def _consume_loop(
         self,
