@@ -7,6 +7,7 @@ ClickHouse queries and historical research workloads fail explicitly.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from datetime import datetime, timezone
@@ -433,6 +434,233 @@ class PostgresMarketDataRepository:
                 encoded,
             )
         self._last_event_time = occurred_at.isoformat()
+
+    async def record_market_event_delivery(
+        self,
+        *,
+        stream_key: str,
+        consumer_group: str,
+        entry_id: str,
+        event_id: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Durably register one Redis delivery before acknowledging its source.
+
+        Stream/group/entry identity handles Redis redelivery; event identity
+        suppresses duplicate publications within the same stream/group.
+        Conflicting reuse of either identity fails closed.
+        """
+        self._require_initialized()
+        identity = (stream_key, consumer_group, entry_id, event_id)
+        if any(not str(value).strip() for value in identity):
+            raise ValueError("Redis delivery identity fields must be non-empty")
+        encoded = json.dumps(
+            payload, sort_keys=True, default=str, separators=(",", ":"), allow_nan=False
+        )
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                """
+                INSERT INTO aitos_market_event_inbox
+                    (stream_key, consumer_group, entry_id, event_id, payload)
+                VALUES ($1, $2, $3, $4, $5::jsonb)
+                ON CONFLICT DO NOTHING
+                """,
+                stream_key, consumer_group, entry_id, event_id, encoded,
+            )
+            row = await conn.fetchrow(
+                """
+                SELECT stream_key, consumer_group, entry_id, event_id,
+                       payload::text AS payload, status, batch_id, batch_position,
+                       first_seen_at, projected_at
+                FROM aitos_market_event_inbox
+                WHERE stream_key = $1 AND consumer_group = $2
+                  AND (entry_id = $3 OR event_id = $4)
+                FOR UPDATE
+                """,
+                stream_key, consumer_group, entry_id, event_id,
+            )
+            if row is None:
+                raise RuntimeError("durable market inbox insert was not observable")
+            if row["entry_id"] != entry_id or row["event_id"] != event_id:
+                raise RuntimeError(
+                    "Redis delivery identity conflicts with an existing event identity"
+                )
+            stored_payload = self._decode_payload(row["payload"])
+            if json.dumps(
+                stored_payload, sort_keys=True, default=str, separators=(",", ":"),
+                allow_nan=False,
+            ) != encoded:
+                raise RuntimeError("event_id was reused with a different payload")
+            return dict(row)
+
+    async def create_market_event_batch(
+        self, *, stream_key: str, consumer_group: str, limit: int = 100
+    ) -> dict[str, Any] | None:
+        """Atomically freeze batch membership before any projection attempt."""
+        self._require_initialized()
+        bounded_limit = max(1, min(1000, int(limit)))
+        async with self._pool.acquire() as conn, conn.transaction():
+            rows = await conn.fetch(
+                """
+                SELECT entry_id, event_id
+                FROM aitos_market_event_inbox
+                WHERE stream_key = $1 AND consumer_group = $2
+                  AND status = 'pending' AND batch_id IS NULL
+                ORDER BY first_seen_at, entry_id
+                FOR UPDATE SKIP LOCKED
+                LIMIT $3
+                """,
+                stream_key, consumer_group, bounded_limit,
+            )
+            if not rows:
+                return None
+            entry_ids = [str(row["entry_id"]) for row in rows]
+            material = "\n".join(
+                [stream_key, consumer_group, *entry_ids]
+            ).encode("utf-8")
+            batch_id = hashlib.sha256(material).hexdigest()
+            await conn.execute(
+                """
+                INSERT INTO aitos_market_event_batches
+                    (batch_id, stream_key, consumer_group, expected_count)
+                VALUES ($1, $2, $3, $4)
+                ON CONFLICT (batch_id) DO NOTHING
+                """,
+                batch_id, stream_key, consumer_group, len(rows),
+            )
+            for ordinal, row in enumerate(rows):
+                entry_id = str(row["entry_id"])
+                await conn.execute(
+                    """
+                    UPDATE aitos_market_event_inbox
+                    SET status = 'batched', batch_id = $4, batch_position = $5,
+                        updated_at = now()
+                    WHERE stream_key = $1 AND consumer_group = $2
+                      AND entry_id = $3 AND status = 'pending' AND batch_id IS NULL
+                    """,
+                    stream_key, consumer_group, entry_id, batch_id, ordinal,
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO aitos_market_event_batch_items
+                        (batch_id, stream_key, consumer_group, entry_id, ordinal)
+                    VALUES ($1, $2, $3, $4, $5)
+                    ON CONFLICT DO NOTHING
+                    """,
+                    batch_id, stream_key, consumer_group, entry_id, ordinal,
+                )
+            return {
+                "batch_id": batch_id,
+                "stream_key": stream_key,
+                "consumer_group": consumer_group,
+                "entry_ids": entry_ids,
+                "expected_count": len(rows),
+            }
+
+    async def claim_market_event_batch(
+        self, *, batch_id: str, lease_owner: str, lease_fence: int,
+        lease_seconds: float = 30.0,
+    ) -> dict[str, Any] | None:
+        """Claim/reclaim a fixed batch; stale fencing generations cannot win."""
+        self._require_initialized()
+        if not lease_owner.strip() or int(lease_fence) <= 0:
+            raise ValueError("a non-empty owner and positive fence are required")
+        duration = max(1.0, min(300.0, float(lease_seconds)))
+        async with self._pool.acquire() as conn, conn.transaction():
+            batch = await conn.fetchrow(
+                """
+                UPDATE aitos_market_event_batches
+                SET state = 'leased', lease_owner = $2, lease_fence = $3,
+                    lease_until = now() + ($4 * interval '1 second'),
+                    attempts = attempts + 1, updated_at = now(), last_error = NULL
+                WHERE batch_id = $1
+                  AND state IN ('pending','leased')
+                  AND lease_fence <= $3
+                  AND (
+                    state = 'pending' OR lease_until < now()
+                    OR (lease_owner = $2 AND lease_fence = $3)
+                  )
+                RETURNING batch_id, stream_key, consumer_group, expected_count,
+                          lease_owner, lease_fence, lease_until, attempts
+                """,
+                batch_id, lease_owner, int(lease_fence), duration,
+            )
+            if batch is None:
+                return None
+            items = await conn.fetch(
+                """
+                SELECT i.entry_id, i.event_id, i.payload::text AS payload,
+                       bi.ordinal
+                FROM aitos_market_event_batch_items bi
+                JOIN aitos_market_event_inbox i
+                  ON i.stream_key = bi.stream_key
+                 AND i.consumer_group = bi.consumer_group
+                 AND i.entry_id = bi.entry_id
+                WHERE bi.batch_id = $1
+                ORDER BY bi.ordinal
+                """,
+                batch_id,
+            )
+            if len(items) != int(batch["expected_count"]):
+                raise RuntimeError("durable batch membership is incomplete")
+            return {
+                **dict(batch),
+                "items": [
+                    {**dict(item), "payload": self._decode_payload(item["payload"])}
+                    for item in items
+                ],
+            }
+
+    async def complete_market_event_batch(
+        self, *, batch_id: str, lease_owner: str, lease_fence: int
+    ) -> int:
+        """Mark projection complete only for the current, unexpired batch owner."""
+        self._require_initialized()
+        async with self._pool.acquire() as conn, conn.transaction():
+            batch = await conn.fetchrow(
+                """
+                UPDATE aitos_market_event_batches
+                SET state = 'projected', projected_at = now(), updated_at = now(),
+                    lease_until = NULL
+                WHERE batch_id = $1 AND state = 'leased'
+                  AND lease_owner = $2 AND lease_fence = $3
+                  AND lease_until > now()
+                RETURNING expected_count
+                """,
+                batch_id, lease_owner, int(lease_fence),
+            )
+            if batch is None:
+                raise RuntimeError("stale or expired market batch fence")
+            result = await conn.execute(
+                """
+                UPDATE aitos_market_event_inbox
+                SET status = 'projected', projected_at = now(), updated_at = now()
+                WHERE batch_id = $1 AND status = 'batched'
+                """,
+                batch_id,
+            )
+            completed = int(result.rsplit(" ", 1)[-1])
+            if completed != int(batch["expected_count"]):
+                raise RuntimeError("market batch completion count mismatch")
+            return completed
+
+    async def release_market_event_batch(
+        self, *, batch_id: str, lease_owner: str, lease_fence: int, error: str
+    ) -> bool:
+        """Release a failed projection for lease-expiry recovery without changing membership."""
+        self._require_initialized()
+        async with self._pool.acquire() as conn:
+            result = await conn.execute(
+                """
+                UPDATE aitos_market_event_batches
+                SET state = 'pending', lease_owner = NULL, lease_until = NULL,
+                    updated_at = now(), last_error = $4
+                WHERE batch_id = $1 AND state = 'leased'
+                  AND lease_owner = $2 AND lease_fence = $3
+                """,
+                batch_id, lease_owner, int(lease_fence), str(error)[:1000],
+            )
+        return result.endswith(" 1")
 
     @staticmethod
     def _decode_payload(value: Any) -> dict[str, Any]:
