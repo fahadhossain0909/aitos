@@ -475,23 +475,27 @@ class PostgresMarketDataRepository:
                 FROM aitos_market_event_inbox
                 WHERE stream_key = $1 AND consumer_group = $2
                   AND (entry_id = $3 OR event_id = $4)
+                ORDER BY (entry_id = $3) DESC
+                LIMIT 1
                 FOR UPDATE
                 """,
                 stream_key, consumer_group, entry_id, event_id,
             )
             if row is None:
                 raise RuntimeError("durable market inbox insert was not observable")
-            if row["entry_id"] != entry_id or row["event_id"] != event_id:
-                raise RuntimeError(
-                    "Redis delivery identity conflicts with an existing event identity"
-                )
+            if row["entry_id"] == entry_id and row["event_id"] != event_id:
+                raise RuntimeError("Redis stream entry ID was reused for another event")
+            if row["event_id"] != event_id:
+                raise RuntimeError("Redis delivery identity conflicts with an existing event")
             stored_payload = self._decode_payload(row["payload"])
             if json.dumps(
                 stored_payload, sort_keys=True, default=str, separators=(",", ":"),
                 allow_nan=False,
             ) != encoded:
                 raise RuntimeError("event_id was reused with a different payload")
-            return dict(row)
+            result = dict(row)
+            result["duplicate_delivery"] = row["entry_id"] != entry_id
+            return result
 
     async def create_market_event_batch(
         self, *, stream_key: str, consumer_group: str, limit: int = 100
@@ -507,8 +511,8 @@ class PostgresMarketDataRepository:
                 WHERE stream_key = $1 AND consumer_group = $2
                   AND status = 'pending' AND batch_id IS NULL
                 ORDER BY first_seen_at, entry_id
-                FOR UPDATE SKIP LOCKED
                 LIMIT $3
+                FOR UPDATE SKIP LOCKED
                 """,
                 stream_key, consumer_group, bounded_limit,
             )
