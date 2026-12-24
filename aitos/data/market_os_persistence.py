@@ -548,7 +548,10 @@ class MarketOSPersistence(AITOSModule):
                 return
             waiter = self._buffer_event_waiters[table].get(event.event_id)
             if waiter is None:
-                if len(self._buffers[table]) >= self._max_pending_rows:
+                if (
+                    len(self._buffers[table]) + self._inflight_rows[table]
+                    >= self._max_pending_rows
+                ):
                     # Fail the handler so Redis retains/retries the event. Do
                     # not grow an unbounded in-memory queue during DB outages.
                     raise RuntimeError(
