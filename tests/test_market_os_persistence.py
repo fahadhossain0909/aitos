@@ -497,6 +497,54 @@ async def test_market_os_suppresses_redelivery_after_successful_flush():
 
 
 @pytest.mark.asyncio
+async def test_market_os_capacity_includes_inflight_batch():
+    class BlockingClient(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.insert_started = asyncio.Event()
+            self.release_insert = asyncio.Event()
+
+        async def insert(self, table, rows, column_names):
+            self.insert_started.set()
+            await self.release_insert.wait()
+            await super().insert(table, rows, column_names)
+
+    repository = FakeRepository()
+    repository._client = BlockingClient()
+    service = MarketOSPersistence(
+        None, repository, batch_size=1, max_pending_rows=1
+    )
+    first = Event(
+        topic="market.orderflow.BTCUSDT",
+        payload={"trade_count": 1},
+        source_module="test",
+    )
+    second = Event(
+        topic="market.orderflow.BTCUSDT",
+        payload={"trade_count": 2},
+        source_module="test",
+    )
+
+    first_handler = asyncio.create_task(service._handle_orderflow(first))
+    await repository._client.insert_started.wait()
+
+    assert service._inflight_rows["market_orderflow"] == 1
+    with pytest.raises(RuntimeError, match="pending buffer is full"):
+        await service._handle_orderflow(second)
+
+    assert (
+        len(service._buffers["market_orderflow"])
+        + service._inflight_rows["market_orderflow"]
+        == service._max_pending_rows
+    )
+
+    repository._client.release_insert.set()
+    await first_handler
+    assert service._inflight_rows["market_orderflow"] == 0
+    assert service._events_persisted == 1
+
+
+@pytest.mark.asyncio
 async def test_market_os_pending_buffer_is_bounded_during_storage_outage():
     repository = FakeRepository()
     service = MarketOSPersistence(None, repository, batch_size=10, max_pending_rows=2)
