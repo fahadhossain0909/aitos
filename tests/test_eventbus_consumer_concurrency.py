@@ -275,9 +275,7 @@ async def test_pending_reclaim_respects_remaining_global_batch_budget() -> None:
     redis.xautoclaim.return_value = ("0-0", [], [])
     bus = EventBus(redis_client=redis)
 
-    await bus._reclaim_pending(
-        "stream:market.trade.BTCUSDT", "g", "c", max_entries=7
-    )
+    await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c", max_entries=7)
 
     assert redis.xautoclaim.await_args.kwargs["count"] == 7
 
