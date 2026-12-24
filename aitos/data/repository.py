@@ -397,6 +397,58 @@ class MarketDataRepository(AITOSModule):
             event.event_time for event in events
         ).isoformat()
 
+    async def get_market_events_versioned(
+        self, instrument_id: str, *, limit: int = 1000
+    ) -> list[dict[str, Any]]:
+        """Read canonical events with ClickHouse logical ReplacingMergeTree dedup."""
+        self._require_initialized()
+        bounded_limit = max(1, min(100_000, int(limit)))
+        result = await self._client.query(
+            """
+            SELECT event_time, ingest_time, event_id, event_revision, exchange,
+                   market, venue, market_type, instrument_id, symbol, event_type,
+                   source, sequence, schema_version, correlation_id, trace_id,
+                   payload_json
+            FROM market_event_versions FINAL
+            WHERE instrument_id = {instrument_id:String}
+            ORDER BY event_time DESC, event_id
+            LIMIT {limit:UInt32}
+            """,
+            parameters={"instrument_id": instrument_id, "limit": bounded_limit},
+        )
+        return [
+            dict(zip(result.column_names, row))
+            for row in result.result_rows
+        ]
+
+    async def get_market_event_projection_counts(
+        self, instrument_id: str
+    ) -> dict[str, int]:
+        """Report physical rows separately from event-ID logical cardinality."""
+        self._require_initialized()
+        result = await self._client.query(
+            """
+            SELECT count() AS physical_rows, uniqExact(event_id) AS logical_events
+            FROM market_event_versions
+            WHERE instrument_id = {instrument_id:String}
+            """,
+            parameters={"instrument_id": instrument_id},
+        )
+        if not result.result_rows:
+            return {
+                "physical_rows": 0,
+                "logical_events": 0,
+                "duplicate_physical_rows": 0,
+            }
+        physical_rows, logical_events = (
+            int(value) for value in result.result_rows[0]
+        )
+        return {
+            "physical_rows": physical_rows,
+            "logical_events": logical_events,
+            "duplicate_physical_rows": max(0, physical_rows - logical_events),
+        }
+
     async def save_live_analytics_event(
         self,
         *,
