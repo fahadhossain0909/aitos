@@ -58,14 +58,19 @@ async def test_batches_market_os_events():
     repository = FakeRepository()
     service = MarketOSPersistence(None, repository, batch_size=2)
 
-    for _ in range(2):
-        await service._handle_orderflow(
-            Event(
-                topic="market.orderflow.BTCUSDT",
-                payload={"trade_count": 1},
-                source_module="test",
+    handlers = [
+        asyncio.create_task(
+            service._handle_orderflow(
+                Event(
+                    topic="market.orderflow.BTCUSDT",
+                    payload={"trade_count": 1},
+                    source_module="test",
+                )
             )
         )
+        for _ in range(2)
+    ]
+    await asyncio.gather(*handlers)
 
     assert len(repository._client.inserts) == 1
     assert len(repository._client.inserts[0][1]) == 2
@@ -311,3 +316,68 @@ async def test_market_os_persistence_reports_failure_and_recovers_after_retry():
     with pytest.raises(asyncio.CancelledError):
         await service._flush_task
     service._flush_task = None
+
+
+
+@pytest.mark.asyncio
+async def test_market_os_handler_waits_for_durable_flush_before_returning():
+    repository = FakeRepository()
+    service = MarketOSPersistence(None, repository, batch_size=10)
+
+    handler = asyncio.create_task(
+        service._handle_orderflow(
+            Event(
+                topic="market.orderflow.BTCUSDT",
+                payload={"trade_count": 7},
+                source_module="test",
+            )
+        )
+    )
+    await asyncio.sleep(0)
+
+    assert not handler.done()
+    assert repository._client.inserts == []
+    assert service._buffers["market_orderflow"]
+
+    await service._flush_table("market_orderflow", None)
+    await handler
+
+    assert len(repository._client.inserts) == 1
+    assert service._events_persisted == 1
+
+
+@pytest.mark.asyncio
+async def test_market_os_redelivery_reuses_buffered_row_after_failed_insert():
+    class FlakyClient(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.fail_next_insert = True
+
+        async def insert(self, table, rows, column_names):
+            if self.fail_next_insert:
+                self.fail_next_insert = False
+                raise RuntimeError("temporary ClickHouse insert failure")
+            await super().insert(table, rows, column_names)
+
+    repository = FakeRepository()
+    repository._client = FlakyClient()
+    service = MarketOSPersistence(None, repository, batch_size=1)
+    event = Event(
+        topic="market.orderflow.BTCUSDT",
+        payload={"trade_count": 9},
+        source_module="test",
+    )
+
+    with pytest.raises(RuntimeError, match="temporary ClickHouse"):
+        await service._handle_orderflow(event)
+
+    assert len(service._buffers["market_orderflow"]) == 1
+    with pytest.raises(RuntimeError, match="temporary ClickHouse"):
+        await service._handle_orderflow(event)
+    assert len(service._buffers["market_orderflow"]) == 1
+
+    await service._flush_table("market_orderflow", None)
+
+    assert len(repository._client.inserts) == 1
+    assert service._events_persisted == 1
+    assert service._buffers["market_orderflow"] == []
