@@ -17,7 +17,6 @@ from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from typing import Any
 
-
 from aitos.compute.cpu_allocation import (
     DEFAULT_SCANNER_WORKERS,
     MAX_SCANNER_WORKERS,
