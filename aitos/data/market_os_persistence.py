@@ -575,6 +575,15 @@ class MarketOSPersistence(AITOSModule):
                         self._buffer_event_waiters[table].pop(event_id, None)
                     if not waiter.done():
                         waiter.set_result(None)
+        except asyncio.CancelledError:
+            # Cancellation can arrive during shutdown or task supervision.
+            # The insert outcome may be unknown, so preserve the exact batch
+            # and its waiters for retry instead of silently dropping it.
+            async with self._flush_lock:
+                self._buffers[table][0:0] = rows
+                self._buffer_waiters[table][0:0] = waiters
+                self._buffer_event_ids[table][0:0] = event_ids
+            raise
         except Exception as exc:
             self._table_write_samples_ms[table].append(
                 (time.perf_counter() - write_started) * 1000.0
