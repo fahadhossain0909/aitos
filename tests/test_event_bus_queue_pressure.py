@@ -341,10 +341,11 @@ def test_stream_event_decode_cache_separates_stream_entries():
     assert len(bus._decoded_event_cache) == 3
 
 
-@pytest.mark.parametrize("entry_ids", [("10-0", "11-0", "12-0")])
-def test_stream_event_decode_cache_evicts_oldest_when_full(monkeypatch, entry_ids):
-    from aitos.eventbus import redis_bus
+def test_stream_event_decode_cache_evicts_oldest_when_full(monkeypatch):
     from aitos.core.contracts import Event
+    from aitos.eventbus import redis_bus
+
+    entry_ids = ("10-0", "11-0", "12-0")
 
     monkeypatch.setattr(redis_bus, "DECODED_EVENT_CACHE_MAX_ENTRIES", 2)
     bus = EventBus(PendingRedis())
@@ -362,8 +363,8 @@ def test_stream_event_decode_cache_evicts_oldest_when_full(monkeypatch, entry_id
 
 
 def test_stream_event_decode_cache_expires_entries(monkeypatch):
-    from aitos.eventbus import redis_bus
     from aitos.core.contracts import Event
+    from aitos.eventbus import redis_bus
 
     now = [100.0]
     monkeypatch.setattr(redis_bus.time, "monotonic", lambda: now[0])
