@@ -139,3 +139,44 @@ def test_fresh_market_tables_enable_bounded_non_replicated_deduplication():
         CREATE_TRADE_TICKS,
     ):
         assert "non_replicated_deduplication_window = 10000" in ddl
+
+
+
+@pytest.mark.asyncio
+async def test_market_event_logical_reads_deduplicate_and_report_physical_rows():
+    logical_result = SimpleNamespace(
+        column_names=["event_id", "event_revision"],
+        result_rows=[("event-1", 2)],
+    )
+    count_result = SimpleNamespace(
+        result_rows=[(3, 1)],
+    )
+    client = SimpleNamespace(
+        query=AsyncMock(side_effect=[logical_result, count_result])
+    )
+    repository = MarketDataRepository()
+    repository._initialized = True
+    repository._client = client
+
+    events = await repository.get_market_events_versioned(
+        "binance:spot:BTCUSDT", limit=50
+    )
+    counts = await repository.get_market_event_projection_counts(
+        "binance:spot:BTCUSDT"
+    )
+
+    assert events == [{"event_id": "event-1", "event_revision": 2}]
+    logical_query = client.query.await_args_list[0]
+    assert "FROM market_event_versions FINAL" in logical_query.args[0]
+    assert logical_query.kwargs["parameters"] == {
+        "instrument_id": "binance:spot:BTCUSDT",
+        "limit": 50,
+    }
+    count_query = client.query.await_args_list[1]
+    assert "count() AS physical_rows" in count_query.args[0]
+    assert "uniqExact(event_id) AS logical_events" in count_query.args[0]
+    assert counts == {
+        "physical_rows": 3,
+        "logical_events": 1,
+        "duplicate_physical_rows": 2,
+    }
