@@ -180,6 +180,7 @@ class EventBus(AITOSModule):
         self._ensured_groups: set[tuple[str, str]] = set()
         self._trimmed_unread_detected = 0
         self._pending_reclaim_cursors: dict[tuple[str, str, str], str] = {}
+        self._reclaim_stream_offset = 0
         self._subscriptions: list[Subscription] = []
         self._pending_replies: dict[str, asyncio.Future] = {}
         self._published_events = 0
@@ -1075,7 +1076,12 @@ class EventBus(AITOSModule):
         self._ensured_groups.add(key)
 
     async def _reclaim_pending(
-        self, stream_key: str, group: str, consumer: str
+        self,
+        stream_key: str,
+        group: str,
+        consumer: str,
+        *,
+        max_entries: int = PENDING_RECLAIM_BATCH_SIZE,
     ) -> list[tuple[Any, dict[str, Any]]]:
         """Reclaim a bounded, cursor-paginated slice of abandoned PEL entries.
 
@@ -1083,6 +1089,7 @@ class EventBus(AITOSModule):
         restarting at 0-0 repeatedly inspects the same first page, starving
         later pending IDs whenever the PEL is larger than COUNT.
         """
+        max_entries = max(1, min(PENDING_RECLAIM_BATCH_SIZE, int(max_entries)))
         read_started = time.perf_counter()
         reclaimed: list[tuple[Any, dict[str, Any]]] = []
         cursor_key = (stream_key, group, consumer)
@@ -1095,7 +1102,7 @@ class EventBus(AITOSModule):
                     consumer,
                     min_idle_time=PENDING_RECLAIM_IDLE_MS,
                     start_id=cursor,
-                    count=PENDING_RECLAIM_BATCH_SIZE,
+                    count=max_entries,
                 )
                 if not isinstance(result, (list, tuple)) or len(result) < 2:
                     self._pending_reclaim_cursors.pop(cursor_key, None)
@@ -1282,6 +1289,12 @@ class EventBus(AITOSModule):
                 else:
                     topics = [topic_pattern]
                 stream_names = [_stream_key(t) for t in topics]
+                if stream_names:
+                    # Rotate the first stream inspected so one busy symbol
+                    # cannot permanently consume the global reclaim budget.
+                    offset = self._reclaim_stream_offset % len(stream_names)
+                    stream_names = stream_names[offset:] + stream_names[:offset]
+                    self._reclaim_stream_offset = (offset + 1) % len(stream_names)
                 for stream_key in stream_names:
                     if stream_key not in streams_seen:
                         await self._ensure_group(
@@ -1297,10 +1310,16 @@ class EventBus(AITOSModule):
                 pending_entries: list[tuple[str, Any, dict[str, Any]]] = []
                 if not live_only:
                     for stream_key in stream_names:
-                        for entry_id, fields in await self._reclaim_pending(
-                            stream_key, group, consumer
-                        ):
-                            pending_entries.append((stream_key, entry_id, fields))
+                        remaining = CONSUMER_BATCH_SIZE - len(pending_entries)
+                        if remaining <= 0:
+                            break
+                        reclaimed = await self._reclaim_pending(
+                            stream_key, group, consumer, max_entries=remaining
+                        )
+                        pending_entries.extend(
+                            (stream_key, entry_id, fields)
+                            for entry_id, fields in reclaimed
+                        )
                 reclaim_more = any(
                     (stream_key, group, consumer) in self._pending_reclaim_cursors
                     for stream_key in stream_names
