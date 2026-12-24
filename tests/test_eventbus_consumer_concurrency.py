@@ -293,3 +293,28 @@ async def test_pending_reclaim_budget_is_clamped_to_safe_page_limit() -> None:
     )
 
     assert redis.xautoclaim.await_args.kwargs["count"] == PENDING_RECLAIM_BATCH_SIZE
+
+
+
+def test_shared_decode_cache_measures_copy_cost_and_isolates_handler_payloads():
+    bus = EventBus(redis_client=AsyncMock())
+    event = Event(
+        topic="market.trade.BTCUSDT",
+        payload={"symbol": "BTCUSDT", "nested": {"levels": [1, 2, 3]}},
+        source_module="decoded-cache-test",
+    )
+    fields = event.to_wire()
+
+    first = bus._decode_stream_event(
+        "stream:market.trade.BTCUSDT", "1700000000000-0", fields
+    )
+    first.payload["nested"]["levels"].append(4)
+    second = bus._decode_stream_event(
+        "stream:market.trade.BTCUSDT", "1700000000000-0", fields
+    )
+
+    assert second.payload["nested"]["levels"] == [1, 2, 3]
+    assert bus._decoded_event_cache_hits == 1
+    assert bus._decoded_event_cache_misses == 1
+    assert len(bus._decoded_event_decode_samples_ms) == 1
+    assert len(bus._decoded_event_copy_samples_ms) == 2
