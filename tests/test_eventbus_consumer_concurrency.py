@@ -267,3 +267,31 @@ async def test_malformed_wire_event_uses_durable_failure_handler(fake_redis):
     assert args[3]["payload"] == "{not-json"
     assert isinstance(args[4], Exception)
     await bus.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_pending_reclaim_respects_remaining_global_batch_budget() -> None:
+    redis = AsyncMock()
+    redis.xautoclaim.return_value = ("0-0", [], [])
+    bus = EventBus(redis_client=redis)
+
+    await bus._reclaim_pending(
+        "stream:market.trade.BTCUSDT", "g", "c", max_entries=7
+    )
+
+    assert redis.xautoclaim.await_args.kwargs["count"] == 7
+
+
+@pytest.mark.asyncio
+async def test_pending_reclaim_budget_is_clamped_to_safe_page_limit() -> None:
+    from aitos.eventbus.redis_bus import PENDING_RECLAIM_BATCH_SIZE
+
+    redis = AsyncMock()
+    redis.xautoclaim.return_value = ("0-0", [], [])
+    bus = EventBus(redis_client=redis)
+
+    await bus._reclaim_pending(
+        "stream:market.trade.BTCUSDT", "g", "c", max_entries=10_000
+    )
+
+    assert redis.xautoclaim.await_args.kwargs["count"] == PENDING_RECLAIM_BATCH_SIZE
