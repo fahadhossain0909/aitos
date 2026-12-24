@@ -409,12 +409,14 @@ async def test_cancelled_market_os_flush_requeues_rows_and_waiters():
 
     flush = asyncio.create_task(service._flush_table("market_orderflow", None))
     await repository._client.insert_started.wait()
+    assert service._inflight_rows["market_orderflow"] == 1
     flush.cancel()
     with pytest.raises(asyncio.CancelledError):
         await flush
 
     assert len(service._buffers["market_orderflow"]) == 1
     assert len(service._buffer_waiters["market_orderflow"]) == 1
+    assert service._inflight_rows["market_orderflow"] == 0
     assert not handler.done()
 
     await service._flush_table("market_orderflow", None)
