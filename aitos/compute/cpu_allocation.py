@@ -117,9 +117,7 @@ def allocate_cpu_capacity(
             raise ValueError("requested worker counts must be positive integers")
         if isinstance(upper, bool) or not isinstance(upper, int) or upper < 1:
             raise ValueError("maximum worker counts must be positive integers")
-    if requested_scanner_workers > MAX_SCANNER_WORKERS and (
-        max_scanner_workers > MAX_SCANNER_WORKERS
-    ):
+    if max_scanner_workers > MAX_SCANNER_WORKERS:
         raise ValueError(f"max_scanner_workers must not exceed {MAX_SCANNER_WORKERS}")
 
     effective = float(resources.effective_cpus)
