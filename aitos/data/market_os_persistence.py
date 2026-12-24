@@ -111,7 +111,7 @@ class MarketOSPersistence(AITOSModule):
         self._last_event_time: str | None = None
         self._batch_size = max(1, batch_size)
         self._max_pending_rows = max(
-            self._batch_size,
+            1,
             int(max_pending_rows)
             if max_pending_rows is not None
             else self._batch_size * 4,
