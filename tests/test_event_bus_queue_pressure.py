@@ -290,7 +290,6 @@ async def test_queue_pressure_snapshot_flags_trim_only_when_unread_entries_are_m
     assert bus._trimmed_unread_detected == 1
 
 
-
 def test_stream_event_decode_is_shared_across_consumer_groups(monkeypatch):
     from aitos.core.contracts import Event
 
@@ -312,7 +311,11 @@ def test_stream_event_decode_is_shared_across_consumer_groups(monkeypatch):
     first = bus._decode_stream_event("stream:market.trade.BTCUSDT", "10-0", raw)
     second = bus._decode_stream_event("stream:market.trade.BTCUSDT", "10-0", raw)
 
-    assert first is second
+    assert first is not second
+    assert first.payload == second.payload
+    assert first.payload is not second.payload
+    first.payload["nested"]["size"] = 99
+    assert second.payload["nested"]["size"] == 2
     assert calls == 1
     assert bus._decoded_event_cache_hits == 1
     assert bus._decoded_event_cache_misses == 1
