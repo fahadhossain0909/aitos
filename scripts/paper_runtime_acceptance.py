@@ -448,6 +448,7 @@ def evaluate(
     require_ws_receive_telemetry: bool = False,
     require_ntp_sync: bool = False,
     ntp_synchronized: str = "unknown",
+    require_shared_decode: bool = False,
 ) -> tuple[list[str], list[str]]:
     blockers: list[str] = []
     notes: list[str] = []
@@ -806,6 +807,34 @@ def evaluate(
         metric="p95",
     )
 
+    decoded_cache = event_bus.get("decoded_event_cache", {})
+    if not isinstance(decoded_cache, dict):
+        decoded_cache = {}
+    if require_shared_decode:
+        cache_hits = decoded_cache.get("hits")
+        cache_misses = decoded_cache.get("misses")
+        cache_size = decoded_cache.get("size")
+        cache_limit = decoded_cache.get("max_entries")
+        if not isinstance(cache_hits, (int, float)) or cache_hits <= 0:
+            blockers.append("shared decode cache has no measured cross-group hits")
+        if not isinstance(cache_misses, (int, float)) or cache_misses <= 0:
+            blockers.append("shared decode cache has no measured decode misses")
+        if (
+            not isinstance(cache_size, (int, float))
+            or not isinstance(cache_limit, (int, float))
+            or cache_size < 0
+            or cache_limit <= 0
+            or cache_size > cache_limit
+        ):
+            blockers.append("shared decode cache size/capacity telemetry is invalid")
+        for metric_name, label in (
+            ("decode_latency", "shared event decode"),
+            ("handler_copy_latency", "isolated handler payload copy"),
+        ):
+            distribution = decoded_cache.get(metric_name)
+            _record_latency_distribution(
+                blockers, notes, label, distribution, millisecond_suffix=True
+            )
     consumer = event_bus.get("consumer", {})
     if not isinstance(consumer, dict):
         consumer = {}
@@ -1122,6 +1151,7 @@ def main() -> int:
     parser.add_argument("--require-scanner-worker-profile", action="store_true")
     parser.add_argument("--require-clickhouse-server-latency", action="store_true")
     parser.add_argument("--require-ws-receive-telemetry", action="store_true")
+    parser.add_argument("--require-shared-decode", action="store_true")
     parser.add_argument("--ntp-synchronized", default="unknown")
     parser.add_argument("--require-ntp-sync", action="store_true")
     parser.add_argument("--runtime-callgraph", type=Path)
@@ -1149,6 +1179,7 @@ def main() -> int:
         require_ws_receive_telemetry=args.require_ws_receive_telemetry,
         require_ntp_sync=args.require_ntp_sync,
         ntp_synchronized=args.ntp_synchronized,
+        require_shared_decode=args.require_shared_decode,
     )
     if redis_error:
         blockers.append(f"Redis consumer-group telemetry unavailable: {redis_error}")
