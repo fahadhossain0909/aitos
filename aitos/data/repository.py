@@ -514,6 +514,9 @@ class MarketDataRepository(AITOSModule):
                     "previous_update_id",
                     "payload_json",
                 ],
+                idempotency_key=(
+                    f"{idempotency_key}:depth" if idempotency_key else None
+                ),
             )
 
     async def save_depth_events(
