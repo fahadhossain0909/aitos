@@ -255,6 +255,11 @@ async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeov
         assert first["status"] == "pending"
         assert first["duplicate_delivery"] is False
 
+        # Simulate process death after PostgreSQL commit but before Redis ACK.
+        await market.shutdown()
+        market = PostgresMarketDataRepository(dsn)
+        await market.initialize({})
+
         # Lost caller acknowledgement: retrying the same Redis identity is idempotent.
         retry = await restarted.record_market_event_delivery(
             stream_key=stream_key,
