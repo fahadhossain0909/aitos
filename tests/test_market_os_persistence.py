@@ -499,9 +499,7 @@ async def test_market_os_suppresses_redelivery_after_successful_flush():
 @pytest.mark.asyncio
 async def test_market_os_pending_buffer_is_bounded_during_storage_outage():
     repository = FakeRepository()
-    service = MarketOSPersistence(
-        None, repository, batch_size=10, max_pending_rows=2
-    )
+    service = MarketOSPersistence(None, repository, batch_size=10, max_pending_rows=2)
     events = [
         Event(
             topic="market.orderflow.BTCUSDT",
@@ -511,8 +509,7 @@ async def test_market_os_pending_buffer_is_bounded_during_storage_outage():
         for index in (1, 2, 3)
     ]
     handlers = [
-        asyncio.create_task(service._handle_orderflow(event))
-        for event in events[:2]
+        asyncio.create_task(service._handle_orderflow(event)) for event in events[:2]
     ]
     await asyncio.sleep(0)
 
