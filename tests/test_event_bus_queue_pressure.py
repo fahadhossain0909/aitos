@@ -359,7 +359,11 @@ def test_stream_event_decode_cache_evicts_oldest_when_full(monkeypatch):
         bus._decode_stream_event("stream:market.trade.BTCUSDT", entry_id, raw)
 
     assert len(bus._decoded_event_cache) == 2
-    assert ("stream:market.trade.BTCUSDT", "10-0", raw["event_id"]) not in bus._decoded_event_cache
+    assert (
+        "stream:market.trade.BTCUSDT",
+        "10-0",
+        raw["event_id"],
+    ) not in bus._decoded_event_cache
 
 
 def test_stream_event_decode_cache_expires_entries(monkeypatch):
