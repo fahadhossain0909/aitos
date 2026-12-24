@@ -37,6 +37,7 @@ class BinanceAuxiliaryMarketDataRuntime:
         # attached it consumes every item in-process, and only symbols that
         # durable Redis consumers actually need are published to the gateway.
         self._ticker_snapshot_handler: Callable | None = None
+        self._ticker_publish_anchor_symbols: set[str] = set()
         self._ticker_publish_symbols: set[str] | None = None
         self._ticker_snapshot_events = 0
         self._ticker_skipped_publish = 0
@@ -51,8 +52,13 @@ class BinanceAuxiliaryMarketDataRuntime:
 
         ``None`` preserves the historical publish-everything behaviour.
         """
+        self._ticker_publish_anchor_symbols = (
+            set() if symbols is None else {str(s).upper() for s in symbols}
+        )
         self._ticker_publish_symbols = (
-            None if symbols is None else {str(s).upper() for s in symbols}
+            None
+            if symbols is None
+            else self._ticker_publish_anchor_symbols | set(self.symbols)
         )
 
     async def start(self) -> None:
@@ -178,6 +184,10 @@ class BinanceAuxiliaryMarketDataRuntime:
             if normalized == self.symbols:
                 return False
             self.symbols = normalized
+            if self._ticker_publish_symbols is not None:
+                self._ticker_publish_symbols = (
+                    self._ticker_publish_anchor_symbols | set(normalized)
+                )
             if self._stopped:
                 return True
             names = set()
