@@ -550,28 +550,28 @@ class EventBus(AITOSModule):
                         oldest_available_ms,
                         now_ms - _stream_id_ms(first_id_text),
                     )
-                    if last_id is not None and _stream_id_gt(
-                        first_id_text, _stream_id_text(last_id)
-                    ):
-                        trimmed_ahead_groups += 1
-                        if stream_key not in trimmed_streams:
-                            trimmed_streams.append(stream_key)
                 if lag is not None and int(lag) > 0 and last_id is not None:
                     last_id_text = _stream_id_text(last_id)
                     unread = await self._redis.xrange(
                         stream_key, min=f"({last_id_text}", max="+", count=1
                     )
                     if unread:
+                        # A first available ID newer than the group cursor is
+                        # normal when unread backlog remains. It is not evidence
+                        # of trimming; use this unread query to distinguish it.
                         entry_id_text = _stream_id_text(unread[0][0])
                         oldest_unread_ms = max(
                             oldest_unread_ms,
                             now_ms - _stream_id_ms(entry_id_text),
                         )
                     else:
-                        # Redis reports unread entries but none remain: a
-                        # capped stream discarded them. Record it here and let
-                        # the pressure snapshot report the aggregate.
+                        # Redis reports unread entries but none remain after
+                        # the cursor: capped retention discarded undelivered
+                        # data. Only this condition is positive trim evidence.
                         self._trimmed_unread_detected += 1
+                        trimmed_ahead_groups += 1
+                        if stream_key not in trimmed_streams:
+                            trimmed_streams.append(stream_key)
 
                 summary_fn = getattr(self._redis, "xpending", None)
                 if callable(summary_fn):
