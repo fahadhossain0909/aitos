@@ -719,9 +719,8 @@ async def test_postgres_outbox_full_rebuild_repairs_missing_projection_drift():
 
     try:
         current_version = await apply_postgres_migrations(pool)
-        assert current_version == max(
-            migration.version for migration in MIGRATIONS
-        )
+        expected_version = max(migration.version for migration in MIGRATIONS)
+        assert current_version == expected_version
         oms = PostgresCanonicalOMS(pool)
         fence = await oms.acquire_writer(
             "paper:projection-rebuild",
