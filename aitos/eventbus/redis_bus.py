@@ -1225,7 +1225,7 @@ class EventBus(AITOSModule):
     def _decode_stream_event(
         self, stream_key: str, entry_id: Any, fields: dict[str, Any]
     ) -> Event:
-        """Decode/freeze one Redis entry once for all local consumer groups.
+        """Decode one Redis entry once for all local consumer groups.
 
         Redis stream IDs are unique within a stream, while event_id protects
         against a stream being deleted and recreated with a reused millisecond
