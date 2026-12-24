@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import inspect
 import os
 import time
 from collections import defaultdict, deque
@@ -408,10 +410,26 @@ class CanonicalMarketDataPersistenceSink:
                 for _ in batch:
                     self._queue.task_done()
 
-    async def _record_table_write(self, table: str, writer, payload) -> None:
+    @staticmethod
+    def _batch_idempotency_key(table: str, events: list[MarketEvent]) -> str:
+        """Stable token for retrying the exact same logical table batch."""
+        event_ids = sorted({str(event.event_id) for event in events})
+        material = "\\n".join(event_ids).encode("utf-8")
+        digest = hashlib.sha256(material).hexdigest()
+        return f"aitos:{table}:{digest}"
+
+    async def _record_table_write(
+        self, table: str, writer, payload, *, idempotency_key: str | None = None
+    ) -> None:
         started = time.perf_counter()
         try:
-            await writer(payload)
+            # Keep lightweight repository doubles and legacy adapters
+            # compatible; the production repository accepts the stable key.
+            parameters = inspect.signature(writer).parameters
+            if idempotency_key and "idempotency_key" in parameters:
+                await writer(payload, idempotency_key=idempotency_key)
+            else:
+                await writer(payload)
         finally:
             self._table_write_samples_ms[table].append(
                 (time.perf_counter() - started) * 1000.0
@@ -435,7 +453,8 @@ class CanonicalMarketDataPersistenceSink:
         if versioned_batch_writer is not None:
             writes.append(
                 self._record_table_write(
-                    "market_event_versions", versioned_batch_writer, events
+                    "market_event_versions", versioned_batch_writer, events,
+                    idempotency_key=self._batch_idempotency_key("market_event_versions", events)
                 )
             )
             expected_versioned = True
@@ -467,6 +486,7 @@ class CanonicalMarketDataPersistenceSink:
                     "trade_ticks",
                     self._repository.save_trade_ticks,
                     [TradeTick.from_dict(dict(event.payload)) for event in trades],
+                    idempotency_key=self._batch_idempotency_key("trade_ticks", trades),
                 )
             )
 
@@ -485,6 +505,7 @@ class CanonicalMarketDataPersistenceSink:
                         }
                         for event in deltas
                     ],
+                    idempotency_key=self._batch_idempotency_key("depth_events", deltas),
                 )
             )
 
@@ -509,6 +530,7 @@ class CanonicalMarketDataPersistenceSink:
                     "order_book_snapshots",
                     self._repository.save_order_book_snapshots,
                     snapshots,
+                    idempotency_key=self._batch_idempotency_key("order_book_snapshots", books),
                 )
             )
 
