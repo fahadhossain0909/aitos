@@ -474,3 +474,21 @@ async def test_market_os_flushes_are_serialized_per_table():
         rows[0][3] for _table, rows, _columns in repository._client.inserts
     ]
     assert inserted_trade_counts == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_market_os_suppresses_redelivery_after_successful_flush():
+    repository = FakeRepository()
+    service = MarketOSPersistence(None, repository, batch_size=1)
+    event = Event(
+        topic="market.orderflow.BTCUSDT",
+        payload={"trade_count": 4},
+        source_module="test",
+    )
+
+    await service._handle_orderflow(event)
+    await service._handle_orderflow(event)
+
+    assert len(repository._client.inserts) == 1
+    assert service._events_persisted == 1
+    assert event.event_id in service._persisted_event_ids["market_orderflow"]
