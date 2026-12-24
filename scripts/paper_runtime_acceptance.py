@@ -1035,6 +1035,73 @@ def evaluate(
             if p95 > threshold:
                 blockers.append(f"{label} p95 {p95:.1f}ms exceeds {threshold:.1f}ms")
 
+    scanner = _module(health, "opportunity-scanner")
+    scan_runtime = scanner.get("scan_runtime", {})
+    symbol_execution = (
+        scan_runtime.get("symbol_execution", {})
+        if isinstance(scan_runtime, dict)
+        else {}
+    )
+    minimum_scanner_samples = int(
+        os.getenv("AITOS_ACCEPTANCE_MIN_SCANNER_SAMPLES", "20")
+    )
+    max_scanner_p95 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_SCANNER_P95_MS", "4500")
+    )
+    max_scanner_p99 = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_SCANNER_P99_MS", "5000")
+    )
+    max_scanner_max = float(
+        os.getenv("AITOS_ACCEPTANCE_MAX_SCANNER_MAX_MS", "5000")
+    )
+    if not isinstance(scan_runtime, dict) or not isinstance(symbol_execution, dict):
+        blockers.append("missing scanner symbol-execution latency telemetry")
+    else:
+        _record_latency_distribution(
+            blockers,
+            notes,
+            "scanner symbol execution",
+            symbol_execution,
+            millisecond_suffix=True,
+        )
+        count = symbol_execution.get("count")
+        if not isinstance(count, (int, float)) or count < minimum_scanner_samples:
+            blockers.append(
+                f"insufficient scanner execution samples: {count!r} "
+                f"(minimum {minimum_scanner_samples})"
+            )
+        _check_latency(
+            blockers,
+            notes,
+            "scanner symbol execution",
+            symbol_execution,
+            max_scanner_p95,
+        )
+        _check_latency(
+            blockers,
+            notes,
+            "scanner symbol execution",
+            symbol_execution,
+            max_scanner_p99,
+            metric="p99_ms",
+        )
+        _check_latency(
+            blockers,
+            notes,
+            "scanner symbol execution",
+            symbol_execution,
+            max_scanner_max,
+            metric="max_ms",
+        )
+        configured_timeout = scan_runtime.get("configured_timeout_seconds")
+        if not isinstance(configured_timeout, (int, float)) or configured_timeout <= 0:
+            blockers.append("missing positive scanner analysis deadline")
+        elif float(configured_timeout) * 1000.0 > max_scanner_max:
+            blockers.append(
+                "scanner analysis deadline exceeds the configured runtime "
+                f"acceptance maximum: {configured_timeout}s"
+            )
+
     return blockers, notes
 
 
