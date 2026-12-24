@@ -318,7 +318,6 @@ async def test_market_os_persistence_reports_failure_and_recovers_after_retry():
     service._flush_task = None
 
 
-
 @pytest.mark.asyncio
 async def test_market_os_handler_waits_for_durable_flush_before_returning():
     repository = FakeRepository()
