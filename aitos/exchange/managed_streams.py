@@ -438,8 +438,80 @@ class ManagedOrderBookStream:
             },
         }
 
+    @property
+    def levels(self) -> int:
+        """Depth requested for existing and future local order books."""
+        return self._levels
+
+    async def update_levels(self, levels: int) -> bool:
+        """Apply a new depth to this stream and its existing local books.
+
+        Reductions trim every retained book immediately. Increases require
+        deeper levels that were never fetched, so every existing book is
+        re-bootstrapped from a fresh REST snapshot at the new depth; if any
+        refresh fails the previous stream depth and books are left untouched.
+        """
+        normalized = max(20, int(levels))
+        async with self._lock:
+            if normalized == self._levels:
+                return False
+            previous = self._levels
+            existing = list(self._books.items())
+            if normalized < previous:
+                self._levels = normalized
+                for _, book in existing:
+                    book.set_max_levels(normalized)
+                    if book.max_levels != normalized:
+                        return False
+                return True
+
+        refreshed: dict[str, LocalOrderBook] = {}
+        try:
+            for symbol, _book in existing:
+                snapshot = await self._adapter.fetch_order_book(
+                    symbol, limit=normalized
+                )
+                book = LocalOrderBook(symbol=symbol, max_levels=normalized)
+                book.seed(snapshot)
+                refreshed[symbol] = book
+        except Exception as exc:
+            logger.warning(
+                "managed order-book depth re-bootstrap failed; keeping prior depth",
+                extra={
+                    "aitos_extra": {
+                        "stage": "orderbook_depth_rebootstrap_failed",
+                        "requested_levels": normalized,
+                        "previous_levels": previous,
+                        "error_type": type(exc).__name__,
+                        "error": str(exc)[:300],
+                    }
+                },
+            )
+            return False
+
+        async with self._lock:
+            if self._levels != previous:
+                return False
+            self._levels = normalized
+            for symbol, old_book in existing:
+                if symbol not in self._symbols:
+                    continue
+                if self._books.get(symbol) is not old_book:
+                    continue
+                self._books[symbol] = refreshed[symbol]
+            # Any book created concurrently while REST refreshes were in flight
+            # still carries the old depth. Invalidate it so the next diff
+            # bootstraps at the verified new depth.
+            for symbol, book in list(self._books.items()):
+                if book.max_levels != normalized:
+                    self._books.pop(symbol, None)
+                    self._bootstrap_retry_at.pop(symbol, None)
+                    self._bootstrap_backoff.pop(symbol, None)
+            return True
+
     def forensics_snapshot(self) -> dict[str, Any]:
         return {
+            "levels": self._levels,
             "reconnect_count": self._reconnect_count,
             "reconnect_recovery_by_symbol": {
                 symbol: {

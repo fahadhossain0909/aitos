@@ -104,6 +104,8 @@ class LocalOrderBook:
         """Return lightweight diagnostics for targeted runtime forensics."""
         snapshot = dict(self._forensics)
         snapshot["symbol"] = self.symbol
+        snapshot["max_levels"] = self.max_levels
+        snapshot["retention_limit"] = self._retention_limit
         snapshot["last_update_id"] = self.last_update_id
         snapshot["pruned_bid_levels"] = self._pruned_bid_levels
         snapshot["pruned_ask_levels"] = self._pruned_ask_levels
@@ -123,6 +125,26 @@ class LocalOrderBook:
             "last_recovery_duration_ms"
         )
         return snapshot
+
+    def set_max_levels(self, levels: int) -> bool:
+        """Apply a new requested depth to this book.
+
+        Returns ``True`` when the initialized local state must be replaced from
+        a fresh REST snapshot because deeper levels were never retained for an
+        increased depth. A reduction trims existing state immediately while
+        preserving the continuous diff chain, so it returns ``False``.
+        """
+        normalized = max(20, int(levels))
+        if normalized == self.max_levels:
+            return False
+        previous = self.max_levels
+        self.max_levels = normalized
+        self._retention_limit = normalized + max(8, normalized // 4)
+        if normalized < previous:
+            self._trim_book_side("bid", force=True)
+            self._trim_book_side("ask", force=True)
+            return False
+        return self.initialized
 
     def seed_from_diff(self, diff: DepthUpdate) -> None:
         """Initialize the order book from a single depth update (used when REST bootstrap fails)."""
@@ -200,14 +222,20 @@ class LocalOrderBook:
             self._record_apply_duration(started, thread_cpu_started, update)
             return None
 
-        # The first newer websocket diff must bridge the REST snapshot. A gap
-        # invalidates the local book and must trigger a fresh bootstrap upstream.
+        # The first newer websocket diff must bridge the REST snapshot. `pu`
+        # (previous_update_id) is authoritative for futures continuity: update
+        # IDs can jump between events because IDs are allocated to changes that
+        # are not depth diffs. Fall back to the range bridge only when no `pu`
+        # was supplied (legacy/replay payloads with pu=0).
         if self._awaiting_first_update:
-            if not (
-                update.first_update_id
+            bridges_by_previous = update.previous_update_id == self.last_update_id
+            bridges_by_range = (
+                update.previous_update_id == 0
+                and update.first_update_id
                 <= self.last_update_id + 1
                 <= update.final_update_id
-            ):
+            )
+            if not (bridges_by_previous or bridges_by_range):
                 self._forensics["sequence_errors"] = (
                     int(self._forensics["sequence_errors"]) + 1
                 )
@@ -228,7 +256,7 @@ class LocalOrderBook:
                 raise OrderBookSequenceError(
                     f"first diff does not bridge snapshot for {self.symbol}: "
                     f"snapshot={self.last_update_id}, U={update.first_update_id}, "
-                    f"u={update.final_update_id}"
+                    f"u={update.final_update_id}, pu={update.previous_update_id}"
                 )
             self._awaiting_first_update = False
             if self._recovery_started_at is not None:
@@ -469,7 +497,7 @@ class LocalOrderBook:
             "attribution_complete": not reductions,
         }
 
-    def _trim_book_side(self, side: str) -> None:
+    def _trim_book_side(self, side: str, *, force: bool = False) -> None:
         """Bound retained levels while preserving the best requested depth.
 
         A Binance REST snapshot contains only the requested top-N levels.
@@ -480,7 +508,9 @@ class LocalOrderBook:
         """
         book = self._bids if side == "bid" else self._asks
         price_index = self._bid_price_index if side == "bid" else self._ask_price_index
-        if len(book) <= self._retention_limit:
+        if len(book) <= self.max_levels:
+            return
+        if not force and len(book) <= self._retention_limit:
             return
         retained_keys = price_index[: self.max_levels]
         if side == "bid":

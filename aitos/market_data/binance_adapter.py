@@ -292,10 +292,11 @@ class _ManagedCanonicalOrderBookStream:
         bounded = await self._parent._valid_symbols(symbols)
         return await self._raw.update_symbols(bounded)
 
-    async def update_levels(self, levels: int) -> None:
+    async def update_levels(self, levels: int) -> bool:
         update = getattr(self._raw, "update_levels", None)
-        if update is not None:
-            await update(levels)
+        if update is None:
+            return False
+        return bool(await update(levels))
 
     def forensics_snapshot(self) -> dict[str, object]:
         """Expose local-book recovery diagnostics to the runtime health snapshot."""
