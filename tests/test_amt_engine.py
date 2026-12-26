@@ -116,3 +116,35 @@ def test_amt_analysis_is_deterministic_for_equal_timestamp_trade_order():
     assert first == second
     assert first.open_price == 100.0
     assert first.profile == second.profile
+
+
+
+def test_amt_profile_and_auction_use_latest_utc_session_from_rolling_trade_buffer():
+    first_session = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    second_session = first_session + timedelta(days=1)
+    rolling_buffer = trades(
+        [100, 100, 101, 200, 200, 201],
+        start=first_session,
+    )
+    rolling_buffer[-3:] = trades([200, 200, 201], start=second_session)
+
+    context = AMTEngine(1.0).analyze(rolling_buffer)
+
+    assert context.open_price == 200.0
+    assert context.profile.low == 200.0
+    assert context.profile.high == 201.0
+    assert context.profile.poc == 200.0
+    assert context.profile.total_volume == 3.0
+
+
+def test_amt_explicit_empty_session_fails_closed_instead_of_using_old_trades():
+    first_session = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    context = AMTEngine(1.0).analyze(
+        trades([100, 101, 102], start=first_session),
+        session_start=first_session + timedelta(days=1),
+    )
+
+    assert context.state == AuctionState.UNKNOWN
+    assert context.profile.bins == ()
+    assert context.data_quality == 0.0
+    assert context.rationale == ("no valid trades in selected UTC session",)
