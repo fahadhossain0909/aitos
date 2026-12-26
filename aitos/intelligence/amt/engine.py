@@ -111,10 +111,15 @@ class AMTEngine:
         self.tpo_bracket_minutes = tpo_bracket_minutes
 
     @staticmethod
-    def _session_start(ts: datetime) -> datetime:
-        return ts.astimezone(timezone.utc).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        )
+    def _as_utc(ts: datetime) -> datetime:
+        """Normalize timestamps; naive market timestamps are interpreted as UTC."""
+        if ts.tzinfo is None:
+            return ts.replace(tzinfo=timezone.utc)
+        return ts.astimezone(timezone.utc)
+
+    @classmethod
+    def _session_start(cls, ts: datetime) -> datetime:
+        return cls._as_utc(ts).replace(hour=0, minute=0, second=0, microsecond=0)
 
     @staticmethod
     def _open_location(open_price: float, profile: VolumeProfile) -> str:
@@ -152,10 +157,10 @@ class AMTEngine:
     ) -> AMTContext:
         ticks = sorted(
             (t for t in trades if t.quantity > 0 and t.price > 0),
-            key=lambda t: (t.timestamp, t.trade_id),
+            key=lambda t: (self._as_utc(t.timestamp), t.trade_id),
         )
-        profile = build_volume_profile(ticks, self.tick_size, self.value_area_pct)
         if not ticks:
+            profile = build_volume_profile((), self.tick_size, self.value_area_pct)
             return AMTContext(
                 profile,
                 AuctionState.UNKNOWN,
@@ -170,19 +175,44 @@ class AMTEngine:
                 ("no valid trades",),
                 data_quality=0,
             )
+        # The current UTC session is anchored to the newest event, not the
+        # oldest item in the bounded rolling trade buffer. Otherwise a buffer
+        # spanning midnight can keep AMT anchored to yesterday's auction.
         if session_start is None:
-            session_start = self._session_start(ticks[0].timestamp)
-        session_start = session_start.astimezone(timezone.utc)
-        session_end, ib_end = session_start + timedelta(
-            days=1
-        ), session_start + timedelta(minutes=self.ib_minutes)
+            session_start = self._session_start(ticks[-1].timestamp)
+        session_start = self._as_utc(session_start)
+        session_end, ib_end = session_start + timedelta(days=1), session_start + timedelta(
+            minutes=self.ib_minutes
+        )
         session_ticks = [
             t
             for t in ticks
-            if session_start <= t.timestamp.astimezone(timezone.utc) < session_end
-        ] or ticks
+            if session_start <= self._as_utc(t.timestamp) < session_end
+        ]
+        if not session_ticks:
+            profile = build_volume_profile((), self.tick_size, self.value_area_pct)
+            return AMTContext(
+                profile,
+                AuctionState.UNKNOWN,
+                DayType.UNKNOWN,
+                ValueMigration.UNKNOWN,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                ("no valid trades in selected UTC session",),
+                data_quality=0,
+            )
+        # AMT value, acceptance, rejection and migration all refer to the same
+        # session. Mixing older sessions into the profile while filtering the
+        # auction statistics would create internally inconsistent signals.
+        profile = build_volume_profile(
+            session_ticks, self.tick_size, self.value_area_pct
+        )
         ib_ticks = [
-            t for t in session_ticks if t.timestamp.astimezone(timezone.utc) < ib_end
+            t for t in session_ticks if self._as_utc(t.timestamp) < ib_end
         ]
         last, open_price = session_ticks[-1].price, session_ticks[0].price
         width = profile.vah - profile.val
@@ -251,7 +281,7 @@ class AMTEngine:
             obs = [
                 o
                 for o in tpo_observations
-                if session_start <= o.timestamp.astimezone(timezone.utc) < session_end
+                if session_start <= self._as_utc(o.timestamp) < session_end
             ]
             if obs:
                 tpo = build_tpo_profile(
