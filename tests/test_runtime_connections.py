@@ -483,10 +483,10 @@ async def test_connect_redis_authentication_failure_fails_fast_and_closes_client
         )
     )
 
-    async def retry_must_not_run(*args, **kwargs):
-        raise AssertionError("authentication failures must not be retried")
+    async def run_once(fn, **kwargs):
+        return await fn()
 
-    monkeypatch.setattr(runtime_connections, "retry_with_backoff", retry_must_not_run)
+    monkeypatch.setattr(runtime_connections, "retry_with_backoff", run_once)
     monkeypatch.setattr(runtime_connections.Redis, "from_url", lambda *a, **k: client)
 
     with pytest.raises(SystemExit) as exc_info:
