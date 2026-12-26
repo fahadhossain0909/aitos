@@ -259,3 +259,53 @@ def test_older_out_of_order_depth_update_is_discarded_without_rollback():
     assert book.last_update_id == 102
     assert book.snapshot().bids[0] == (100.0, 7.0)
     assert book.forensics_snapshot()["stale_updates"] == 1
+
+
+
+def test_deep_rest_snapshot_preserves_top_output_depth_after_tail_pruning():
+    bids = tuple((1000.0 - index, 1.0) for index in range(1000))
+    asks = tuple((2000.0 + index, 1.0) for index in range(1000))
+    book = LocalOrderBook("BTCUSDT", max_levels=1000, output_levels=100)
+    book.seed(
+        OrderBookSnapshot(
+            symbol="BTCUSDT",
+            bids=bids,
+            asks=asks,
+            last_update_id=100,
+            timestamp=datetime.now(timezone.utc),
+        )
+    )
+
+    added = tuple((1001.0 + index, 1.0) for index in range(251))
+    snapshot = book.apply(DepthUpdate(101, 101, 100, added, (), 1000))
+
+    assert snapshot is not None
+    assert book._bids_depth_truncated is True
+    assert len(book._bids) == 1000
+    assert len(snapshot.bids) == 100
+    assert book.forensics_snapshot()["max_levels"] == 1000
+    assert book.forensics_snapshot()["output_levels"] == 100
+
+    # Pruning the REST snapshot tail does not invalidate the published top 100
+    # until the retained known levels themselves fall below the requested depth.
+    best_levels = tuple((-key, 0.0) for key in book._bid_price_index[:901])
+    with pytest.raises(OrderBookSequenceError, match="fresh REST bootstrap"):
+        book.apply(DepthUpdate(102, 102, 101, best_levels, (), 1100))
+
+
+def test_published_depth_can_increase_within_unpruned_retained_snapshot():
+    book = LocalOrderBook("BTCUSDT", max_levels=1000, output_levels=100)
+    book.seed(
+        OrderBookSnapshot(
+            symbol="BTCUSDT",
+            bids=tuple((1000.0 - index, 1.0) for index in range(1000)),
+            asks=tuple((2000.0 + index, 1.0) for index in range(1000)),
+            last_update_id=100,
+            timestamp=datetime.now(timezone.utc),
+        )
+    )
+
+    assert book.set_output_levels(500) is False
+    assert book.output_levels == 500
+    assert len(book.snapshot().bids) == 500
+    assert len(book.snapshot().asks) == 500
