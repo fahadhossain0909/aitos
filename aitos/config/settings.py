@@ -43,8 +43,8 @@ class RedisSettings(BaseSettings):
 
     @property
     def url(self) -> str:
-        auth = f":{self.password}@" if self.password else ""
-        return f"redis://{auth}{self.host}:{self.port}/{self.db}"
+        """Credential-free Redis endpoint; authentication is passed separately."""
+        return f"redis://{self.host}:{self.port}/{self.db}"
 
 
 class ClickHouseSettings(BaseSettings):
