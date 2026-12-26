@@ -69,6 +69,9 @@ latest_cte="(SELECT * FROM aitos.trades ORDER BY trade_id, recorded_at DESC, par
     STATUS=1
   fi
   echo
+  echo '### Decision evidence quality'
+  ch "SELECT record_type, side, count() AS decisions, round(avg(confidence),4) AS avg_confidence, countIf(position(payload,'market_source=rest_fallback')>0) AS rest_fallback, countIf(position(payload,'ofi_confidence=0.000')>0) AS zero_ofi_confidence, countIf(position(payload,'unavailable_features')>0) AS unavailable_features, countIf(position(payload,'htf=disabled')>0) AS htf_disabled, countIf(position(payload,'ev=-')>0) AS negative_statistical_ev FROM aitos.decision_journal GROUP BY record_type,side ORDER BY record_type,side FORMAT PrettyCompactMonoBlock" || STATUS=1
+  echo
   echo '### Currently open / exit-managed positions'
   ch "SELECT trade_id, symbol, side, strategy_id, state, entry_price, sl_price, tp_price, entry_time, exit_time, recorded_at AS updated_at, pnl, pnl_percent, risk_amount_usd, exit_reason FROM $latest_cte WHERE state IN ('position_opened','exit_triggered') ORDER BY parseDateTimeBestEffortOrNull(entry_time) ASC FORMAT TSVWithNames" > "$RAW/open_positions.tsv" || STATUS=1
   if [ -s "$RAW/open_positions.tsv" ]; then cat "$RAW/open_positions.tsv"; else echo 'No currently open positions found.'; fi
