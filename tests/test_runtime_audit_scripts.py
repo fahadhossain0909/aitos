@@ -128,6 +128,10 @@ def test_strategy_trade_audit_marks_empty_trade_history_and_redis_auth_failures(
     ).read_text(encoding="utf-8")
 
     assert "PROFITABILITY EVIDENCE: INSUFFICIENT" in script
+    assert "Decision evidence quality" in script
+    assert "rest_fallback" in script
+    assert "zero_ofi_confidence" in script
+    assert "negative_statistical_ev" in script
     assert "order_execution_ledger" in script
     assert "paper_closed_trade_ledger" in script
     assert "Redis authentication failures:" in script
