@@ -110,7 +110,7 @@ jobs:
             echo '=== Redis / ClickHouse / Neo4j connectivity ==='
             docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" "$REDIS_CONTAINER" redis-cli ping | grep -qx PONG
             docker exec "$CLICKHOUSE_CONTAINER" clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query 'SELECT 1' | grep -qx 1
-            docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$NEO4J_CONTAINER" | grep -Eq '^(healthy|running)
+            docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$NEO4J_CONTAINER" | grep -Eq '^(healthy|running)$'
 
             echo '=== Paper runtime APIs ==='
             curl -fsS --max-time 10 http://127.0.0.1:18092/health
