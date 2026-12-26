@@ -261,7 +261,6 @@ def test_older_out_of_order_depth_update_is_discarded_without_rollback():
     assert book.forensics_snapshot()["stale_updates"] == 1
 
 
-
 def test_deep_rest_snapshot_preserves_top_output_depth_after_tail_pruning():
     bids = tuple((1000.0 - index, 1.0) for index in range(1000))
     asks = tuple((2000.0 + index, 1.0) for index in range(1000))
