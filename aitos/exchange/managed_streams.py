@@ -527,10 +527,7 @@ class ManagedOrderBookStream:
             # still carries the old depth. Invalidate it so the next diff
             # bootstraps at the verified new depth.
             for symbol, book in list(self._books.items()):
-                if (
-                    book.output_levels != normalized
-                    or book.max_levels < normalized
-                ):
+                if book.output_levels != normalized or book.max_levels < normalized:
                     self._books.pop(symbol, None)
                     self._bootstrap_retry_at.pop(symbol, None)
                     self._bootstrap_backoff.pop(symbol, None)
