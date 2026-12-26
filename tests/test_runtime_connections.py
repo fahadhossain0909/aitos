@@ -497,3 +497,38 @@ async def test_connect_redis_authentication_failure_fails_fast_and_closes_client
     assert exc_info.value.code == 1
     assert client.ping_count == 1
     assert client.closed is True
+
+
+
+def test_live_oms_dsn_prefers_dedicated_postgres_setting():
+    from aitos.config.settings import resolve_postgres_oms_dsn
+
+    assert resolve_postgres_oms_dsn(
+        {
+            "AITOS_POSTGRES_OMS_DSN": "postgresql://oms:secret@db:5432/aitos",
+            "DATABASE_URL": "sqlite:////tmp/aitos.sqlite3",
+        }
+    ) == "postgresql://oms:secret@db:5432/aitos"
+
+
+def test_live_oms_dsn_accepts_postgres_database_url_compatibility_fallback():
+    from aitos.config.settings import resolve_postgres_oms_dsn
+
+    assert resolve_postgres_oms_dsn(
+        {"DATABASE_URL": "postgres://oms:secret@db:5432/aitos"}
+    ) == "postgres://oms:secret@db:5432/aitos"
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        {},
+        {"DATABASE_URL": "sqlite:////tmp/aitos.sqlite3"},
+        {"AITOS_POSTGRES_OMS_DSN": "mysql://db/aitos"},
+    ],
+)
+def test_live_oms_dsn_rejects_missing_or_non_postgres_urls(environment):
+    from aitos.config.settings import resolve_postgres_oms_dsn
+
+    with pytest.raises(ValueError, match="PostgreSQL DSN"):
+        resolve_postgres_oms_dsn(environment)
