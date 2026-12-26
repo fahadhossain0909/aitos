@@ -45,6 +45,7 @@ def _make_stream(
     stream = ManagedOrderBookStream.__new__(ManagedOrderBookStream)
     stream._adapter = adapter
     stream._levels = levels
+    stream._snapshot_levels = levels
     stream._symbols = ["BTCUSDT"]
     stream._books = {"BTCUSDT": book}
     stream._bootstrap_retry_at = {}
@@ -101,12 +102,14 @@ async def test_managed_stream_depth_reduction_trims_books_without_rest_fetch():
 
     assert stream.levels == 20
     assert stream._books["BTCUSDT"] is book
-    assert book.max_levels == 20
-    assert len(book._bids) == 20
-    assert len(book._asks) == 20
+    assert book.max_levels == 100
+    assert book.output_levels == 20
+    assert len(book._bids) == 100
+    assert len(book._asks) == 100
     assert adapter.calls == []
     assert stream.forensics_snapshot()["levels"] == 20
-    assert stream.forensics_snapshot()["books"]["BTCUSDT"]["max_levels"] == 20
+    assert stream.forensics_snapshot()["books"]["BTCUSDT"]["max_levels"] == 100
+    assert stream.forensics_snapshot()["books"]["BTCUSDT"]["output_levels"] == 20
 
 
 @pytest.mark.asyncio
@@ -205,3 +208,26 @@ async def test_runtime_depth_fallback_is_marked_only_after_verified_apply():
     await runtime._adapt_orderbook_depth()
     assert runtime._depth_fallback_applied is True
     assert runtime.orderbook_levels == 100
+
+
+@pytest.mark.asyncio
+async def test_managed_stream_bootstraps_deep_book_but_keeps_published_depth_bounded():
+    adapter = _DepthAdapter()
+    stream = ManagedOrderBookStream.__new__(ManagedOrderBookStream)
+    stream._adapter = adapter
+    stream._levels = 100
+    stream._snapshot_levels = 1000
+    stream._symbols = ["BTCUSDT"]
+    stream._books = {}
+    stream._bootstrap_retry_at = {}
+    stream._bootstrap_backoff = {}
+    stream._lock = asyncio.Lock()
+
+    book = await stream._bootstrap_book("BTCUSDT")
+
+    assert adapter.calls == [("BTCUSDT", 1000)]
+    assert book is not None
+    assert book.max_levels == 1000
+    assert book.output_levels == 100
+    assert len(book.snapshot().bids) == 100
+    assert len(book.snapshot().asks) == 100
