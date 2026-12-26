@@ -431,7 +431,6 @@ async def test_clickhouse_market_failure_uses_postgres_only_when_analytics_degra
     assert clickhouse_journal.shutdown_count == 0
 
 
-
 @pytest.mark.asyncio
 async def test_connect_redis_passes_password_outside_url(monkeypatch) -> None:
     client = FakeRedis()
