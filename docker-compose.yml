@@ -120,6 +120,7 @@ services:
       - "${MODEL_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/models}:/models"
     environment:
       REDIS_HOST: redis
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
       AITOS_PAPER_HEALTH_PROBE_PORT: "8092"
       MODEL_DATA_DIR: /models
       REDIS_MAX_CONNECTIONS: "256"
