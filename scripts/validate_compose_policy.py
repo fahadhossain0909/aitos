@@ -68,7 +68,9 @@ def validate(config: dict[str, Any]) -> list[str]:
         else None
     )
     if not isinstance(paper_redis_password, str) or not paper_redis_password.strip():
-        errors.append("Paper must receive a non-empty REDIS_PASSWORD environment value.")
+        errors.append(
+            "Paper must receive a non-empty REDIS_PASSWORD environment value."
+        )
 
     live = services.get("aitos-live", {})
     if paper and live:
