@@ -65,6 +65,7 @@ def test_audit_shell_helpers_pass_bash_syntax_check():
         "scripts/clickhouse_runtime_forensics.sh",
         "scripts/staging_soak_readiness.sh",
         "scripts/staging_soak_observation.sh",
+        "scripts/strategy_trade_lifecycle_audit.sh",
     ):
         subprocess.run([bash, "-n", str(ROOT / relative)], check=True)
 
@@ -118,3 +119,17 @@ def test_clickhouse_forensics_casts_string_compatible_counters_before_aggregatio
         "sumIf(toUInt64OrZero(toString(size_in_bytes)), event_type = 'MergeParts')"
         in script
     )
+
+
+
+def test_strategy_trade_audit_marks_empty_trade_history_and_redis_auth_failures():
+    script = (
+        ROOT / "scripts" / "strategy_trade_lifecycle_audit.sh"
+    ).read_text(encoding="utf-8")
+
+    assert "PROFITABILITY EVIDENCE: INSUFFICIENT" in script
+    assert "order_execution_ledger" in script
+    assert "paper_closed_trade_ledger" in script
+    assert "Redis authentication failures:" in script
+    assert "HELLO must be called with the client already authenticated" in script
+    assert "oom_killed={{.State.OOMKilled}}" in script
