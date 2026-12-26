@@ -65,6 +65,7 @@ from aitos.intelligence.rest_recovery import get_shared_rest_recovery_coordinato
 from aitos.intelligence.rl_policy import NeutralRLScorer, RLPolicyScorer
 from aitos.intelligence.scanner_cpu import (
     compute_scanner_feature_bundle,
+    cpu_allocation_snapshot,
     run_scanner_cpu,
 )
 from aitos.logging_setup import get_logger
@@ -851,6 +852,9 @@ class OpportunityScanner(AITOSModule):
                 "hits": self._feature_bundle_cache_hits,
                 "misses": self._feature_bundle_cache_misses,
             },
+            # Effective CPU capacity, per-pool worker bounds and cgroup
+            # throttling, so scale decisions are observable from /health.
+            "cpu_allocation": cpu_allocation_snapshot(),
         }
 
     async def health_check(self) -> HealthStatus:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 
@@ -148,7 +149,22 @@ class BinanceCanonicalMarketDataAdapter:
         symbol on every change.
         """
         bounded = await self._valid_symbols(symbols)
-        raw = self.exchange.stream_order_book_managed(bounded, levels=levels)
+        try:
+            snapshot_levels = int(
+                os.getenv("AITOS_LIVE_ORDERBOOK_SNAPSHOT_LEVELS", "1000")
+            )
+        except ValueError as exc:
+            raise ValueError(
+                "AITOS_LIVE_ORDERBOOK_SNAPSHOT_LEVELS must be an integer"
+            ) from exc
+        if snapshot_levels < max(20, int(levels)) or snapshot_levels > 1000:
+            raise ValueError(
+                "AITOS_LIVE_ORDERBOOK_SNAPSHOT_LEVELS must be between "
+                f"{max(20, int(levels))} and 1000"
+            )
+        raw = self.exchange.stream_order_book_managed(
+            bounded, levels=levels, snapshot_levels=snapshot_levels
+        )
         return _ManagedCanonicalOrderBookStream(self, raw)
 
     async def stream_order_book_deltas(
@@ -292,10 +308,11 @@ class _ManagedCanonicalOrderBookStream:
         bounded = await self._parent._valid_symbols(symbols)
         return await self._raw.update_symbols(bounded)
 
-    async def update_levels(self, levels: int) -> None:
+    async def update_levels(self, levels: int) -> bool:
         update = getattr(self._raw, "update_levels", None)
-        if update is not None:
-            await update(levels)
+        if update is None:
+            return False
+        return bool(await update(levels))
 
     def forensics_snapshot(self) -> dict[str, object]:
         """Expose local-book recovery diagnostics to the runtime health snapshot."""

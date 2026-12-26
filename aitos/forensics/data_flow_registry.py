@@ -262,6 +262,7 @@ class DataFlowRegistry:
     ) -> None:
         if not trace_id:
             return
+        now = time.time()
         sample = {
             "trace_id": trace_id,
             "event_id": event_id,
@@ -269,8 +270,8 @@ class DataFlowRegistry:
             "stage": _stage_name(stage),
             "symbol": str(symbol or "").upper(),
             "latency_ms": latency_ms,
-            "ts": time.time(),
-            "timestamp_ms": time.time() * 1000.0,
+            "ts": now,
+            "timestamp_ms": now * 1000.0,
         }
         if extra:
             sample.update(extra)

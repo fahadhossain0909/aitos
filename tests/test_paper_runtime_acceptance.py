@@ -10,6 +10,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from paper_runtime_acceptance import (  # noqa: E402
     _cpu_profile_summary,
+    _redis_group_metrics,
+    _resolve_redis_container,
+    _resolve_redis_password,
     _runtime_callgraph_summary,
     _scanner_worker_cpu_profile_summary,
     _stack_summary,
@@ -18,7 +21,7 @@ from paper_runtime_acceptance import (  # noqa: E402
 
 
 def _healthy_payload():
-    return {
+    payload = {
         "status": "healthy",
         "modules": [
             {
@@ -130,6 +133,26 @@ def _healthy_payload():
                 "details": {
                     "consumed_events": 1000,
                     "acked_events": 1000,
+                    "decoded_event_cache": {
+                        "size": 1,
+                        "max_entries": 4096,
+                        "hits": 500,
+                        "misses": 100,
+                        "decode_latency": {
+                            "count": 100,
+                            "p50_ms": 0.1,
+                            "p95_ms": 0.2,
+                            "p99_ms": 0.3,
+                            "max_ms": 0.5,
+                        },
+                        "handler_copy_latency": {
+                            "count": 600,
+                            "p50_ms": 0.1,
+                            "p95_ms": 0.2,
+                            "p99_ms": 0.3,
+                            "max_ms": 0.5,
+                        },
+                    },
                     "consumer": {
                         "read_latency": {
                             "count": 1,
@@ -190,6 +213,25 @@ def _healthy_payload():
             },
         ],
     }
+
+    payload["modules"].append(
+        {
+            "module_id": "opportunity-scanner",
+            "details": {
+                "scan_runtime": {
+                    "configured_timeout_seconds": 5.0,
+                    "symbol_execution": {
+                        "count": 100,
+                        "p50_ms": 100,
+                        "p95_ms": 500,
+                        "p99_ms": 900,
+                        "max_ms": 1200,
+                    },
+                }
+            },
+        }
+    )
+    return payload
 
 
 def _redis_groups():
@@ -624,3 +666,133 @@ def test_cpu_profile_summary_reports_function_level_cpu_cost(tmp_path):
     assert report["scope"].startswith("main runtime thread")
     assert report["top_functions"]
     assert any(item["function"] == "profiled_work" for item in report["top_functions"])
+
+
+def test_acceptance_blocks_scanner_execution_that_misses_analysis_deadline():
+    health = _healthy_payload()
+    scanner = next(
+        item for item in health["modules"] if item["module_id"] == "opportunity-scanner"
+    )["details"]["scan_runtime"]["symbol_execution"]
+    scanner.update({"p95_ms": 5600, "p99_ms": 6200, "max_ms": 7100})
+
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+    )
+
+    assert any("scanner symbol execution p95_ms" in item for item in blockers)
+    assert any("scanner symbol execution p99_ms" in item for item in blockers)
+    assert any("scanner symbol execution max_ms" in item for item in blockers)
+
+
+def test_acceptance_fails_closed_when_scanner_execution_samples_are_missing():
+    health = _healthy_payload()
+    scanner = next(
+        item for item in health["modules"] if item["module_id"] == "opportunity-scanner"
+    )["details"]["scan_runtime"]
+    scanner["symbol_execution"]["count"] = 0
+
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+    )
+
+    assert any("insufficient scanner execution samples" in item for item in blockers)
+
+
+def test_acceptance_requires_measured_shared_decode_and_isolated_copy_cost(monkeypatch):
+    monkeypatch.setenv("AITOS_ACCEPTANCE_MIN_SIGNAL_SAMPLES", "40")
+    blockers, _ = evaluate(
+        _healthy_payload(),
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        require_shared_decode=True,
+    )
+    assert blockers == []
+
+
+def test_acceptance_fails_closed_when_shared_decode_has_no_cache_hits():
+    health = _healthy_payload()
+    event_bus = next(
+        item for item in health["modules"] if item["module_id"] == "event-bus"
+    )["details"]
+    event_bus["decoded_event_cache"]["hits"] = 0
+
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+        require_shared_decode=True,
+    )
+
+    assert any("no measured cross-group hits" in item for item in blockers)
+
+
+def test_redis_password_missing_reports_clear_error(monkeypatch):
+    monkeypatch.delenv("REDISCLI_AUTH", raising=False)
+    monkeypatch.delenv("AITOS_REDIS_PASSWORD", raising=False)
+    monkeypatch.delenv("REDIS_PASSWORD", raising=False)
+
+    groups, error = _redis_group_metrics(container="custom-redis", password=None)
+
+    assert groups is None
+    assert error is not None
+    assert "password" in error.lower()
+
+
+def test_redis_group_metrics_accepts_custom_container_and_password(monkeypatch):
+    monkeypatch.setenv("AITOS_REDIS_CONTAINER", "custom-redis")
+    monkeypatch.setenv("REDISCLI_AUTH", "s3cret")
+
+    assert _resolve_redis_container() == "custom-redis"
+    assert _resolve_redis_password(None) == "s3cret"
+
+    # Without docker available the function must degrade to an error string,
+    # not raise, and must use the resolved container/password.
+    groups, error = _redis_group_metrics()
+    assert groups is None
+    assert isinstance(error, str)
+
+
+def test_acceptance_requires_p99_in_all_persistence_latency_distributions():
+    health = _healthy_payload()
+    persistence = health["modules"][0]["details"]["canonical_persistence"]
+    del persistence["batch_write"]["p99_ms"]
+
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+    )
+
+    assert any(
+        "canonical persistence batch latency distribution is missing p99_ms" in item
+        for item in blockers
+    )
+
+
+def test_acceptance_requires_p99_in_analytics_latency_distribution():
+    health = _healthy_payload()
+    analytics = health["modules"][1]["details"]["table_write_latency"][
+        "live_analytics_events"
+    ]
+    del analytics["p99_ms"]
+
+    blockers, _ = evaluate(
+        health,
+        _diagnostics(),
+        [{"message": "paper signal diagnostics"}],
+        _redis_groups(),
+    )
+
+    assert any(
+        "analytics live_analytics_events latency distribution is missing p99_ms" in item
+        for item in blockers
+    )

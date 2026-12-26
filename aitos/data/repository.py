@@ -49,12 +49,14 @@ CREATE TABLE IF NOT EXISTS order_book_snapshots (
     time DateTime64(3, 'UTC'), symbol String, bid_levels String, ask_levels String,
     spread Float64, depth_ratio Float64, last_update_id UInt64
 ) ENGINE = MergeTree() PARTITION BY toYYYYMM(time) ORDER BY (symbol, time)
+SETTINGS non_replicated_deduplication_window = 10000
 """
 CREATE_TRADE_TICKS = """
 CREATE TABLE IF NOT EXISTS trade_ticks (
     time DateTime64(3, 'UTC'), symbol String, trade_id UInt64, price Float64,
     quantity Float64, side String, is_buyer_maker UInt8
 ) ENGINE = MergeTree() PARTITION BY toYYYYMM(time) ORDER BY (symbol, time)
+SETTINGS non_replicated_deduplication_window = 10000
 """
 CREATE_FUNDING_RATES = """
 CREATE TABLE IF NOT EXISTS funding_rates (
@@ -68,6 +70,7 @@ CREATE TABLE IF NOT EXISTS depth_events (
 ) ENGINE = MergeTree()
 PARTITION BY toYYYYMM(event_time)
 ORDER BY (symbol, event_time, final_update_id)
+SETTINGS non_replicated_deduplication_window = 10000
 """
 CREATE_OPEN_INTEREST = """
 CREATE TABLE IF NOT EXISTS open_interest (
@@ -337,7 +340,9 @@ class MarketDataRepository(AITOSModule):
         """Persist one immutable event through the batch insert path."""
         await self.save_market_events_versioned([event])
 
-    async def save_market_events_versioned(self, events: list[Any]) -> None:
+    async def save_market_events_versioned(
+        self, events: list[Any], *, idempotency_key: str | None = None
+    ) -> None:
         """Insert canonical event batches with durable server-side async inserts."""
         self._require_initialized()
         if not events:
@@ -386,10 +391,63 @@ class MarketDataRepository(AITOSModule):
                 "trace_id",
                 "payload_json",
             ],
+            idempotency_key=idempotency_key,
         )
         self._last_event_time = max(
             event.event_time for event in events
         ).isoformat()
+
+    async def get_market_events_versioned(
+        self, instrument_id: str, *, limit: int = 1000
+    ) -> list[dict[str, Any]]:
+        """Read canonical events with ClickHouse logical ReplacingMergeTree dedup."""
+        self._require_initialized()
+        bounded_limit = max(1, min(100_000, int(limit)))
+        result = await self._client.query(
+            """
+            SELECT event_time, ingest_time, event_id, event_revision, exchange,
+                   market, venue, market_type, instrument_id, symbol, event_type,
+                   source, sequence, schema_version, correlation_id, trace_id,
+                   payload_json
+            FROM market_event_versions FINAL
+            WHERE instrument_id = {instrument_id:String}
+            ORDER BY event_time DESC, event_id
+            LIMIT {limit:UInt32}
+            """,
+            parameters={"instrument_id": instrument_id, "limit": bounded_limit},
+        )
+        return [
+            dict(zip(result.column_names, row))
+            for row in result.result_rows
+        ]
+
+    async def get_market_event_projection_counts(
+        self, instrument_id: str
+    ) -> dict[str, int]:
+        """Report physical rows separately from event-ID logical cardinality."""
+        self._require_initialized()
+        result = await self._client.query(
+            """
+            SELECT count() AS physical_rows, uniqExact(event_id) AS logical_events
+            FROM market_event_versions
+            WHERE instrument_id = {instrument_id:String}
+            """,
+            parameters={"instrument_id": instrument_id},
+        )
+        if not result.result_rows:
+            return {
+                "physical_rows": 0,
+                "logical_events": 0,
+                "duplicate_physical_rows": 0,
+            }
+        physical_rows, logical_events = (
+            int(value) for value in result.result_rows[0]
+        )
+        return {
+            "physical_rows": physical_rows,
+            "logical_events": logical_events,
+            "duplicate_physical_rows": max(0, physical_rows - logical_events),
+        }
 
     async def save_live_analytics_event(
         self,
@@ -446,7 +504,9 @@ class MarketDataRepository(AITOSModule):
     async def save_orderbook_snapshot(self, book: OrderBookSnapshot) -> None:
         await self.save_order_book_snapshot(book)
 
-    async def save_order_book_snapshots(self, books: list[OrderBookSnapshot]) -> None:
+    async def save_order_book_snapshots(
+        self, books: list[OrderBookSnapshot], *, idempotency_key: str | None = None
+    ) -> None:
         self._require_initialized()
         if not books:
             return
@@ -474,6 +534,7 @@ class MarketDataRepository(AITOSModule):
                 "depth_ratio",
                 "last_update_id",
             ],
+            idempotency_key=idempotency_key,
         )
         depth_rows = []
         for book in books:
@@ -505,9 +566,14 @@ class MarketDataRepository(AITOSModule):
                     "previous_update_id",
                     "payload_json",
                 ],
+                idempotency_key=(
+                    f"{idempotency_key}:depth" if idempotency_key else None
+                ),
             )
 
-    async def save_depth_events(self, events: list[dict[str, Any]]) -> None:
+    async def save_depth_events(
+        self, events: list[dict[str, Any]], *, idempotency_key: str | None = None
+    ) -> None:
         """Persist raw sequenced exchange depth deltas for deterministic replay."""
         self._require_initialized()
         rows = []
@@ -544,12 +610,15 @@ class MarketDataRepository(AITOSModule):
                     "previous_update_id",
                     "payload_json",
                 ],
+                idempotency_key=(f"{idempotency_key}:depth" if idempotency_key else None),
             )
 
     async def save_trade_tick(self, trade: TradeTick) -> None:
         await self.save_trade_ticks([trade])
 
-    async def save_trade_ticks(self, trades: list[TradeTick]) -> None:
+    async def save_trade_ticks(
+        self, trades: list[TradeTick], *, idempotency_key: str | None = None
+    ) -> None:
         self._require_initialized()
         if not trades:
             return
@@ -577,6 +646,7 @@ class MarketDataRepository(AITOSModule):
                 "side",
                 "is_buyer_maker",
             ],
+            idempotency_key=idempotency_key,
         )
 
     async def save_funding_rate(self, funding: FundingRate) -> None:
@@ -706,8 +776,13 @@ class MarketDataRepository(AITOSModule):
         rows: list[list[Any]],
         column_names: list[str],
         settings: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
     ) -> None:
-        """Insert bounded batches with a reusable, serialized table context."""
+        """Insert bounded batches with stable retry deduplication tokens.
+
+        ClickHouse deduplication is bounded by the server's configured
+        deduplication window; this is not an eternal exactly-once ledger.
+        """
         self._require_initialized()
         if not rows:
             return
@@ -805,6 +880,16 @@ class MarketDataRepository(AITOSModule):
                     "async_insert_use_adaptive_busy_timeout": 1,
                     "async_insert_busy_timeout_ms": CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
                     **(settings or {}),
+                    **(
+                        {
+                            "async_insert_deduplicate": 1,
+                            "insert_deduplication_token": (
+                                f"{idempotency_key}:{offset // batch_size}"
+                            ),
+                        }
+                        if idempotency_key
+                        else {}
+                    ),
                     "log_comment": correlation_id,
                 }
                 started = time.perf_counter()

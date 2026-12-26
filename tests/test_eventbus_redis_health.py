@@ -1,0 +1,94 @@
+import pytest
+
+from aitos.core.contracts import ModuleStatus
+from aitos.eventbus.redis_bus import EventBus
+
+
+class _Redis:
+    def __init__(self, persistence=None, info_error=None):
+        self._persistence = persistence or {}
+        self._info_error = info_error
+
+    async def ping(self):
+        return True
+
+    async def info(self, section):
+        assert section == "persistence"
+        if self._info_error is not None:
+            raise self._info_error
+        return self._persistence
+
+
+@pytest.mark.asyncio
+async def test_health_degrades_when_rdb_save_is_failing():
+    bus = EventBus(
+        _Redis(
+            {
+                b"loading": b"0",
+                b"aof_enabled": b"1",
+                b"aof_last_write_status": b"ok",
+                b"rdb_last_bgsave_status": b"err",
+            }
+        )
+    )
+
+    status = await bus.health_check()
+
+    assert status.status is ModuleStatus.DEGRADED
+    persistence = status.details["redis_persistence"]
+    assert persistence["available"] is True
+    assert persistence["rdb_last_bgsave_status"] == "err"
+    assert persistence["error"] is True
+    assert "persistence error" in status.details["last_error"]
+
+
+@pytest.mark.asyncio
+async def test_health_reports_aof_load_and_write_errors():
+    bus = EventBus(
+        _Redis(
+            {
+                "loading": 1,
+                "aof_enabled": 1,
+                "aof_last_write_status": "err",
+                "rdb_last_bgsave_status": "ok",
+            }
+        )
+    )
+
+    status = await bus.health_check()
+
+    assert status.status is ModuleStatus.DEGRADED
+    persistence = status.details["redis_persistence"]
+    assert persistence["loading"] == 1
+    assert persistence["aof_last_write_status"] == "err"
+
+
+@pytest.mark.asyncio
+async def test_health_stays_healthy_when_persistence_is_ok():
+    bus = EventBus(
+        _Redis(
+            {
+                "loading": 0,
+                "aof_enabled": 1,
+                "aof_last_write_status": "ok",
+                "rdb_last_bgsave_status": "ok",
+            }
+        )
+    )
+
+    status = await bus.health_check()
+
+    assert status.status is ModuleStatus.HEALTHY
+    assert status.details["redis_persistence"]["error"] is False
+
+
+@pytest.mark.asyncio
+async def test_health_survives_unsupported_persistence_info():
+    bus = EventBus(_Redis(info_error=RuntimeError("INFO not allowed")))
+
+    status = await bus.health_check()
+
+    assert status.status is ModuleStatus.HEALTHY
+    persistence = status.details["redis_persistence"]
+    assert persistence["available"] is False
+    assert persistence["error_type"] == "RuntimeError"

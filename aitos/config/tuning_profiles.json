@@ -64,10 +64,10 @@
         "top_n": 5,
         "universe_mode": "all_eligible",
         "universe_limit": 100,
-        "refresh_interval_seconds": 60
+        "refresh_interval_seconds": 30
       },
       "analysis": {
-        "expensive_analysis_limit": 5,
+        "expensive_analysis_limit": 10,
         "expensive_analysis_concurrency": 2,
         "lightweight_concurrency": 8,
         "timeout_seconds": 5,

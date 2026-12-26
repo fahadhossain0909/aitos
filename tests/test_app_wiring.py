@@ -612,6 +612,7 @@ async def test_opt_in_market_shadow_consumer_follows_app_lifecycle(event_bus):
 
     assert components.market_shadow_consumer is consumer
     assert components.data_ingestion.market_data_bus is not None
+    assert components.data_ingestion._publish_all_ticker_symbols is True
     assert consumer.snapshot().started is False
 
     await initialize_all(components)
@@ -796,7 +797,10 @@ async def test_build_system_wires_adaptive_concurrency_gate(event_bus, monkeypat
     assert background_gate.max_concurrency == max(
         1, int(components.scanner._tuning.hardware.max_background_tasks)
     )
+    from aitos.intelligence.scanner_cpu import resolve_cpu_allocation
+
+    allocation = resolve_cpu_allocation()
     assert (await background_gate.snapshot()).limit == min(
-        background_gate.max_concurrency, 1
+        background_gate.max_concurrency, allocation.background_workers
     )
     assert components.scanner._aitos_adaptive_compute_runtime is adaptive_runtime

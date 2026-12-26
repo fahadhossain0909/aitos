@@ -101,7 +101,8 @@ class MarketDataGateway:
         return str(getattr(event, "symbol", "") or "")
 
     def _validate_event(self, event: MarketEvent) -> bool:
-        age = self._source_freshness_age_seconds(event)
+        now = datetime.now(timezone.utc)
+        age = (now - event.event_time).total_seconds()
         stale_websocket = (
             event.source == MarketSource.WEBSOCKET
             and age > self.config.max_source_age_seconds
@@ -113,9 +114,9 @@ class MarketDataGateway:
         )
         post_ingest_age_ms = max(
             0.0,
-            (datetime.now(timezone.utc) - event.ingest_time).total_seconds() * 1000.0,
+            (now - event.ingest_time).total_seconds() * 1000.0,
         )
-        stage_timestamps = dict(event.stage_timestamps or {})
+        stage_timestamps = event.stage_timestamps or {}
         frame_received_monotonic = stage_timestamps.get("ws_frame_received_monotonic")
         decode_started_monotonic = stage_timestamps.get("ws_decode_started_monotonic")
         decode_completed_monotonic = stage_timestamps.get(

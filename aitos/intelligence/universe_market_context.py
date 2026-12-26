@@ -1,7 +1,14 @@
-"""Compact all-market ticker context; no historical candles are retained."""
+"""Compact all-market ticker context; no historical candles are retained.
+
+Ticker updates are *state*, not history: the in-process memory map is the
+authoritative read path for the scanner, and Redis is a periodically flushed
+mirror for other processes. The previous per-event ``HSET`` awaited a Redis
+round-trip for every ticker, which made this consumer a market-data bottleneck.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import time
@@ -21,23 +28,48 @@ class UniverseMarketContext:
         *,
         ttl_seconds: int = 30,
         max_symbols: int = 2500,
+        flush_interval_seconds: float = 1.0,
+        max_pending_fields: int = 10_000,
     ):
         self.redis = redis_client
         self.ttl_seconds = max(5, ttl_seconds)
         self.max_symbols = max(50, max_symbols)
         self._memory: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        # Rows stay as dicts until flush: JSON serialization is a flush-time
+        # cost, not a per-ticker cost on the market-data hot path.
+        self._pending: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._max_pending_fields = max(64, int(max_pending_fields))
+        self._flush_interval = max(0.1, float(flush_interval_seconds))
+        self._flush_task: asyncio.Task | None = None
         self._subscription = None
-        self.metrics = {"ticker_events": 0, "redis_errors": 0, "stale_symbols": 0}
+        self.metrics = {
+            "ticker_events": 0,
+            "redis_errors": 0,
+            "stale_symbols": 0,
+            "flushes": 0,
+            "fields_flushed": 0,
+            "pending_dropped": 0,
+        }
         self._last_redis_expire_at = 0.0
         self._redis_expire_interval = max(1.0, self.ttl_seconds / 3.0)
 
-    async def start(self, bus: MarketDataBus):
-        if self._subscription is None:
+    async def start(self, bus: MarketDataBus | None = None):
+        """Start consuming tickers.
+
+        With a bus, subscribe to the durable ticker stream (compatibility
+        path). Without one, the owner feeds ``on_ticker`` directly from the
+        market-data producer, avoiding a per-ticker Redis round-trip.
+        """
+        if bus is not None and self._subscription is None:
             self._subscription = await bus.subscribe(
                 MarketEventType.TICKER,
                 self.on_ticker,
                 group="hmie-universe-context-v1",
                 live_only=True,
+            )
+        if self.redis is not None and self._flush_task is None:
+            self._flush_task = asyncio.create_task(
+                self._flush_loop(), name="hmie-universe-context-flush"
             )
 
     async def stop(self):
@@ -48,6 +80,12 @@ class UniverseMarketContext:
             except BaseException:
                 pass
             self._subscription = None
+        task, self._flush_task = self._flush_task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        if self._pending:
+            await self._flush_pending()
 
     async def on_ticker(self, event: MarketEvent):
         p = event.payload
@@ -77,29 +115,77 @@ class UniverseMarketContext:
         except (TypeError, ValueError, OverflowError):
             return
         self.metrics["ticker_events"] += 1
-        self._memory[event.symbol.upper()] = row
-        self._memory.move_to_end(event.symbol.upper())
+        symbol = event.symbol.upper()
+        self._memory[symbol] = row
+        self._memory.move_to_end(symbol)
         while len(self._memory) > self.max_symbols:
             self._memory.popitem(last=False)
         if self.redis is not None:
-            try:
-                await self.redis.hset(
-                    KEY, event.symbol.upper(), json.dumps(row, separators=(",", ":"))
+            self._pending[symbol] = row
+            while len(self._pending) > self._max_pending_fields:
+                self._pending.popitem(last=False)
+                self.metrics["pending_dropped"] += 1
+            # Standalone use (no started flush loop): keep the historical
+            # write-through behaviour so callers see Redis updated immediately.
+            if self._flush_task is None:
+                await self._flush_pending()
+
+    async def _flush_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self._flush_interval)
+            await self._flush_pending()
+
+    async def _flush_pending(self) -> None:
+        if self.redis is None or not self._pending:
+            return
+        fields, self._pending = self._pending, OrderedDict()
+        try:
+            pipeline_factory = getattr(self.redis, "pipeline", None)
+            now_monotonic = time.monotonic()
+            refresh_ttl = (
+                now_monotonic - self._last_redis_expire_at
+                >= self._redis_expire_interval
+            )
+            if callable(pipeline_factory):
+                pipe = pipeline_factory(transaction=False)
+                pipe.hset(
+                    KEY,
+                    mapping={
+                        field: json.dumps(value, separators=(",", ":"))
+                        for field, value in fields.items()
+                    },
                 )
-                now_monotonic = time.monotonic()
-                if (
-                    now_monotonic - self._last_redis_expire_at
-                    >= self._redis_expire_interval
-                ):
+                if refresh_ttl:
+                    self._last_redis_expire_at = now_monotonic
+                    pipe.expire(KEY, self.ttl_seconds)
+                await pipe.execute()
+            else:
+                for field, value in fields.items():
+                    await self.redis.hset(
+                        KEY, field, json.dumps(value, separators=(",", ":"))
+                    )
+                if refresh_ttl:
                     self._last_redis_expire_at = now_monotonic
                     await self.redis.expire(KEY, self.ttl_seconds)
-            except Exception:
-                self.metrics["redis_errors"] += 1
+            self.metrics["flushes"] += 1
+            self.metrics["fields_flushed"] += len(fields)
+        except Exception:
+            self.metrics["redis_errors"] += 1
+            for field, value in fields.items():
+                if field not in self._pending:
+                    self._pending[field] = value
+            while len(self._pending) > self._max_pending_fields:
+                self._pending.popitem(last=False)
+                self.metrics["pending_dropped"] += 1
 
     async def snapshot(self, *, max_age_seconds: int = 120):
         now = time.time()
-        result = {}
-        if self.redis is not None:
+        result = {
+            s: r
+            for s, r in self._memory.items()
+            if now - float(r["timestamp"]) <= max_age_seconds
+        }
+        if not result and self.redis is not None:
             try:
                 raw = await self.redis.hgetall(KEY)
                 for s, v in raw.items():
@@ -112,12 +198,6 @@ class UniverseMarketContext:
                         result[str(s).upper()] = row
             except Exception:
                 self.metrics["redis_errors"] += 1
-        if not result:
-            result = {
-                s: r
-                for s, r in self._memory.items()
-                if now - float(r["timestamp"]) <= max_age_seconds
-            }
         self.metrics["stale_symbols"] = max(0, len(self._memory) - len(result))
         return result
 
@@ -139,4 +219,9 @@ class UniverseMarketContext:
         )
 
     def health_snapshot(self):
-        return {**self.metrics, "memory_symbols": len(self._memory)}
+        return {
+            **self.metrics,
+            "memory_symbols": len(self._memory),
+            "pending_fields": len(self._pending),
+            "flush_interval_seconds": self._flush_interval,
+        }

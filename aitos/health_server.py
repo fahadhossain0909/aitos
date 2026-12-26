@@ -32,6 +32,7 @@ logger = get_logger("aitos.health_server")
 HEALTH_REFRESH_INTERVAL_SECONDS = 5.0
 HEALTH_CHECK_TIMEOUT_SECONDS = 2.0
 HEALTH_SNAPSHOT_MAX_AGE_SECONDS = 15.0
+METRICS_CACHE_TTL_SECONDS = 2.0
 
 
 class HealthServer:
@@ -77,6 +78,12 @@ class HealthServer:
             self._health_refresh_requested.set()
         self._rate_limiter_snapshot: dict[str, Any] = {}
         self._health_refresh_task: asyncio.Task | None = None
+        # Warn on module degradation transitions (or once a minute while it
+        # persists) instead of re-logging full details every sample.
+        self._module_status_seen: dict[str, tuple[str, float]] = {}
+        # Prometheus scrapes repeat the same expensive percentile sorts.
+        # Serve a short-lived copy instead of rebuilding on every request.
+        self._metrics_cache: dict[bool, tuple[float, str]] = {}
 
     def set_rate_limiter(self, rate_limiter) -> None:
         """Attach the exchange rate limiter for health/metrics reporting."""
@@ -574,22 +581,43 @@ class HealthServer:
                 "last_event_time": health.last_event_time,
                 "details": health.details,
             }
-            logger.log(
-                (
-                    logging.WARNING
-                    if health.status in {ModuleStatus.UNHEALTHY, ModuleStatus.DEGRADED}
-                    else logging.INFO
-                ),
-                "module health sampled",
-                extra={
-                    "aitos_extra": {
-                        "module": health.module_id,
-                        "status": health.status.value,
-                        "latency_ms": health.latency_ms,
-                        "details": health.details,
-                    }
-                },
+            # Health is sampled every few seconds for every module. Logging
+            # the full details payload at INFO serialized large scanner/event
+            # state to stdout on the trading loop; routine samples stay at
+            # DEBUG and WARNING fires on a degradation transition, then at
+            # most once a minute while the degradation persists.
+            status_value = health.status.value
+            now_monotonic = time.monotonic()
+            previous = self._module_status_seen.get(module_id)
+            self._module_status_seen[module_id] = (status_value, now_monotonic)
+            should_warn = health.status != ModuleStatus.HEALTHY and (
+                previous is None
+                or previous[0] != status_value
+                or now_monotonic - previous[1] >= 60.0
             )
+            if should_warn:
+                logger.warning(
+                    "module health sampled",
+                    extra={
+                        "aitos_extra": {
+                            "module": health.module_id,
+                            "status": status_value,
+                            "latency_ms": health.latency_ms,
+                            "details": health.details,
+                        }
+                    },
+                )
+            else:
+                logger.debug(
+                    "module health sampled",
+                    extra={
+                        "aitos_extra": {
+                            "module": health.module_id,
+                            "status": status_value,
+                            "latency_ms": health.latency_ms,
+                        }
+                    },
+                )
             return item
         except asyncio.CancelledError:
             raise
@@ -751,7 +779,7 @@ class HealthServer:
             strict_readiness=request.path == "/ready",
             compact_market_data=request.query.get("compact") == "market-data",
         )
-        logger.info(
+        logger.debug(
             "cached health snapshot served",
             extra={
                 "aitos_extra": {
@@ -825,7 +853,12 @@ class HealthServer:
         return "\n".join(lines) + "\n"
 
     async def _handle_metrics(self, request: web.Request) -> web.Response:
-        return web.Response(
-            text=self._metrics_text(include_data_flow=True),
-            content_type="text/plain",
-        )
+        now = time.monotonic()
+        with self._snapshot_lock:
+            cached = self._metrics_cache.get(True)
+            if cached is not None and now - cached[0] < METRICS_CACHE_TTL_SECONDS:
+                return web.Response(text=cached[1], content_type="text/plain")
+        text = self._metrics_text(include_data_flow=True)
+        with self._snapshot_lock:
+            self._metrics_cache[True] = (now, text)
+        return web.Response(text=text, content_type="text/plain")

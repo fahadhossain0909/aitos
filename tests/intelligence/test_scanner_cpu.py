@@ -410,24 +410,49 @@ async def test_warm_scanner_cpu_executor_starts_spawned_workers():
 
 
 def test_scanner_cpu_worker_budget_honors_staging_environment_override(monkeypatch):
-    import os
+    from aitos.compute.resource_governor import ResourceSnapshot
+    from aitos.intelligence import scanner_cpu
 
-    from aitos.intelligence.scanner_cpu import _scanner_cpu_worker_count
+    def resources(cpus):
+        return ResourceSnapshot(cpus, float(cpus), 4096, 4096, 3000, False, False)
 
-    monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    monkeypatch.setattr(scanner_cpu, "detect_resources", lambda: resources(2))
     monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "1")
-    assert _scanner_cpu_worker_count() == 1
+    assert scanner_cpu._scanner_cpu_worker_count() == 1
 
     # A 2-vCPU host reserves one CPU for the live Paper event loop.
     monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "4")
-    assert _scanner_cpu_worker_count() == 1
+    assert scanner_cpu._scanner_cpu_worker_count() == 1
 
-    monkeypatch.setattr(os, "cpu_count", lambda: 6)
-    assert _scanner_cpu_worker_count() == 4
+    monkeypatch.setattr(scanner_cpu, "detect_resources", lambda: resources(6))
+    assert scanner_cpu._scanner_cpu_worker_count() == 4
 
     monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "0")
     with pytest.raises(ValueError, match="between 1 and 4"):
-        _scanner_cpu_worker_count()
+        scanner_cpu._scanner_cpu_worker_count()
+
+
+def test_scanner_cpu_worker_budget_respects_cgroup_quota_not_host_cpu_count(
+    monkeypatch,
+):
+    from aitos.compute.resource_governor import ResourceSnapshot
+    from aitos.intelligence import scanner_cpu
+
+    # 64 logical host CPUs, but the container is capped at 2 CPUs: the pool
+    # must be sized from the quota, not the host.
+    monkeypatch.setattr(
+        scanner_cpu,
+        "detect_resources",
+        lambda: ResourceSnapshot(64, 2.0, 8192, 8192, 6000, True, False),
+    )
+    monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "4")
+    assert scanner_cpu._scanner_cpu_worker_count() == 1
+
+    snapshot = scanner_cpu.cpu_allocation_snapshot()
+    assert snapshot["effective_cpus"] == 2.0
+    assert snapshot["quota_limited"] is True
+    assert snapshot["worker_pool_size"] == scanner_cpu._SCANNER_CPU_WORKERS
+    assert "cpu_throttling" in snapshot
 
 
 @pytest.mark.asyncio

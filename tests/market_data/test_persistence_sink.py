@@ -603,3 +603,34 @@ async def test_failed_book_snapshot_write_can_be_retried_without_sampling_drop()
     finally:
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_persistence_retries_reuse_stable_per_table_idempotency_keys():
+    class TokenRepository(FakeRepository):
+        def __init__(self):
+            super().__init__()
+            self.tokens = []
+
+        async def save_market_events_versioned(self, events, *, idempotency_key=None):
+            self.tokens.append(("canonical", idempotency_key))
+            await super().save_market_events_versioned(events)
+
+        async def save_trade_ticks(self, trades, *, idempotency_key=None):
+            self.tokens.append(("trades", idempotency_key))
+            await super().save_trade_ticks(trades)
+
+    repo = TokenRepository()
+    sink = make_sink(repo)
+    batch = [trade_event(700), trade_event(701)]
+
+    await sink._persist_batch(batch)
+    first_attempt = list(repo.tokens)
+    repo.tokens.clear()
+    await sink._persist_batch(batch)
+    second_attempt = list(repo.tokens)
+
+    assert first_attempt == second_attempt
+    assert {name for name, _ in first_attempt} == {"canonical", "trades"}
+    assert all(token and token.startswith("aitos:") for _, token in first_attempt)
+    assert len({token for _, token in first_attempt}) == 2

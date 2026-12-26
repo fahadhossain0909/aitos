@@ -945,7 +945,10 @@ class BinanceFuturesAdapter(ExchangeAdapter):
         return ManagedStreamSet(self, "klines", streams, to_stream=to_stream)
 
     def stream_order_book_managed(
-        self, symbols: list[str], levels: int = 20
+        self,
+        symbols: list[str],
+        levels: int = 20,
+        snapshot_levels: int | None = None,
     ) -> ManagedOrderBookStream:
         """Long-lived orderbook subscription; update via ``update_symbols()``.
 
@@ -953,7 +956,9 @@ class BinanceFuturesAdapter(ExchangeAdapter):
         symbol-set updates — only newly-added symbols get REST-bootstrapped,
         instead of every symbol being re-bootstrapped on every change.
         """
-        return ManagedOrderBookStream(self, symbols, levels)
+        return ManagedOrderBookStream(
+            self, symbols, levels, snapshot_levels=snapshot_levels
+        )
 
     async def __aenter__(self) -> BinanceFuturesAdapter:
         await self.connect()

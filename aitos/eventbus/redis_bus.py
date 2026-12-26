@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import fnmatch
 import os
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -34,6 +35,15 @@ CONSUMER_BLOCK_MS = 100
 CONSUMER_BATCH_SIZE = 100
 PENDING_RECLAIM_IDLE_MS = 15_000
 PENDING_RECLAIM_BATCH_SIZE = 100
+# Pressure sampling runs XINFO/XRANGE/XPENDING per group on the trading loop.
+# Callers (scanner admission) sample far more often than backlog meaningfully
+# changes, so serve a short-lived copy instead of re-querying Redis each time.
+QUEUE_LAG_CACHE_SECONDS = 2.0
+# Multiple consumer groups decode the same immutable Redis entry independently.
+# Share the decoded Event briefly across groups to avoid repeated JSON parsing
+# and recursive payload freezing on the trading event loop.
+DECODED_EVENT_CACHE_TTL_SECONDS = 2.0
+DECODED_EVENT_CACHE_MAX_ENTRIES = 4096
 # Bound recovery work to two XAUTOCLAIM round-trips per consumer cycle. The
 # saved cursor resumes on the next cycle, so large PELs still drain fairly while
 # a transient Redis stall cannot monopolize the loop with a 1,000-entry sweep.
@@ -62,6 +72,30 @@ STREAM_MAXLEN_DEFAULTS = {
 
 def _stream_key(topic: str) -> str:
     return f"stream:{topic}"
+
+
+def _stream_id_text(value: Any) -> str:
+    return value.decode() if isinstance(value, (bytes, bytearray)) else str(value)
+
+
+def _stream_id_ms(entry_id: str) -> int:
+    try:
+        return int(entry_id.split("-", 1)[0])
+    except (TypeError, ValueError):
+        return 0
+
+
+def _stream_id_gt(left: str, right: str) -> bool:
+    """Compare Redis stream IDs (ms-seq) numerically, not lexically."""
+
+    def _parts(value: str) -> tuple[int, int]:
+        ms, _, seq = str(value).partition("-")
+        try:
+            return int(ms), int(seq or 0)
+        except ValueError:
+            return 0, 0
+
+    return _parts(left) > _parts(right)
 
 
 def _normalize_fields(fields: dict[Any, Any]) -> dict[str, Any]:
@@ -144,7 +178,9 @@ class EventBus(AITOSModule):
         self._last_error: str | None = None
         self._known_topics: set[str] = set()
         self._ensured_groups: set[tuple[str, str]] = set()
+        self._trimmed_unread_detected = 0
         self._pending_reclaim_cursors: dict[tuple[str, str, str], str] = {}
+        self._reclaim_stream_offset = 0
         self._subscriptions: list[Subscription] = []
         self._pending_replies: dict[str, asyncio.Future] = {}
         self._published_events = 0
@@ -166,6 +202,13 @@ class EventBus(AITOSModule):
         self._consumer_handler_completion_samples_ms: deque[float] = deque(maxlen=2048)
         self._consumer_ack_samples_ms: deque[float] = deque(maxlen=2048)
         self._consumer_batch_sizes: deque[int] = deque(maxlen=2048)
+        self._decoded_event_cache: OrderedDict[
+            tuple[str, str, str], tuple[float, Event]
+        ] = OrderedDict()
+        self._decoded_event_cache_hits = 0
+        self._decoded_event_cache_misses = 0
+        self._decoded_event_decode_samples_ms: deque[float] = deque(maxlen=2048)
+        self._decoded_event_copy_samples_ms: deque[float] = deque(maxlen=2048)
 
     @property
     def module_id(self) -> str:
@@ -185,12 +228,24 @@ class EventBus(AITOSModule):
 
     async def health_check(self) -> HealthStatus:
         start = time.monotonic()
+        persistence: dict[str, Any] = {"available": False, "error_type": "NotSampled"}
         try:
             await asyncio.wait_for(
                 self._redis.ping(), timeout=REDIS_HEALTH_PING_TIMEOUT_SECONDS
             )
             latency_ms = (time.monotonic() - start) * 1000
             status = ModuleStatus.HEALTHY
+            persistence = await self._redis_persistence_snapshot()
+            if persistence.get("error"):
+                # AOF/RDB failures block writes (MISCONF) while PING still
+                # succeeds. Surface them as degradation instead of a healthy bus.
+                status = ModuleStatus.DEGRADED
+                self._last_error = (
+                    "redis persistence error: "
+                    f"loading={persistence.get('loading')} "
+                    f"aof={persistence.get('aof_last_write_status')} "
+                    f"rdb={persistence.get('rdb_last_bgsave_status')}"
+                )
         except Exception as exc:
             latency_ms = (time.monotonic() - start) * 1000
             status = ModuleStatus.UNHEALTHY
@@ -214,6 +269,21 @@ class EventBus(AITOSModule):
                 "last_acked_at": self._last_acked_at,
                 "last_error": self._last_error,
                 "health_ping_timeout_seconds": REDIS_HEALTH_PING_TIMEOUT_SECONDS,
+                "redis_persistence": persistence,
+                "trimmed_unread_detected": self._trimmed_unread_detected,
+                "decoded_event_cache": {
+                    "size": len(self._decoded_event_cache),
+                    "max_entries": DECODED_EVENT_CACHE_MAX_ENTRIES,
+                    "ttl_seconds": DECODED_EVENT_CACHE_TTL_SECONDS,
+                    "hits": self._decoded_event_cache_hits,
+                    "misses": self._decoded_event_cache_misses,
+                    "decode_latency": self._sample_summary(
+                        self._decoded_event_decode_samples_ms
+                    ),
+                    "handler_copy_latency": self._sample_summary(
+                        self._decoded_event_copy_samples_ms
+                    ),
+                },
                 "consumer": {
                     "read_latency": self._sample_summary(
                         self._consumer_read_samples_ms
@@ -251,6 +321,52 @@ class EventBus(AITOSModule):
             },
         )
 
+    async def _redis_persistence_snapshot(self) -> dict[str, Any]:
+        """Read-only AOF/RDB health so persistence failure is never silent."""
+        info_fn = getattr(self._redis, "info", None)
+        if not callable(info_fn):
+            return {"available": False, "error_type": "NotSupported"}
+        try:
+            info = await asyncio.wait_for(
+                info_fn("persistence"), timeout=REDIS_HEALTH_PING_TIMEOUT_SECONDS
+            )
+        except Exception as exc:
+            return {
+                "available": False,
+                "error_type": type(exc).__name__,
+                "error_message": str(exc)[:200],
+            }
+
+        def value(name: str, default: Any = None) -> Any:
+            raw = info.get(name, info.get(name.encode(), default))
+            if isinstance(raw, bytes):
+                raw = raw.decode(errors="replace")
+            return raw
+
+        def as_int(name: str) -> int:
+            try:
+                return int(value(name, 0) or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        aof_status = str(value("aof_last_write_status", "unknown"))
+        rdb_status = str(value("rdb_last_bgsave_status", "unknown"))
+        loading = as_int("loading")
+        return {
+            "available": True,
+            "loading": loading,
+            "aof_enabled": bool(as_int("aof_enabled")),
+            "aof_last_write_status": aof_status,
+            "aof_last_bgrewrite_status": str(
+                value("aof_last_bgrewrite_status", "unknown")
+            ),
+            "aof_current_size": as_int("aof_current_size"),
+            "rdb_last_bgsave_status": rdb_status,
+            "rdb_last_save_time": as_int("rdb_last_save_time"),
+            "rdb_changes_since_last_save": as_int("rdb_changes_since_last_save"),
+            "error": bool(loading) or aof_status == "err" or rdb_status == "err",
+        }
+
     async def queue_lag_seconds(self, *, max_groups: int = 8) -> float | None:
         """Return the oldest observable unread/pending age across active groups.
 
@@ -267,6 +383,16 @@ class EventBus(AITOSModule):
             or max_groups < 1
         ):
             raise ValueError("max_groups must be a positive integer")
+        cached = getattr(self, "_queue_lag_cache", None)
+        if cached is None:
+            cached = {}
+            self._queue_lag_cache = cached
+        cached_sample = cached.get(max_groups)
+        if (
+            cached_sample is not None
+            and time.monotonic() - cached_sample[0] < QUEUE_LAG_CACHE_SECONDS
+        ):
+            return cached_sample[1]
         pairs: set[tuple[str, str]] = set()
         for subscription in self._subscriptions:
             for topic in self._known_topics:
@@ -317,6 +443,31 @@ class EventBus(AITOSModule):
                         )
                         event_time_ms = int(entry_id_text.split("-", 1)[0])
                         max_age_ms = max(max_age_ms, now_ms - event_time_ms)
+                    elif lag is not None and int(lag) > 0:
+                        # Unread entries are gone from the capped stream.
+                        # Report unknown instead of a healthy zero backlog.
+                        self._trimmed_unread_detected += 1
+                        gate = getattr(self, "_trim_log_gate", None)
+                        if gate is None:
+                            from aitos.logging_setup import IntervalLogGate
+
+                            gate = IntervalLogGate(30.0)
+                            self._trim_log_gate = gate
+                        allowed, suppressed = gate.allow(stream_key)
+                        if allowed:
+                            logger.warning(
+                                "unread stream entries were trimmed before delivery",
+                                extra={
+                                    "aitos_extra": {
+                                        "stream": stream_key,
+                                        "group": group,
+                                        "lag": int(lag),
+                                        "suppressed_since_last": suppressed,
+                                    }
+                                },
+                            )
+                        self._queue_lag_cache[max_groups] = (time.monotonic(), None)
+                        return None
 
                 pending = await self._redis.xpending_range(
                     stream_key, group, min="-", max="+", count=100
@@ -355,7 +506,9 @@ class EventBus(AITOSModule):
                     },
                 )
                 return None
-        return max(0, max_age_ms) / 1000.0 if observed_groups else None
+        result = max(0, max_age_ms) / 1000.0 if observed_groups else None
+        self._queue_lag_cache[max_groups] = (time.monotonic(), result)
+        return result
 
     async def queue_pressure_snapshot(
         self, *, max_groups: int = 8
@@ -387,6 +540,9 @@ class EventBus(AITOSModule):
         pending_count_exact = True
         oldest_unread_ms = 0
         oldest_pending_idle_ms = 0
+        oldest_available_ms = 0
+        trimmed_ahead_groups = 0
+        trimmed_streams: list[str] = []
         for stream_key, group in pairs:
             try:
                 groups = await self._redis.xinfo_groups(stream_key)
@@ -410,24 +566,39 @@ class EventBus(AITOSModule):
                 last_id = group_info.get(
                     "last-delivered-id", group_info.get(b"last-delivered-id")
                 )
-                if lag is not None and int(lag) > 0 and last_id is not None:
-                    last_id_text = (
-                        last_id.decode() if isinstance(last_id, bytes) else str(last_id)
+                # A capped stream trims oldest entries regardless of consumer
+                # progress. When the oldest remaining entry is newer than the
+                # group cursor, unread data was silently discarded and ``lag``
+                # alone would understate the loss.
+                first = await self._redis.xrange(stream_key, min="-", max="+", count=1)
+                if first:
+                    first_id_text = _stream_id_text(first[0][0])
+                    oldest_available_ms = max(
+                        oldest_available_ms,
+                        now_ms - _stream_id_ms(first_id_text),
                     )
+                if lag is not None and int(lag) > 0 and last_id is not None:
+                    last_id_text = _stream_id_text(last_id)
                     unread = await self._redis.xrange(
                         stream_key, min=f"({last_id_text}", max="+", count=1
                     )
                     if unread:
-                        entry_id = unread[0][0]
-                        entry_id_text = (
-                            entry_id.decode()
-                            if isinstance(entry_id, bytes)
-                            else str(entry_id)
-                        )
+                        # A first available ID newer than the group cursor is
+                        # normal when unread backlog remains. It is not evidence
+                        # of trimming; use this unread query to distinguish it.
+                        entry_id_text = _stream_id_text(unread[0][0])
                         oldest_unread_ms = max(
                             oldest_unread_ms,
-                            now_ms - int(entry_id_text.split("-", 1)[0]),
+                            now_ms - _stream_id_ms(entry_id_text),
                         )
+                    else:
+                        # Redis reports unread entries but none remain after
+                        # the cursor: capped retention discarded undelivered
+                        # data. Only this condition is positive trim evidence.
+                        self._trimmed_unread_detected += 1
+                        trimmed_ahead_groups += 1
+                        if stream_key not in trimmed_streams:
+                            trimmed_streams.append(stream_key)
 
                 summary_fn = getattr(self._redis, "xpending", None)
                 if callable(summary_fn):
@@ -477,7 +648,12 @@ class EventBus(AITOSModule):
             "pending_count_exact": pending_count_exact,
             "oldest_unread_age_seconds": round(oldest_unread_ms / 1000.0, 3),
             "oldest_pending_idle_seconds": round(oldest_pending_idle_ms / 1000.0, 3),
+            "oldest_available_age_seconds": round(oldest_available_ms / 1000.0, 3),
             "max_age_seconds": round(max_age_ms / 1000.0, 3),
+            # Non-zero means a capped stream discarded entries a group had
+            # not delivered yet: lag is no longer a truthful backlog bound.
+            "trimmed_ahead_groups": trimmed_ahead_groups,
+            "trimmed_streams": sorted(trimmed_streams)[:8],
         }
 
     async def unsubscribe(
@@ -603,37 +779,42 @@ class EventBus(AITOSModule):
         self._require_initialized()
         validate_event_schema(event)
         effective_priority = priority if priority is not None else event.priority
-        event = Event(
-            topic=event.topic,
-            payload=event.payload,
-            event_id=event.event_id,
-            source_module=event.source_module,
-            priority=effective_priority,
-            created_at=event.created_at,
-            correlation_id=event.correlation_id,
-            schema_version=event.schema_version,
-        )
-        self._known_topics.add(event.topic)
+        if effective_priority is event.priority:
+            publish_event = event
+        else:
+            publish_event = Event(
+                topic=event.topic,
+                payload=event.payload,
+                event_id=event.event_id,
+                source_module=event.source_module,
+                priority=effective_priority,
+                created_at=event.created_at,
+                correlation_id=event.correlation_id,
+                schema_version=event.schema_version,
+            )
+        self._known_topics.add(publish_event.topic)
         self._last_event_time = datetime.now(timezone.utc).isoformat()
-        maxlen = _stream_maxlen(event.topic)
+        maxlen = _stream_maxlen(publish_event.topic)
         if maxlen is None:
-            await self._redis.xadd(_stream_key(event.topic), event.to_wire())
+            await self._redis.xadd(
+                _stream_key(publish_event.topic), publish_event.to_wire()
+            )
         else:
             await self._redis.xadd(
-                _stream_key(event.topic),
-                event.to_wire(),
+                _stream_key(publish_event.topic),
+                publish_event.to_wire(),
                 maxlen=maxlen,
                 approximate=True,
             )
         self._published_events += 1
         if (
-            event.topic.endswith(".reply")
-            and event.correlation_id
-            and event.correlation_id in self._pending_replies
+            publish_event.topic.endswith(".reply")
+            and publish_event.correlation_id
+            and publish_event.correlation_id in self._pending_replies
         ):
-            fut = self._pending_replies.pop(event.correlation_id)
+            fut = self._pending_replies.pop(publish_event.correlation_id)
             if not fut.done():
-                fut.set_result(event)
+                fut.set_result(publish_event)
 
     @staticmethod
     def _sample_summary(
@@ -669,18 +850,10 @@ class EventBus(AITOSModule):
         try:
             for event in events:
                 validate_event_schema(event)
-                normalized_event = Event(
-                    topic=event.topic,
-                    payload=event.payload,
-                    event_id=event.event_id,
-                    source_module=event.source_module,
-                    priority=event.priority,
-                    created_at=event.created_at,
-                    correlation_id=event.correlation_id,
-                    schema_version=event.schema_version,
-                )
-                normalized.append(normalized_event)
-                self._known_topics.add(normalized_event.topic)
+                # publish_many carries no priority override, so the source event
+                # can be enqueued directly without reconstructing a copy.
+                normalized.append(event)
+                self._known_topics.add(event.topic)
             self._last_event_time = now
             self._publish_prepare_samples_ms.append(
                 (time.perf_counter() - prepare_started) * 1000.0
@@ -908,7 +1081,12 @@ class EventBus(AITOSModule):
         self._ensured_groups.add(key)
 
     async def _reclaim_pending(
-        self, stream_key: str, group: str, consumer: str
+        self,
+        stream_key: str,
+        group: str,
+        consumer: str,
+        *,
+        max_entries: int = PENDING_RECLAIM_BATCH_SIZE,
     ) -> list[tuple[Any, dict[str, Any]]]:
         """Reclaim a bounded, cursor-paginated slice of abandoned PEL entries.
 
@@ -916,6 +1094,7 @@ class EventBus(AITOSModule):
         restarting at 0-0 repeatedly inspects the same first page, starving
         later pending IDs whenever the PEL is larger than COUNT.
         """
+        max_entries = max(1, min(PENDING_RECLAIM_BATCH_SIZE, int(max_entries)))
         read_started = time.perf_counter()
         reclaimed: list[tuple[Any, dict[str, Any]]] = []
         cursor_key = (stream_key, group, consumer)
@@ -928,7 +1107,7 @@ class EventBus(AITOSModule):
                     consumer,
                     min_idle_time=PENDING_RECLAIM_IDLE_MS,
                     start_id=cursor,
-                    count=PENDING_RECLAIM_BATCH_SIZE,
+                    count=max_entries,
                 )
                 if not isinstance(result, (list, tuple)) or len(result) < 2:
                     self._pending_reclaim_cursors.pop(cursor_key, None)
@@ -1055,6 +1234,62 @@ class EventBus(AITOSModule):
             raise
         return (time.perf_counter() - ack_started) * 1000.0
 
+    def _decode_stream_event(
+        self, stream_key: str, entry_id: Any, fields: dict[str, Any]
+    ) -> Event:
+        """Decode one Redis entry once for all local consumer groups.
+
+        Redis stream IDs are unique within a stream, while event_id protects
+        against a stream being deleted and recreated with a reused millisecond
+        ID. The cache is process-local, TTL-bounded and size-bounded; it is only
+        an optimization and never participates in ACK/recovery correctness.
+        """
+        raw_event_id = fields.get("event_id", fields.get(b"event_id"))
+        if isinstance(raw_event_id, (bytes, bytearray)):
+            raw_event_id = raw_event_id.decode()
+        if raw_event_id is None:
+            self._decoded_event_cache_misses += 1
+            decode_started = time.perf_counter()
+            event = Event.from_wire(fields)
+            self._decoded_event_decode_samples_ms.append(
+                (time.perf_counter() - decode_started) * 1000.0
+            )
+            return event
+
+        key = (stream_key, _stream_id_text(entry_id), str(raw_event_id))
+        now = time.monotonic()
+        cached = self._decoded_event_cache.get(key)
+        if cached is not None:
+            cached_at, event = cached
+            if now - cached_at <= DECODED_EVENT_CACHE_TTL_SECONDS:
+                self._decoded_event_cache.move_to_end(key)
+                self._decoded_event_cache_hits += 1
+                # Never expose the cached payload to handlers: legacy handlers
+                # receive an independent mutable dict for each delivery.
+                copy_started = time.perf_counter()
+                isolated = replace(event, payload=copy.deepcopy(event.payload))
+                self._decoded_event_copy_samples_ms.append(
+                    (time.perf_counter() - copy_started) * 1000.0
+                )
+                return isolated
+            self._decoded_event_cache.pop(key, None)
+
+        decode_started = time.perf_counter()
+        event = Event.from_wire(fields)
+        self._decoded_event_decode_samples_ms.append(
+            (time.perf_counter() - decode_started) * 1000.0
+        )
+        self._decoded_event_cache[key] = (now, event)
+        self._decoded_event_cache_misses += 1
+        while len(self._decoded_event_cache) > DECODED_EVENT_CACHE_MAX_ENTRIES:
+            self._decoded_event_cache.popitem(last=False)
+        copy_started = time.perf_counter()
+        isolated = replace(event, payload=copy.deepcopy(event.payload))
+        self._decoded_event_copy_samples_ms.append(
+            (time.perf_counter() - copy_started) * 1000.0
+        )
+        return isolated
+
     async def _consume_loop(
         self,
         topic_pattern: str,
@@ -1078,6 +1313,12 @@ class EventBus(AITOSModule):
                 else:
                     topics = [topic_pattern]
                 stream_names = [_stream_key(t) for t in topics]
+                if stream_names:
+                    # Rotate the first stream inspected so one busy symbol
+                    # cannot permanently consume the global reclaim budget.
+                    offset = self._reclaim_stream_offset % len(stream_names)
+                    stream_names = stream_names[offset:] + stream_names[:offset]
+                    self._reclaim_stream_offset = (offset + 1) % len(stream_names)
                 for stream_key in stream_names:
                     if stream_key not in streams_seen:
                         await self._ensure_group(
@@ -1093,10 +1334,16 @@ class EventBus(AITOSModule):
                 pending_entries: list[tuple[str, Any, dict[str, Any]]] = []
                 if not live_only:
                     for stream_key in stream_names:
-                        for entry_id, fields in await self._reclaim_pending(
-                            stream_key, group, consumer
-                        ):
-                            pending_entries.append((stream_key, entry_id, fields))
+                        remaining = CONSUMER_BATCH_SIZE - len(pending_entries)
+                        if remaining <= 0:
+                            break
+                        reclaimed = await self._reclaim_pending(
+                            stream_key, group, consumer, max_entries=remaining
+                        )
+                        pending_entries.extend(
+                            (stream_key, entry_id, fields)
+                            for entry_id, fields in reclaimed
+                        )
                 reclaim_more = any(
                     (stream_key, group, consumer) in self._pending_reclaim_cursors
                     for stream_key in stream_names
@@ -1133,7 +1380,7 @@ class EventBus(AITOSModule):
                     self._last_consumed_at = datetime.now(timezone.utc).isoformat()
                     failures = 0
                     try:
-                        event = Event.from_wire(fields)
+                        event = self._decode_stream_event(entry[0], entry[1], fields)
                     except Exception as exc:
                         if max_in_flight == 1:
                             fields["_delivery_attempts"] = MAX_DELIVERY_ATTEMPTS - 1

@@ -25,6 +25,7 @@ def valid_model():
             },
             "aitos-paper": {
                 "image": "ghcr.io/example/aitos@sha256:" + "a" * 64,
+                "environment": {"REDIS_PASSWORD": "ci-test-password"},
                 "volumes": [{"type": "volume", "target": "/models"}],
             },
             "aitos-live": {
@@ -78,3 +79,12 @@ def test_compose_policy_requires_all_runtime_workers_to_share_paper_image():
     model["services"]["aitos-learning"]["image"] = "ghcr.io/example/aitos:mutable"
     errors = validate(model)
     assert any("aitos-learning" in error for error in errors)
+
+
+def test_compose_policy_requires_paper_redis_authentication():
+    model = valid_model()
+    model["services"]["aitos-paper"]["environment"].pop("REDIS_PASSWORD")
+    errors = validate(model)
+    assert any(
+        "Paper must receive a non-empty REDIS_PASSWORD" in error for error in errors
+    )

@@ -70,7 +70,7 @@ class ScannerTuning(BaseModel):
 
 class AnalysisTuning(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    expensive_analysis_limit: int = Field(default=5, ge=1, le=5000)
+    expensive_analysis_limit: int = Field(default=10, ge=1, le=5000)
     candidate_pool_limit: int = Field(default=20, ge=1, le=5000)
     candidate_batch_size: int = Field(default=5, ge=1, le=500)
     max_candidate_analyses_per_cycle: int = Field(default=20, ge=1, le=5000)

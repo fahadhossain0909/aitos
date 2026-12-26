@@ -54,6 +54,7 @@ async def test_postgres_market_and_journal_round_trip():
             (5, "canonical_postgres_execution_intents"),
             (6, "canonical_oms_outbox_leases"),
             (7, "canonical_postgres_protection_recovery"),
+            (8, "durable_market_event_inbox_and_batches"),
         ]
         assert len(migration_rows[0]["checksum"]) == 64
         initial = Kline(
@@ -228,3 +229,146 @@ async def test_postgres_market_and_journal_round_trip():
         await journal.shutdown()
         await retry_market.shutdown()
         await retry_journal.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeover():
+    dsn = os.getenv("AITOS_TEST_POSTGRES_URL")
+    if not dsn:
+        pytest.skip("AITOS_TEST_POSTGRES_URL is not configured")
+
+    token = uuid.uuid4().hex
+    stream_key = f"stream:market.trade.INBOX-{token}"
+    group = f"market-inbox-test-{token}"
+    market = PostgresMarketDataRepository(dsn)
+    restarted = PostgresMarketDataRepository(dsn)
+    await asyncio.gather(market.initialize({}), restarted.initialize({}))
+    payload = {"event_id": "event-1", "symbol": "BTCUSDT", "trade": {"price": 100}}
+    try:
+        first = await market.record_market_event_delivery(
+            stream_key=stream_key,
+            consumer_group=group,
+            entry_id="1-0",
+            event_id="event-1",
+            payload=payload,
+        )
+        assert first["status"] == "pending"
+        assert first["duplicate_delivery"] is False
+
+        # Simulate process death after PostgreSQL commit but before Redis ACK.
+        await market.shutdown()
+        market = PostgresMarketDataRepository(dsn)
+        await market.initialize({})
+
+        # Lost caller acknowledgement: retrying the same Redis identity is idempotent.
+        retry = await restarted.record_market_event_delivery(
+            stream_key=stream_key,
+            consumer_group=group,
+            entry_id="1-0",
+            event_id="event-1",
+            payload=payload,
+        )
+        assert retry["entry_id"] == "1-0"
+        assert retry["status"] == "pending"
+
+        # A duplicate publication with a new Redis ID resolves to the same
+        # durable event identity; it must not create a second inbox row.
+        duplicate = await restarted.record_market_event_delivery(
+            stream_key=stream_key,
+            consumer_group=group,
+            entry_id="2-0",
+            event_id="event-1",
+            payload=payload,
+        )
+        assert duplicate["duplicate_delivery"] is True
+        assert duplicate["entry_id"] == "1-0"
+
+        batch = await market.create_market_event_batch(
+            stream_key=stream_key, consumer_group=group, limit=10
+        )
+        assert batch is not None
+        assert batch["entry_ids"] == ["1-0"]
+        first_claim = await market.claim_market_event_batch(
+            batch_id=batch["batch_id"],
+            lease_owner="worker-a",
+            lease_fence=1,
+            lease_seconds=30,
+        )
+        assert first_claim is not None
+        assert first_claim["items"][0]["event_id"] == "event-1"
+
+        # Simulate lease expiry and a process takeover with a higher Redis fence.
+        async with restarted._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE aitos_market_event_batches SET lease_until = now() - interval '1 second' "
+                "WHERE batch_id = $1",
+                batch["batch_id"],
+            )
+        takeovers = await asyncio.gather(
+            restarted.claim_market_event_batch(
+                batch_id=batch["batch_id"],
+                lease_owner="worker-b",
+                lease_fence=2,
+                lease_seconds=30,
+            ),
+            market.claim_market_event_batch(
+                batch_id=batch["batch_id"],
+                lease_owner="worker-c",
+                lease_fence=3,
+                lease_seconds=30,
+            ),
+        )
+        winners = [claim for claim in takeovers if claim is not None]
+        assert len(winners) == 1
+        second_claim = winners[0]
+        assert len(second_claim["items"]) == 1
+        winning_owner = second_claim["lease_owner"]
+        winning_fence = second_claim["lease_fence"]
+
+        # The expired owner cannot commit projection completion after takeover.
+        with pytest.raises(RuntimeError, match="stale or expired"):
+            await market.complete_market_event_batch(
+                batch_id=batch["batch_id"], lease_owner="worker-a", lease_fence=1
+            )
+        assert (
+            await restarted.complete_market_event_batch(
+                batch_id=batch["batch_id"],
+                lease_owner=winning_owner,
+                lease_fence=winning_fence,
+            )
+            == 1
+        )
+
+        after_restart = await market.record_market_event_delivery(
+            stream_key=stream_key,
+            consumer_group=group,
+            entry_id="1-0",
+            event_id="event-1",
+            payload=payload,
+        )
+        assert after_restart["status"] == "projected"
+        async with market._pool.acquire() as conn:
+            count = await conn.fetchval(
+                "SELECT count(*) FROM aitos_market_event_inbox "
+                "WHERE stream_key = $1 AND consumer_group = $2 AND event_id = $3",
+                stream_key,
+                group,
+                "event-1",
+            )
+        assert count == 1
+    finally:
+        async with market._pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM aitos_market_event_batch_items WHERE stream_key = $1",
+                stream_key,
+            )
+            await conn.execute(
+                "DELETE FROM aitos_market_event_inbox WHERE stream_key = $1",
+                stream_key,
+            )
+            await conn.execute(
+                "DELETE FROM aitos_market_event_batches WHERE stream_key = $1",
+                stream_key,
+            )
+        await market.shutdown()
+        await restarted.shutdown()

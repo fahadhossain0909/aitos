@@ -374,17 +374,47 @@ class CanonicalMarketDataRuntime:
         async with self._reconfigure_lock:
             if levels == self.orderbook_levels:
                 return False
+            if self._stopped:
+                self.orderbook_levels = levels
+                return True
+            stream = self._orderbook_stream
+            if stream is not None and hasattr(stream, "update_levels"):
+                try:
+                    applied = bool(await stream.update_levels(levels))
+                except Exception as exc:
+                    logger.warning(
+                        "live orderbook depth update failed; keeping prior depth",
+                        extra={
+                            "aitos_extra": {
+                                "stage": "orderbook_depth_update_failed",
+                                "requested_levels": levels,
+                                "reason": reason,
+                                "error_type": type(exc).__name__,
+                                "error": str(exc)[:300],
+                            }
+                        },
+                    )
+                    return False
+                if not applied:
+                    return False
+                self.orderbook_levels = levels
+                logger.info(
+                    "live orderbook depth updated",
+                    extra={
+                        "aitos_extra": {
+                            "stage": "orderbook_depth_updated",
+                            "levels": levels,
+                            "reason": reason,
+                        }
+                    },
+                )
+                return True
+            # Depth truncation is purely local -- Binance always sends full
+            # depth diffs regardless of `levels` -- so the stream must apply
+            # the new depth in place. Restart only when no live stream exists
+            # or it lacks an in-place depth update hook.
             self.orderbook_levels = levels
-            if not self._stopped:
-                if self._orderbook_stream is not None and hasattr(
-                    self._orderbook_stream, "update_levels"
-                ):
-                    # Depth truncation is purely local -- Binance always
-                    # sends full depth diffs regardless of `levels`, so this
-                    # never needs to touch the websocket at all.
-                    await self._orderbook_stream.update_levels(levels)
-                else:
-                    await self._restart_orderbook_task()
+            await self._restart_orderbook_task()
             return True
 
     async def _restart_orderbook_task(self) -> None:
@@ -443,11 +473,12 @@ class CanonicalMarketDataRuntime:
             self.orderbook_levels > self.orderbook_fallback_levels
             and max(replaced, freshness_drops) >= DEPTH_PRESSURE_THRESHOLD
         ):
-            self._depth_fallback_applied = True
-            await self.update_orderbook_levels(
+            applied = await self.update_orderbook_levels(
                 self.orderbook_fallback_levels,
                 reason=f"live-path pressure detected: replaced_oldest={replaced}, freshness_drops={freshness_drops}",
             )
+            if applied:
+                self._depth_fallback_applied = True
 
     async def _run(
         self, stream_name: str, stream_factory: Callable[[], AsyncIterator]

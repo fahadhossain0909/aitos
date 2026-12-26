@@ -93,3 +93,36 @@ def test_managed_orderbook_wrapper_exposes_recovery_diagnostics():
 
     assert diagnostics["reconnect_count"] == 2
     assert diagnostics["reconnect_recovery_by_symbol"]["BTCUSDT"]["pending"] is False
+
+
+@pytest.mark.asyncio
+async def test_managed_orderbook_uses_separate_configured_snapshot_depth(monkeypatch):
+    class ManagedExchange(FakeExchange):
+        def stream_order_book_managed(self, symbols, levels=20, snapshot_levels=None):
+            self.managed_args = (symbols, levels, snapshot_levels)
+            return object()
+
+    monkeypatch.setenv("AITOS_LIVE_ORDERBOOK_SNAPSHOT_LEVELS", "1000")
+    exchange = ManagedExchange()
+    adapter = BinanceCanonicalMarketDataAdapter(exchange)
+
+    await adapter.stream_order_books_managed(["BTCUSDT"], levels=100)
+
+    assert exchange.managed_args == (["BTCUSDT"], 100, 1000)
+
+
+@pytest.mark.asyncio
+async def test_managed_orderbook_rejects_snapshot_depth_below_published_depth(
+    monkeypatch,
+):
+    class ManagedExchange(FakeExchange):
+        def stream_order_book_managed(self, symbols, levels=20, snapshot_levels=None):
+            raise AssertionError(
+                "invalid snapshot depth must fail before stream creation"
+            )
+
+    monkeypatch.setenv("AITOS_LIVE_ORDERBOOK_SNAPSHOT_LEVELS", "50")
+    adapter = BinanceCanonicalMarketDataAdapter(ManagedExchange())
+
+    with pytest.raises(ValueError, match="between 100 and 1000"):
+        await adapter.stream_order_books_managed(["BTCUSDT"], levels=100)

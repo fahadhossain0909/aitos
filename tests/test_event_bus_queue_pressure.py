@@ -182,5 +182,206 @@ async def test_queue_pressure_snapshot_reports_unread_and_pending_counts(monkeyp
         "pending_count_exact": True,
         "oldest_unread_age_seconds": 3.5,
         "oldest_pending_idle_seconds": 12.5,
+        "oldest_available_age_seconds": 3.5,
         "max_age_seconds": 12.5,
+        # Unread entries still exist after the cursor, so this is backlog,
+        # not proof that retention trimmed undelivered entries.
+        "trimmed_ahead_groups": 0,
+        "trimmed_streams": [],
     }
+
+
+@pytest.mark.asyncio
+async def test_queue_pressure_snapshot_does_not_flag_trim_when_group_is_caught_up(
+    monkeypatch,
+):
+    from aitos.eventbus import redis_bus
+
+    monkeypatch.setattr(redis_bus.time, "time", lambda: 1_800_000_000.0)
+
+    class CaughtUpRedis(PendingRedis):
+        async def xinfo_groups(self, stream):
+            return [
+                {
+                    "name": "scanner",
+                    "lag": 0,
+                    "last-delivered-id": "1799999996600-0",
+                }
+            ]
+
+        async def xpending(self, stream, group):
+            return {"pending": 0}
+
+        async def xrange(self, stream, *, min, max, count):
+            return [(f"{1_799_999_996_500}-0", {b"payload": b"entry"})]
+
+    bus = EventBus(CaughtUpRedis(idle_ms=0))
+    bus._known_topics.add("market.trade.BTCUSDT")
+    bus._subscriptions = [
+        SimpleNamespace(topic_pattern="market.trade.*", group="scanner")
+    ]
+
+    pressure = await bus.queue_pressure_snapshot()
+
+    assert pressure["trimmed_ahead_groups"] == 0
+    assert pressure["trimmed_streams"] == []
+    assert pressure["oldest_available_age_seconds"] == 3.5
+
+
+@pytest.mark.asyncio
+async def test_queue_lag_is_unknown_when_unread_entries_were_trimmed():
+    class TrimmedRedis:
+        async def xinfo_groups(self, stream):
+            return [{"name": "scanner", "lag": 5, "last-delivered-id": "1000-0"}]
+
+        async def xrange(self, stream, *, min, max, count):
+            return []
+
+    bus = EventBus(TrimmedRedis())
+    bus._known_topics.add("market.trade.BTCUSDT")
+    bus._subscriptions = [
+        SimpleNamespace(topic_pattern="market.trade.*", group="scanner")
+    ]
+
+    # Unread entries are gone from the capped stream: report unknown rather
+    # than a healthy zero-second backlog.
+    assert await bus.queue_lag_seconds() is None
+    assert bus._trimmed_unread_detected == 1
+
+
+@pytest.mark.asyncio
+async def test_queue_pressure_snapshot_flags_trim_only_when_unread_entries_are_missing(
+    monkeypatch,
+):
+    from aitos.eventbus import redis_bus
+
+    monkeypatch.setattr(redis_bus.time, "time", lambda: 1_800_000_000.0)
+
+    class TrimmedRedis(PendingRedis):
+        async def xinfo_groups(self, stream):
+            return [
+                {
+                    "name": "scanner",
+                    "lag": 4,
+                    "last-delivered-id": "1000-0",
+                }
+            ]
+
+        async def xrange(self, stream, *, min, max, count):
+            if min == "-":
+                return [("2000-0", {b"payload": b"newest retained"})]
+            assert min == "(1000-0"
+            return []
+
+        async def xpending(self, stream, group):
+            return {"pending": 0}
+
+    bus = EventBus(TrimmedRedis())
+    bus._known_topics.add("market.trade.BTCUSDT")
+    bus._subscriptions = [
+        SimpleNamespace(topic_pattern="market.trade.*", group="scanner")
+    ]
+
+    pressure = await bus.queue_pressure_snapshot()
+
+    assert pressure["unread_count"] == 4
+    assert pressure["trimmed_ahead_groups"] == 1
+    assert pressure["trimmed_streams"] == ["stream:market.trade.BTCUSDT"]
+    assert bus._trimmed_unread_detected == 1
+
+
+def test_stream_event_decode_is_shared_across_consumer_groups(monkeypatch):
+    from aitos.core.contracts import Event
+
+    bus = EventBus(PendingRedis())
+    raw = Event(
+        topic="market.trade.BTCUSDT",
+        payload={"price": 100.0, "nested": {"size": 2}},
+        source_module="test",
+    ).to_wire()
+    calls = 0
+    original = Event.from_wire.__func__
+
+    def counted(cls, fields):
+        nonlocal calls
+        calls += 1
+        return original(cls, fields)
+
+    monkeypatch.setattr(Event, "from_wire", classmethod(counted))
+    first = bus._decode_stream_event("stream:market.trade.BTCUSDT", "10-0", raw)
+    second = bus._decode_stream_event("stream:market.trade.BTCUSDT", "10-0", raw)
+
+    assert first is not second
+    assert first.payload == second.payload
+    assert first.payload is not second.payload
+    first.payload["nested"]["size"] = 99
+    assert second.payload["nested"]["size"] == 2
+    assert calls == 1
+    assert bus._decoded_event_cache_hits == 1
+    assert bus._decoded_event_cache_misses == 1
+
+
+def test_stream_event_decode_cache_separates_stream_entries():
+    from aitos.core.contracts import Event
+
+    bus = EventBus(PendingRedis())
+    raw = Event(
+        topic="market.trade.BTCUSDT",
+        payload={"price": 100.0},
+        source_module="test",
+    ).to_wire()
+
+    first = bus._decode_stream_event("stream:market.trade.BTCUSDT", "10-0", raw)
+    second = bus._decode_stream_event("stream:market.trade.BTCUSDT", "11-0", raw)
+    third = bus._decode_stream_event("stream:market.trade.ETHUSDT", "10-0", raw)
+
+    assert first is not second
+    assert first is not third
+    assert bus._decoded_event_cache_misses == 3
+    assert len(bus._decoded_event_cache) == 3
+
+
+def test_stream_event_decode_cache_evicts_oldest_when_full(monkeypatch):
+    from aitos.core.contracts import Event
+    from aitos.eventbus import redis_bus
+
+    entry_ids = ("10-0", "11-0", "12-0")
+
+    monkeypatch.setattr(redis_bus, "DECODED_EVENT_CACHE_MAX_ENTRIES", 2)
+    bus = EventBus(PendingRedis())
+    raw = Event(
+        topic="market.trade.BTCUSDT",
+        payload={"price": 100.0},
+        source_module="test",
+    ).to_wire()
+
+    for entry_id in entry_ids:
+        bus._decode_stream_event("stream:market.trade.BTCUSDT", entry_id, raw)
+
+    assert len(bus._decoded_event_cache) == 2
+    assert (
+        "stream:market.trade.BTCUSDT",
+        "10-0",
+        raw["event_id"],
+    ) not in bus._decoded_event_cache
+
+
+def test_stream_event_decode_cache_expires_entries(monkeypatch):
+    from aitos.core.contracts import Event
+    from aitos.eventbus import redis_bus
+
+    now = [100.0]
+    monkeypatch.setattr(redis_bus.time, "monotonic", lambda: now[0])
+    bus = EventBus(PendingRedis())
+    raw = Event(
+        topic="market.trade.BTCUSDT",
+        payload={"price": 100.0},
+        source_module="test",
+    ).to_wire()
+
+    bus._decode_stream_event("stream:market.trade.BTCUSDT", "10-0", raw)
+    now[0] += redis_bus.DECODED_EVENT_CACHE_TTL_SECONDS + 0.01
+    bus._decode_stream_event("stream:market.trade.BTCUSDT", "10-0", raw)
+
+    assert bus._decoded_event_cache_misses == 2
+    assert bus._decoded_event_cache_hits == 0

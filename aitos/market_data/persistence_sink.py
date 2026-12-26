@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import inspect
 import os
 import time
 from collections import defaultdict, deque
@@ -408,10 +410,30 @@ class CanonicalMarketDataPersistenceSink:
                 for _ in batch:
                     self._queue.task_done()
 
-    async def _record_table_write(self, table: str, writer, payload) -> None:
+    @staticmethod
+    def _batch_idempotency_key(table: str, events: list[MarketEvent]) -> str:
+        """Stable token for retrying the exact same logical table batch."""
+        event_ids = sorted({str(event.event_id) for event in events})
+        material = "\n".join(event_ids).encode("utf-8")
+        digest = hashlib.sha256(material).hexdigest()
+        return f"aitos:{table}:{digest}"
+
+    async def _record_table_write(
+        self, table: str, writer, payload, *, idempotency_key: str | None = None
+    ) -> None:
         started = time.perf_counter()
         try:
-            await writer(payload)
+            # Keep lightweight repository doubles and legacy adapters
+            # compatible; the production repository accepts the stable key.
+            writer_identity = getattr(writer, "__func__", writer)
+            parameters = self._WRITER_PARAM_CACHE.get(id(writer_identity))
+            if parameters is None:
+                parameters = frozenset(inspect.signature(writer).parameters)
+                self._WRITER_PARAM_CACHE[id(writer_identity)] = parameters
+            if idempotency_key and "idempotency_key" in parameters:
+                await writer(payload, idempotency_key=idempotency_key)
+            else:
+                await writer(payload)
         finally:
             self._table_write_samples_ms[table].append(
                 (time.perf_counter() - started) * 1000.0
@@ -430,19 +452,30 @@ class CanonicalMarketDataPersistenceSink:
         versioned_writer = getattr(
             self._repository, "save_market_event_versioned", None
         )
+        writes = []
+        expected_versioned = False
         if versioned_batch_writer is not None:
-            await self._record_table_write(
-                "market_event_versions", versioned_batch_writer, events
+            writes.append(
+                self._record_table_write(
+                    "market_event_versions",
+                    versioned_batch_writer,
+                    events,
+                    idempotency_key=self._batch_idempotency_key(
+                        "market_event_versions", events
+                    ),
+                )
             )
-            self._versioned_events += len(events)
+            expected_versioned = True
         elif versioned_writer is not None and len(events) == 1:
             # Compatibility is safe only for a singleton. Falling back to one
             # INSERT per event inside a multi-event batch recreates the
             # ClickHouse N+1 write amplification seen in staging.
-            await self._record_table_write(
-                "market_event_versions", versioned_writer, events[0]
+            writes.append(
+                self._record_table_write(
+                    "market_event_versions", versioned_writer, events[0]
+                )
             )
-            self._versioned_events += 1
+            expected_versioned = True
         elif self._canonical_only or versioned_writer is not None:
             raise RuntimeError(
                 "versioned market-event persistence requires the bulk "
@@ -456,26 +489,32 @@ class CanonicalMarketDataPersistenceSink:
         else:
             trades = grouped.get(MarketEventType.TRADE, [])
         if trades:
-            await self._record_table_write(
-                "trade_ticks",
-                self._repository.save_trade_ticks,
-                [TradeTick.from_dict(dict(event.payload)) for event in trades],
+            writes.append(
+                self._record_table_write(
+                    "trade_ticks",
+                    self._repository.save_trade_ticks,
+                    [TradeTick.from_dict(dict(event.payload)) for event in trades],
+                    idempotency_key=self._batch_idempotency_key("trade_ticks", trades),
+                )
             )
 
         if not self._canonical_only:
             deltas = grouped.get(MarketEventType.BOOK_DELTA, [])
         if deltas:
-            await self._record_table_write(
-                "depth_events",
-                self._repository.save_depth_events,
-                [
-                    {
-                        "symbol": event.symbol,
-                        "event_time": event.event_time,
-                        "payload": dict(event.payload),
-                    }
-                    for event in deltas
-                ],
+            writes.append(
+                self._record_table_write(
+                    "depth_events",
+                    self._repository.save_depth_events,
+                    [
+                        {
+                            "symbol": event.symbol,
+                            "event_time": event.event_time,
+                            "payload": dict(event.payload),
+                        }
+                        for event in deltas
+                    ],
+                    idempotency_key=self._batch_idempotency_key("depth_events", deltas),
+                )
             )
 
         if not self._canonical_only:
@@ -494,11 +533,27 @@ class CanonicalMarketDataPersistenceSink:
                         asks=snapshot.asks[: self._historical_orderbook_levels],
                     )
                 )
-            await self._record_table_write(
-                "order_book_snapshots",
-                self._repository.save_order_book_snapshots,
-                snapshots,
+            writes.append(
+                self._record_table_write(
+                    "order_book_snapshots",
+                    self._repository.save_order_book_snapshots,
+                    snapshots,
+                    idempotency_key=self._batch_idempotency_key(
+                        "order_book_snapshots", books
+                    ),
+                )
             )
+
+        if writes:
+            # Independent tables have independent insert locks; serialize only
+            # per table, not the whole batch. Every write must finish before
+            # the completion futures are resolved (ACK after durability).
+            results = await asyncio.gather(*writes, return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+        if expected_versioned:
+            self._versioned_events += len(events)
 
         try:
             from aitos.forensics.data_flow_hooks import (
@@ -527,11 +582,12 @@ class CanonicalMarketDataPersistenceSink:
                     latency_ms=latency_ms,
                     extra={"phase": "persisted", "event_type": event.event_type.value},
                 )
-                set_queue(
-                    PipelineStage.PERSISTENCE.value,
-                    depth=self._pending_queue_depth(),
-                    symbol=event.symbol,
-                )
+            # Queue depth is a batch-level gauge; recording it once avoids a
+            # registry lock per persisted event.
+            set_queue(
+                PipelineStage.PERSISTENCE.value,
+                depth=self._pending_queue_depth(),
+            )
         except Exception:
             # Observability must not turn successful persistence into a failure.
             pass
@@ -539,7 +595,13 @@ class CanonicalMarketDataPersistenceSink:
     @staticmethod
     def _latency_summary(samples: deque[float]) -> dict[str, float | int | None]:
         if not samples:
-            return {"count": 0, "p50_ms": None, "p95_ms": None, "max_ms": None}
+            return {
+                "count": 0,
+                "p50_ms": None,
+                "p95_ms": None,
+                "p99_ms": None,
+                "max_ms": None,
+            }
         ordered = sorted(samples)
 
         def percentile(fraction: float) -> float:
@@ -552,8 +614,11 @@ class CanonicalMarketDataPersistenceSink:
             "count": len(ordered),
             "p50_ms": percentile(0.50),
             "p95_ms": percentile(0.95),
+            "p99_ms": percentile(0.99),
             "max_ms": round(ordered[-1], 3),
         }
+
+    _WRITER_PARAM_CACHE: dict[int, frozenset[str]] = {}
 
     def _server_latency_diagnostics_enabled(self) -> bool:
         return os.getenv(

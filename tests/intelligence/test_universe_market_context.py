@@ -1,3 +1,4 @@
+import asyncio
 import math
 from datetime import datetime, timezone
 
@@ -109,3 +110,74 @@ async def test_universe_ticker_refreshes_hash_ttl_at_a_bounded_interval():
     await service.on_ticker(ticker("BTCUSDT"))
     await service.on_ticker(ticker("ETHUSDT"))
     assert redis.expire_calls == 1
+
+
+class _FakePipeline:
+    def __init__(self, parent):
+        self.parent = parent
+        self.commands = []
+
+    def hset(self, key, mapping):
+        self.commands.append(("hset", dict(mapping)))
+
+    def expire(self, key, seconds):
+        self.commands.append(("expire", seconds))
+
+    async def execute(self):
+        self.parent.pipelines += 1
+        for command in self.commands:
+            if command[0] == "hset":
+                self.parent.data.update(command[1])
+            else:
+                self.parent.expire_calls += 1
+
+
+class PipelineFakeRedis(FakeRedis):
+    def __init__(self):
+        super().__init__()
+        self.pipelines = 0
+
+    def pipeline(self, transaction=False):
+        return _FakePipeline(self)
+
+
+@pytest.mark.asyncio
+async def test_started_flush_loop_batches_ticker_updates_into_one_pipeline():
+    redis = PipelineFakeRedis()
+    service = UniverseMarketContext(redis, flush_interval_seconds=0.05, ttl_seconds=30)
+    await service.start()
+    now = datetime.now(timezone.utc)
+    try:
+        for symbol in ("BTCUSDT", "ETHUSDT", "SOLUSDT"):
+            await service.on_ticker(
+                MarketEvent(
+                    event_type=MarketEventType.TICKER,
+                    exchange="binance",
+                    market="usd_m_futures",
+                    symbol=symbol,
+                    event_time=now,
+                    source=MarketSource.WEBSOCKET,
+                    payload={
+                        "c": "100",
+                        "P": "1",
+                        "q": "1000",
+                        "n": "10",
+                        "h": "101",
+                        "l": "99",
+                    },
+                )
+            )
+        # No per-event Redis writes while the flush loop owns the mirror.
+        assert redis.pipelines == 0
+        assert redis.data == {}
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if redis.pipelines:
+                break
+        assert redis.pipelines >= 1
+        assert set(redis.data) == {"BTCUSDT", "ETHUSDT", "SOLUSDT"}
+        assert service.health_snapshot()["fields_flushed"] >= 3
+        # Snapshot reads the authoritative in-process state, not Redis.
+        assert len(await service.snapshot()) == 3
+    finally:
+        await service.stop()

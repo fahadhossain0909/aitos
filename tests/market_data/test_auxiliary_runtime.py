@@ -107,3 +107,133 @@ async def test_symbol_rotation_updates_managed_feeds_without_restarting_producer
         assert "market-data-open_interest" in runtime.snapshot()["active_producers"]
     finally:
         await runtime.stop()
+
+
+class _TickerAdapter(_NeverEndingAdapter):
+    def __init__(self, events):
+        self._events = list(events)
+
+    def stream_all_tickers(self):
+        async def _gen():
+            for event in self._events:
+                yield event
+            while True:
+                await asyncio.sleep(10)
+
+        return _gen()
+
+
+def _ticker_event(symbol):
+    from datetime import datetime, timezone
+
+    from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
+
+    return MarketEvent(
+        event_type=MarketEventType.TICKER,
+        exchange="binance",
+        market="usd_m_futures",
+        symbol=symbol,
+        event_time=datetime.now(timezone.utc),
+        payload={"c": "100", "P": "1", "q": "1000", "n": "10", "h": "101", "l": "99"},
+        source=MarketSource.WEBSOCKET,
+    )
+
+
+@pytest.mark.asyncio
+async def test_ticker_snapshot_handler_bypasses_gateway_for_untracked_symbols():
+    adapter = _TickerAdapter([_ticker_event("BTCUSDT"), _ticker_event("ETHUSDT")])
+    published = []
+    gateway = MarketDataGateway(
+        "binance", "usd_m_futures", lambda event: _record(published, event)
+    )
+    runtime = BinanceAuxiliaryMarketDataRuntime(adapter, gateway, ["BTCUSDT"])
+    seen = []
+
+    async def on_snapshot(event):
+        seen.append(event.symbol)
+
+    runtime.set_ticker_snapshot_handler(on_snapshot)
+    runtime.set_ticker_publish_symbols(["BTCUSDT"])
+
+    await runtime.start()
+    try:
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if len(seen) >= 2 and published:
+                break
+        assert seen == ["BTCUSDT", "ETHUSDT"]
+        assert [event.symbol for event in published] == ["BTCUSDT"]
+        routing = runtime.snapshot()["ticker_routing"]
+        assert routing["skipped_publish"] == 1
+        assert routing["handler_errors"] == 0
+    finally:
+        await runtime.stop()
+
+
+async def _record(published, event):
+    published.append(event)
+
+
+@pytest.mark.asyncio
+async def test_ticker_shadow_consumer_mode_preserves_full_universe():
+    adapter = _TickerAdapter([_ticker_event("BTCUSDT"), _ticker_event("ETHUSDT")])
+    published = []
+    gateway = MarketDataGateway(
+        "binance", "usd_m_futures", lambda event: _record(published, event)
+    )
+    runtime = BinanceAuxiliaryMarketDataRuntime(adapter, gateway, ["BTCUSDT"])
+    seen = []
+
+    async def on_snapshot(event):
+        seen.append(event.symbol)
+
+    runtime.set_ticker_snapshot_handler(on_snapshot)
+    runtime.set_ticker_publish_symbols(None)
+
+    await runtime.start()
+    try:
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if len(seen) >= 2 and len(published) >= 2:
+                break
+        assert seen == ["BTCUSDT", "ETHUSDT"]
+        assert [event.symbol for event in published] == ["BTCUSDT", "ETHUSDT"]
+        assert runtime.snapshot()["ticker_routing"]["skipped_publish"] == 0
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_ticker_publish_allowlist_tracks_rotating_symbols_and_keeps_anchors():
+    adapter = _TickerAdapter(
+        [
+            _ticker_event("BTCUSDT"),
+            _ticker_event("ETHUSDT"),
+            _ticker_event("SOLUSDT"),
+        ]
+    )
+    published = []
+    gateway = MarketDataGateway(
+        "binance", "usd_m_futures", lambda event: _record(published, event)
+    )
+    runtime = BinanceAuxiliaryMarketDataRuntime(
+        adapter, gateway, ["BTCUSDT", "SOLUSDT"]
+    )
+    runtime.set_ticker_snapshot_handler(lambda _event: asyncio.sleep(0))
+    runtime.set_ticker_publish_symbols(["BTCUSDT"])
+
+    # A staged scanner rotation must publish its current universe to the
+    # shadow/other durable consumers, while retaining explicit history anchors.
+    await runtime.update_symbols(["ETHUSDT"])
+    assert runtime._ticker_publish_symbols == {"BTCUSDT", "ETHUSDT"}
+
+    await runtime.start()
+    try:
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if len(published) >= 2:
+                break
+        assert [event.symbol for event in published] == ["BTCUSDT", "ETHUSDT"]
+        assert runtime.snapshot()["ticker_routing"]["skipped_publish"] == 1
+    finally:
+        await runtime.stop()

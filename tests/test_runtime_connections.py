@@ -429,3 +429,111 @@ async def test_clickhouse_market_failure_uses_postgres_only_when_analytics_degra
     assert postgres_market.initialized
     assert journal.initialized
     assert clickhouse_journal.shutdown_count == 0
+
+
+@pytest.mark.asyncio
+async def test_connect_redis_passes_password_outside_url(monkeypatch) -> None:
+    client = FakeRedis()
+    settings = SimpleNamespace(
+        redis=SimpleNamespace(
+            url="redis://localhost:6379/0",
+            password="not-a-url-safe@secret",
+            max_connections=16,
+        )
+    )
+    calls = []
+
+    def fake_from_url(*args, **kwargs):
+        calls.append((args, kwargs))
+        return client
+
+    monkeypatch.setattr(runtime_connections.Redis, "from_url", fake_from_url)
+
+    result = await runtime_connections.connect_redis_with_retry(
+        settings, logger=FakeLogger()
+    )
+
+    assert result is client
+    assert calls[0][0] == ("redis://localhost:6379/0",)
+    assert calls[0][1]["password"] == "not-a-url-safe@secret"
+
+
+@pytest.mark.asyncio
+async def test_connect_redis_authentication_failure_fails_fast_and_closes_client(
+    monkeypatch,
+) -> None:
+    from redis.exceptions import AuthenticationError
+
+    class UnauthorizedRedis(FakeRedis):
+        def __init__(self):
+            super().__init__()
+            self.closed = False
+
+        async def ping(self):
+            self.ping_count += 1
+            raise AuthenticationError("invalid username-password pair")
+
+        async def aclose(self):
+            self.closed = True
+
+    client = UnauthorizedRedis()
+    settings = SimpleNamespace(
+        redis=SimpleNamespace(
+            url="redis://localhost:6379/0", password=None, max_connections=16
+        )
+    )
+
+    async def run_once(fn, **kwargs):
+        return await fn()
+
+    monkeypatch.setattr(runtime_connections, "retry_with_backoff", run_once)
+    monkeypatch.setattr(runtime_connections.Redis, "from_url", lambda *a, **k: client)
+
+    with pytest.raises(SystemExit) as exc_info:
+        await runtime_connections.connect_redis_with_retry(
+            settings, logger=FakeLogger()
+        )
+
+    assert exc_info.value.code == 1
+    assert client.ping_count == 1
+    assert client.closed is True
+
+
+def test_live_oms_dsn_prefers_dedicated_postgres_setting():
+    from aitos.config.settings import resolve_postgres_oms_dsn
+
+    assert (
+        resolve_postgres_oms_dsn(
+            {
+                "AITOS_POSTGRES_OMS_DSN": "postgresql://oms:secret@db:5432/aitos",
+                "DATABASE_URL": "sqlite:////tmp/aitos.sqlite3",
+            }
+        )
+        == "postgresql://oms:secret@db:5432/aitos"
+    )
+
+
+def test_live_oms_dsn_accepts_postgres_database_url_compatibility_fallback():
+    from aitos.config.settings import resolve_postgres_oms_dsn
+
+    assert (
+        resolve_postgres_oms_dsn(
+            {"DATABASE_URL": "postgres://oms:secret@db:5432/aitos"}
+        )
+        == "postgres://oms:secret@db:5432/aitos"
+    )
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        {},
+        {"DATABASE_URL": "sqlite:////tmp/aitos.sqlite3"},
+        {"AITOS_POSTGRES_OMS_DSN": "mysql://db/aitos"},
+    ],
+)
+def test_live_oms_dsn_rejects_missing_or_non_postgres_urls(environment):
+    from aitos.config.settings import resolve_postgres_oms_dsn
+
+    with pytest.raises(ValueError, match="PostgreSQL DSN"):
+        resolve_postgres_oms_dsn(environment)

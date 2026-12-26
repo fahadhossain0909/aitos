@@ -13,7 +13,7 @@ from aitos.execution.postgres_lifecycle_writer import PostgresLifecycleStateWrit
 from aitos.execution.postgres_oms import OMSConflict, PostgresCanonicalOMS
 from aitos.execution.postgres_outbox_projector import PostgresOMSOutboxProjector
 from aitos.models.trade import Trade, TradeLifecycleState, TradeSide
-from aitos.storage.postgres_migrations import apply_postgres_migrations
+from aitos.storage.postgres_migrations import MIGRATIONS, apply_postgres_migrations
 from scripts.import_clickhouse_state_to_postgres_oms import (
     run as run_clickhouse_oms_import,
 )
@@ -718,7 +718,9 @@ async def test_postgres_outbox_full_rebuild_repairs_missing_projection_drift():
         return list(projected)
 
     try:
-        assert await apply_postgres_migrations(pool) == 7
+        current_version = await apply_postgres_migrations(pool)
+        expected_version = max(migration.version for migration in MIGRATIONS)
+        assert current_version == expected_version
         oms = PostgresCanonicalOMS(pool)
         fence = await oms.acquire_writer(
             "paper:projection-rebuild",

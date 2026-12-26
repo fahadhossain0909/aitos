@@ -9,6 +9,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+_SCALAR_TYPES = frozenset({str, int, float, bool, type(None)})
+
+
+def _is_scalar_type(value_type: type) -> bool:
+    return value_type in _SCALAR_TYPES
+
 
 class FrozenDict(dict):
     """A recursively frozen dict that remains JSON-encoder compatible."""
@@ -16,7 +22,16 @@ class FrozenDict(dict):
     def __init__(self, value: Mapping | None = None, **kwargs: Any) -> None:
         source = dict(value or {})
         source.update(kwargs)
-        dict.__init__(self, ((key, freeze_value(item)) for key, item in source.items()))
+        # Inline the scalar check: market payloads are mostly flat scalar
+        # maps, and calling freeze_value per key (which then runs ABC
+        # isinstance checks) dominated ticker/book normalization CPU.
+        items: list[tuple[Any, Any]] = []
+        for key, item in source.items():
+            if _is_scalar_type(type(item)):
+                items.append((key, item))
+            else:
+                items.append((key, freeze_value(item)))
+        dict.__init__(self, items)
 
     @staticmethod
     def _immutable(*args: Any, **kwargs: Any) -> None:
@@ -46,7 +61,13 @@ class FrozenList(list):
     """A recursively frozen list that preserves list equality and JSON shape."""
 
     def __init__(self, values=()) -> None:
-        list.__init__(self, (freeze_value(item) for item in values))
+        items: list[Any] = []
+        for item in values:
+            if _is_scalar_type(type(item)):
+                items.append(item)
+            else:
+                items.append(freeze_value(item))
+        list.__init__(self, items)
 
     @staticmethod
     def _immutable(*args: Any, **kwargs: Any) -> None:
@@ -78,6 +99,16 @@ class FrozenList(list):
 
 def freeze_value(value: Any) -> Any:
     """Recursively freeze containers while retaining JSON-compatible shapes."""
+    # Exact-type fast paths run before any ABC isinstance check. Ordering
+    # matters: ``Mapping`` is an ABC, so testing every scalar against it was
+    # a measurable share of market-data normalization time.
+    value_type = type(value)
+    if value_type is dict:
+        return FrozenDict(value)
+    if value_type is list:
+        return FrozenList(value)
+    if value_type in _SCALAR_TYPES:
+        return value
     if isinstance(value, (FrozenDict, FrozenList)):
         return value
     if isinstance(value, Mapping):
