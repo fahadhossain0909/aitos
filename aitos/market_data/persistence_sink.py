@@ -425,7 +425,10 @@ class CanonicalMarketDataPersistenceSink:
         try:
             # Keep lightweight repository doubles and legacy adapters
             # compatible; the production repository accepts the stable key.
-            parameters = inspect.signature(writer).parameters
+            parameters = self._WRITER_PARAM_CACHE.get(id(writer))
+            if parameters is None:
+                parameters = frozenset(inspect.signature(writer).parameters)
+                self._WRITER_PARAM_CACHE[id(writer)] = parameters
             if idempotency_key and "idempotency_key" in parameters:
                 await writer(payload, idempotency_key=idempotency_key)
             else:
@@ -591,7 +594,13 @@ class CanonicalMarketDataPersistenceSink:
     @staticmethod
     def _latency_summary(samples: deque[float]) -> dict[str, float | int | None]:
         if not samples:
-            return {"count": 0, "p50_ms": None, "p95_ms": None, "max_ms": None}
+            return {
+                "count": 0,
+                "p50_ms": None,
+                "p95_ms": None,
+                "p99_ms": None,
+                "max_ms": None,
+            }
         ordered = sorted(samples)
 
         def percentile(fraction: float) -> float:
@@ -604,8 +613,11 @@ class CanonicalMarketDataPersistenceSink:
             "count": len(ordered),
             "p50_ms": percentile(0.50),
             "p95_ms": percentile(0.95),
+            "p99_ms": percentile(0.99),
             "max_ms": round(ordered[-1], 3),
         }
+
+    _WRITER_PARAM_CACHE: dict[int, frozenset[str]] = {}
 
     def _server_latency_diagnostics_enabled(self) -> bool:
         return os.getenv(

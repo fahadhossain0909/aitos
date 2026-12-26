@@ -779,37 +779,40 @@ class EventBus(AITOSModule):
         self._require_initialized()
         validate_event_schema(event)
         effective_priority = priority if priority is not None else event.priority
-        event = Event(
-            topic=event.topic,
-            payload=event.payload,
-            event_id=event.event_id,
-            source_module=event.source_module,
-            priority=effective_priority,
-            created_at=event.created_at,
-            correlation_id=event.correlation_id,
-            schema_version=event.schema_version,
-        )
-        self._known_topics.add(event.topic)
+        if effective_priority is event.priority:
+            publish_event = event
+        else:
+            publish_event = Event(
+                topic=event.topic,
+                payload=event.payload,
+                event_id=event.event_id,
+                source_module=event.source_module,
+                priority=effective_priority,
+                created_at=event.created_at,
+                correlation_id=event.correlation_id,
+                schema_version=event.schema_version,
+            )
+        self._known_topics.add(publish_event.topic)
         self._last_event_time = datetime.now(timezone.utc).isoformat()
-        maxlen = _stream_maxlen(event.topic)
+        maxlen = _stream_maxlen(publish_event.topic)
         if maxlen is None:
-            await self._redis.xadd(_stream_key(event.topic), event.to_wire())
+            await self._redis.xadd(_stream_key(publish_event.topic), publish_event.to_wire())
         else:
             await self._redis.xadd(
-                _stream_key(event.topic),
-                event.to_wire(),
+                _stream_key(publish_event.topic),
+                publish_event.to_wire(),
                 maxlen=maxlen,
                 approximate=True,
             )
         self._published_events += 1
         if (
-            event.topic.endswith(".reply")
-            and event.correlation_id
-            and event.correlation_id in self._pending_replies
+            publish_event.topic.endswith(".reply")
+            and publish_event.correlation_id
+            and publish_event.correlation_id in self._pending_replies
         ):
-            fut = self._pending_replies.pop(event.correlation_id)
+            fut = self._pending_replies.pop(publish_event.correlation_id)
             if not fut.done():
-                fut.set_result(event)
+                fut.set_result(publish_event)
 
     @staticmethod
     def _sample_summary(
@@ -845,18 +848,10 @@ class EventBus(AITOSModule):
         try:
             for event in events:
                 validate_event_schema(event)
-                normalized_event = Event(
-                    topic=event.topic,
-                    payload=event.payload,
-                    event_id=event.event_id,
-                    source_module=event.source_module,
-                    priority=event.priority,
-                    created_at=event.created_at,
-                    correlation_id=event.correlation_id,
-                    schema_version=event.schema_version,
-                )
-                normalized.append(normalized_event)
-                self._known_topics.add(normalized_event.topic)
+                # publish_many carries no priority override, so the source event
+                # can be enqueued directly without reconstructing a copy.
+                normalized.append(event)
+                self._known_topics.add(event.topic)
             self._last_event_time = now
             self._publish_prepare_samples_ms.append(
                 (time.perf_counter() - prepare_started) * 1000.0

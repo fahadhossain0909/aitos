@@ -212,19 +212,44 @@ def _percentile(values: list[float], percentile: float) -> float | None:
     return ordered[index]
 
 
-def _redis_group_metrics() -> tuple[list[dict[str, Any]] | None, str | None]:
+def _resolve_redis_container() -> str:
+    """Resolve the Redis container name from CLI/env, defaulting to aitos-redis."""
+    return (
+        os.getenv("AITOS_REDIS_CONTAINER")
+        or os.getenv("REDIS_CONTAINER")
+        or "aitos-redis"
+    )
+
+
+def _resolve_redis_password(cli_password: str | None) -> str | None:
+    """Resolve the Redis password from CLI arg or env (REDISCLI_AUTH preferred)."""
+    if cli_password:
+        return cli_password
+    return (
+        os.getenv("REDISCLI_AUTH")
+        or os.getenv("AITOS_REDIS_PASSWORD")
+        or os.getenv("REDIS_PASSWORD")
+    )
+
+
+def _redis_group_metrics(
+    container: str | None = None, password: str | None = None
+) -> tuple[list[dict[str, Any]] | None, str | None]:
     """Read Redis stream consumer-group pending and lag without mutating Redis."""
+    container = container or _resolve_redis_container()
+    password = password or _resolve_redis_password(None)
+    if not password:
+        return None, "Redis password is not configured (set REDISCLI_AUTH, AITOS_REDIS_PASSWORD, or --redis-password)"
     if not shutil.which("docker"):
         return None, "Docker CLI is unavailable"
-    if not os.getenv("REDISCLI_AUTH"):
-        return None, "REDISCLI_AUTH is missing"
+    auth_env = f"REDISCLI_AUTH={password}"
     keys_result = subprocess.run(
         [
             "docker",
             "exec",
             "-e",
-            f"REDISCLI_AUTH={os.environ['REDISCLI_AUTH']}",
-            "aitos-redis",
+            auth_env,
+            container,
             "redis-cli",
             "--raw",
             "--scan",
@@ -248,8 +273,8 @@ def _redis_group_metrics() -> tuple[list[dict[str, Any]] | None, str | None]:
                 "docker",
                 "exec",
                 "-e",
-                f"REDISCLI_AUTH={os.environ['REDISCLI_AUTH']}",
-                "aitos-redis",
+                auth_env,
+                container,
                 "redis-cli",
                 "--json",
                 "XINFO",
@@ -1150,6 +1175,16 @@ def main() -> int:
     parser.add_argument("--require-ntp-sync", action="store_true")
     parser.add_argument("--runtime-callgraph", type=Path)
     parser.add_argument("--require-runtime-callgraph", action="store_true")
+    parser.add_argument(
+        "--redis-container",
+        default=os.getenv("AITOS_REDIS_CONTAINER", "aitos-redis"),
+        help="Docker container name of the Redis instance to query",
+    )
+    parser.add_argument(
+        "--redis-password",
+        default=os.getenv("REDISCLI_AUTH", os.getenv("AITOS_REDIS_PASSWORD", "")),
+        help="Redis password (also via REDISCLI_AUTH / AITOS_REDIS_PASSWORD)",
+    )
     args = parser.parse_args()
     try:
         health = json.loads(args.health.read_text(encoding="utf-8"))
@@ -1161,7 +1196,9 @@ def main() -> int:
         return 2
     diagnostics = _records(args.diagnostics, "paper signal diagnostics")
     runtime_events = _records(args.runtime_log)
-    redis_groups, redis_error = _redis_group_metrics()
+    redis_groups, redis_error = _redis_group_metrics(
+        container=args.redis_container, password=args.redis_password or None
+    )
     blockers, notes = evaluate(
         health,
         diagnostics,

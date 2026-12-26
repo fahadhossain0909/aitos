@@ -685,7 +685,13 @@ class MarketOSPersistence(AITOSModule):
     @staticmethod
     def _latency_summary(samples: deque[float]) -> dict[str, float | int | None]:
         if not samples:
-            return {"count": 0, "p50_ms": None, "p95_ms": None, "max_ms": None}
+            return {
+                "count": 0,
+                "p50_ms": None,
+                "p95_ms": None,
+                "p99_ms": None,
+                "max_ms": None,
+            }
         ordered = sorted(samples)
 
         def percentile(fraction: float) -> float:
@@ -698,6 +704,7 @@ class MarketOSPersistence(AITOSModule):
             "count": len(ordered),
             "p50_ms": percentile(0.50),
             "p95_ms": percentile(0.95),
+            "p99_ms": percentile(0.99),
             "max_ms": round(ordered[-1], 3),
         }
 
