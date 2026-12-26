@@ -33,9 +33,20 @@ class OrderBookSequenceError(RuntimeError):
 
 
 class LocalOrderBook:
-    def __init__(self, symbol: str, max_levels: int = 1000) -> None:
+    def __init__(
+        self,
+        symbol: str,
+        max_levels: int = 1000,
+        *,
+        output_levels: int | None = None,
+    ) -> None:
         self.symbol = symbol
         self.max_levels = max(20, max_levels)
+        self.output_levels = (
+            min(self.max_levels, max(20, int(output_levels)))
+            if output_levels is not None
+            else self.max_levels
+        )
         # Retain a small insertion buffer, then trim back to the requested
         # depth. Binance snapshots are depth-limited; retaining every newly
         # observed tail price forever causes unbounded growth and repeated
@@ -105,6 +116,7 @@ class LocalOrderBook:
         snapshot = dict(self._forensics)
         snapshot["symbol"] = self.symbol
         snapshot["max_levels"] = self.max_levels
+        snapshot["output_levels"] = self.output_levels
         snapshot["retention_limit"] = self._retention_limit
         snapshot["last_update_id"] = self.last_update_id
         snapshot["pruned_bid_levels"] = self._pruned_bid_levels
@@ -139,12 +151,35 @@ class LocalOrderBook:
             return False
         previous = self.max_levels
         self.max_levels = normalized
+        self.output_levels = normalized
         self._retention_limit = normalized + max(8, normalized // 4)
         if normalized < previous:
             self._trim_book_side("bid", force=True)
             self._trim_book_side("ask", force=True)
             return False
         return self.initialized
+
+    def set_output_levels(self, levels: int) -> bool:
+        """Change published depth without discarding deeper bootstrap levels.
+
+        Increasing the published depth is safe only while the retained book has
+        not pruned snapshot levels; otherwise a fresh REST seed is required.
+        """
+        normalized = max(20, int(levels))
+        if normalized == self.output_levels:
+            return False
+        if normalized > self.max_levels:
+            return self.set_max_levels(normalized)
+        previous = self.output_levels
+        self.output_levels = normalized
+        if normalized < previous:
+            return False
+        return self.initialized and (
+            self._bids_depth_truncated
+            or self._asks_depth_truncated
+            or self._pruned_bid_levels > 0
+            or self._pruned_ask_levels > 0
+        )
 
     def seed_from_diff(self, diff: DepthUpdate) -> None:
         """Initialize the order book from a single depth update (used when REST bootstrap fails)."""
@@ -454,16 +489,10 @@ class LocalOrderBook:
         # OFI normalization uses the nearest 20 price levels, not the 20
         # largest quantities; heap selection avoids sorting the entire book.
         scale = sum(
-            quantity
-            for _, quantity in heapq.nlargest(
-                20, self._bids.items(), key=lambda item: item[0]
-            )
+            self._bids[-price] for price in self._bid_price_index[:20]
         )
         scale += sum(
-            quantity
-            for _, quantity in heapq.nsmallest(
-                20, self._asks.items(), key=lambda item: item[0]
-            )
+            self._asks[price] for price in self._ask_price_index[:20]
         )
         normalized = weighted_ofi / max(scale, 1e-12)
         reductions = bid_reduce + ask_reduce
@@ -569,7 +598,7 @@ class LocalOrderBook:
         depth_truncated = (
             self._bids_depth_truncated if side == "bid" else self._asks_depth_truncated
         )
-        if depth_truncated and len(current_book) < self.max_levels:
+        if depth_truncated and len(current_book) < self.output_levels:
             self._forensics["depth_truncations"] = (
                 int(self._forensics["depth_truncations"]) + 1
             )
@@ -590,7 +619,7 @@ class LocalOrderBook:
         # the full dictionary on the event-loop thread.
         bids = tuple(
             (-price, self._bids[-price])
-            for price in self._bid_price_index[: self.max_levels]
+            for price in self._bid_price_index[: self.output_levels]
         )
         bid_sort = time.perf_counter() - sort_started
         bid_sort_thread_cpu = time.thread_time() - bid_sort_cpu_started
@@ -598,7 +627,7 @@ class LocalOrderBook:
         ask_sort_cpu_started = time.thread_time()
         asks = tuple(
             (price, self._asks[price])
-            for price in self._ask_price_index[: self.max_levels]
+            for price in self._ask_price_index[: self.output_levels]
         )
         ask_sort = time.perf_counter() - sort_started
         ask_sort_thread_cpu = time.thread_time() - ask_sort_cpu_started
