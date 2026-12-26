@@ -327,10 +327,18 @@ class ManagedOrderBookStream:
     """
 
     def __init__(
-        self, adapter: BinanceFuturesAdapter, symbols: list[str], levels: int = 20
+        self,
+        adapter: BinanceFuturesAdapter,
+        symbols: list[str],
+        levels: int = 20,
+        snapshot_levels: int | None = None,
     ) -> None:
         self._adapter = adapter
-        self._levels = levels
+        self._levels = max(20, int(levels))
+        self._snapshot_levels = max(
+            self._levels,
+            int(snapshot_levels) if snapshot_levels is not None else self._levels,
+        )
         self._symbols: list[str] = list(dict.fromkeys(s.upper() for s in symbols))
         self._books: dict[str, LocalOrderBook] = {}
         self._bootstrap_retry_at: dict[str, float] = {}
@@ -371,7 +379,12 @@ class ManagedOrderBookStream:
         if not force and now < self._bootstrap_retry_at.get(symbol, 0.0):
             return None
         try:
-            snapshot = await self._adapter.fetch_order_book(symbol, limit=self._levels)
+            snapshot_levels = max(
+                self._levels, int(getattr(self, "_snapshot_levels", self._levels))
+            )
+            snapshot = await self._adapter.fetch_order_book(
+                symbol, limit=snapshot_levels
+            )
         except Exception as exc:
             async with self._lock:
                 if symbol not in self._symbols:
@@ -393,7 +406,11 @@ class ManagedOrderBookStream:
             )
             return None
 
-        book = LocalOrderBook(symbol=symbol, max_levels=self._levels)
+        book = LocalOrderBook(
+            symbol=symbol,
+            max_levels=snapshot_levels,
+            output_levels=self._levels,
+        )
         book.seed(snapshot)
         async with self._lock:
             if symbol not in self._symbols:
@@ -460,18 +477,24 @@ class ManagedOrderBookStream:
             if normalized < previous:
                 self._levels = normalized
                 for _, book in existing:
-                    book.set_max_levels(normalized)
-                    if book.max_levels != normalized:
+                    if book.set_output_levels(normalized):
                         return False
                 return True
+            snapshot_levels = max(
+                normalized, int(getattr(self, "_snapshot_levels", previous))
+            )
 
         refreshed: dict[str, LocalOrderBook] = {}
         try:
             for symbol, _book in existing:
                 snapshot = await self._adapter.fetch_order_book(
-                    symbol, limit=normalized
+                    symbol, limit=snapshot_levels
                 )
-                book = LocalOrderBook(symbol=symbol, max_levels=normalized)
+                book = LocalOrderBook(
+                    symbol=symbol,
+                    max_levels=snapshot_levels,
+                    output_levels=normalized,
+                )
                 book.seed(snapshot)
                 refreshed[symbol] = book
         except Exception as exc:
@@ -493,6 +516,7 @@ class ManagedOrderBookStream:
             if self._levels != previous:
                 return False
             self._levels = normalized
+            self._snapshot_levels = snapshot_levels
             for symbol, old_book in existing:
                 if symbol not in self._symbols:
                     continue
@@ -503,7 +527,10 @@ class ManagedOrderBookStream:
             # still carries the old depth. Invalidate it so the next diff
             # bootstraps at the verified new depth.
             for symbol, book in list(self._books.items()):
-                if book.max_levels != normalized:
+                if (
+                    book.output_levels != normalized
+                    or book.max_levels < normalized
+                ):
                     self._books.pop(symbol, None)
                     self._bootstrap_retry_at.pop(symbol, None)
                     self._bootstrap_backoff.pop(symbol, None)
@@ -512,6 +539,7 @@ class ManagedOrderBookStream:
     def forensics_snapshot(self) -> dict[str, Any]:
         return {
             "levels": self._levels,
+            "snapshot_levels": int(getattr(self, "_snapshot_levels", self._levels)),
             "reconnect_count": self._reconnect_count,
             "reconnect_recovery_by_symbol": {
                 symbol: {
