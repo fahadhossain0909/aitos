@@ -796,7 +796,9 @@ class EventBus(AITOSModule):
         self._last_event_time = datetime.now(timezone.utc).isoformat()
         maxlen = _stream_maxlen(publish_event.topic)
         if maxlen is None:
-            await self._redis.xadd(_stream_key(publish_event.topic), publish_event.to_wire())
+            await self._redis.xadd(
+                _stream_key(publish_event.topic), publish_event.to_wire()
+            )
         else:
             await self._redis.xadd(
                 _stream_key(publish_event.topic),

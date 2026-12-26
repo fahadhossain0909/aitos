@@ -239,7 +239,10 @@ def _redis_group_metrics(
     container = container or _resolve_redis_container()
     password = password or _resolve_redis_password(None)
     if not password:
-        return None, "Redis password is not configured (set REDISCLI_AUTH, AITOS_REDIS_PASSWORD, or --redis-password)"
+        return (
+            None,
+            "Redis password is not configured (set REDISCLI_AUTH, AITOS_REDIS_PASSWORD, or --redis-password)",
+        )
     if not shutil.which("docker"):
         return None, "Docker CLI is unavailable"
     auth_env = f"REDISCLI_AUTH={password}"

@@ -34,17 +34,13 @@ def _ddl_columns(table: str, *, runtime: bool) -> list[str]:
     )
     assert match is not None
     return [
-        line.strip().split()[0]
-        for line in match.group(1).splitlines()
-        if line.strip()
+        line.strip().split()[0] for line in match.group(1).splitlines() if line.strip()
     ]
 
 
 def test_fresh_init_creates_atomic_database():
     sql = SCHEMA_PATH.read_text(encoding="utf-8")
-    assert re.search(
-        r"CREATE DATABASE IF NOT EXISTS aitos ENGINE = Atomic;", sql
-    )
+    assert re.search(r"CREATE DATABASE IF NOT EXISTS aitos ENGINE = Atomic;", sql)
 
 
 def test_fresh_init_runtime_table_matches_scoped_v2_contract():
@@ -53,9 +49,12 @@ def test_fresh_init_runtime_table_matches_scoped_v2_contract():
 
     assert engine == "MergeTree"
     assert columns == _ddl_columns("trade_runtime_state_v2", runtime=True)
-    assert "ReplacingMergeTree" not in sql.split(
-        "CREATE TABLE IF NOT EXISTS aitos.trade_runtime_state"
-    )[1].split(";", 1)[0]
+    assert (
+        "ReplacingMergeTree"
+        not in sql.split("CREATE TABLE IF NOT EXISTS aitos.trade_runtime_state")[
+            1
+        ].split(";", 1)[0]
+    )
     assert re.search(
         r"ORDER BY \(account_scope, trade_id, updated_at, source_fingerprint, source_occurrence\)",
         sql,

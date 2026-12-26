@@ -73,9 +73,7 @@ def test_local_orderbook_depth_reduction_trims_existing_state_and_keeps_sequence
     assert snapshot.asks == tuple((1001.0 + i, 1.0) for i in range(20))
 
     # The continuous diff chain remains usable on the trimmed book.
-    snapshot = book.apply(
-        DepthUpdate(101, 101, 100, ((1000.0, 3.0),), (), 1000)
-    )
+    snapshot = book.apply(DepthUpdate(101, 101, 100, ((1000.0, 3.0),), (), 1000))
     assert snapshot is not None
     assert snapshot.bids[0] == (1000.0, 3.0)
     assert len(snapshot.bids) == 20

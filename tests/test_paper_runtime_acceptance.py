@@ -773,8 +773,7 @@ def test_acceptance_requires_p99_in_all_persistence_latency_distributions():
     )
 
     assert any(
-        "canonical persistence batch latency distribution is missing p99_ms"
-        in item
+        "canonical persistence batch latency distribution is missing p99_ms" in item
         for item in blockers
     )
 
@@ -794,7 +793,6 @@ def test_acceptance_requires_p99_in_analytics_latency_distribution():
     )
 
     assert any(
-        "analytics live_analytics_events latency distribution is missing p99_ms"
-        in item
+        "analytics live_analytics_events latency distribution is missing p99_ms" in item
         for item in blockers
     )
