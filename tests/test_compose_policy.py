@@ -85,4 +85,6 @@ def test_compose_policy_requires_paper_redis_authentication():
     model = valid_model()
     model["services"]["aitos-paper"]["environment"].pop("REDIS_PASSWORD")
     errors = validate(model)
-    assert any("Paper must receive a non-empty REDIS_PASSWORD" in error for error in errors)
+    assert any(
+        "Paper must receive a non-empty REDIS_PASSWORD" in error for error in errors
+    )
