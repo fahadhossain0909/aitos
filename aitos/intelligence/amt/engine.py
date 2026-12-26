@@ -181,13 +181,11 @@ class AMTEngine:
         if session_start is None:
             session_start = self._session_start(ticks[-1].timestamp)
         session_start = self._as_utc(session_start)
-        session_end, ib_end = session_start + timedelta(days=1), session_start + timedelta(
-            minutes=self.ib_minutes
-        )
+        session_end, ib_end = session_start + timedelta(
+            days=1
+        ), session_start + timedelta(minutes=self.ib_minutes)
         session_ticks = [
-            t
-            for t in ticks
-            if session_start <= self._as_utc(t.timestamp) < session_end
+            t for t in ticks if session_start <= self._as_utc(t.timestamp) < session_end
         ]
         if not session_ticks:
             profile = build_volume_profile((), self.tick_size, self.value_area_pct)
@@ -211,9 +209,7 @@ class AMTEngine:
         profile = build_volume_profile(
             session_ticks, self.tick_size, self.value_area_pct
         )
-        ib_ticks = [
-            t for t in session_ticks if self._as_utc(t.timestamp) < ib_end
-        ]
+        ib_ticks = [t for t in session_ticks if self._as_utc(t.timestamp) < ib_end]
         last, open_price = session_ticks[-1].price, session_ticks[0].price
         width = profile.vah - profile.val
         location = max(0, min(1, (last - profile.val) / width)) if width > 0 else 0.5
