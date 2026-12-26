@@ -429,3 +429,72 @@ async def test_clickhouse_market_failure_uses_postgres_only_when_analytics_degra
     assert postgres_market.initialized
     assert journal.initialized
     assert clickhouse_journal.shutdown_count == 0
+
+
+
+@pytest.mark.asyncio
+async def test_connect_redis_passes_password_outside_url(monkeypatch) -> None:
+    client = FakeRedis()
+    settings = SimpleNamespace(
+        redis=SimpleNamespace(
+            url="redis://localhost:6379/0",
+            password="not-a-url-safe@secret",
+            max_connections=16,
+        )
+    )
+    calls = []
+
+    def fake_from_url(*args, **kwargs):
+        calls.append((args, kwargs))
+        return client
+
+    monkeypatch.setattr(runtime_connections.Redis, "from_url", fake_from_url)
+
+    result = await runtime_connections.connect_redis_with_retry(
+        settings, logger=FakeLogger()
+    )
+
+    assert result is client
+    assert calls[0][0] == ("redis://localhost:6379/0",)
+    assert calls[0][1]["password"] == "not-a-url-safe@secret"
+
+
+@pytest.mark.asyncio
+async def test_connect_redis_authentication_failure_fails_fast_and_closes_client(
+    monkeypatch,
+) -> None:
+    from redis.exceptions import AuthenticationError
+
+    class UnauthorizedRedis(FakeRedis):
+        def __init__(self):
+            super().__init__()
+            self.closed = False
+
+        async def ping(self):
+            self.ping_count += 1
+            raise AuthenticationError("invalid username-password pair")
+
+        async def aclose(self):
+            self.closed = True
+
+    client = UnauthorizedRedis()
+    settings = SimpleNamespace(
+        redis=SimpleNamespace(
+            url="redis://localhost:6379/0", password=None, max_connections=16
+        )
+    )
+
+    async def retry_must_not_run(*args, **kwargs):
+        raise AssertionError("authentication failures must not be retried")
+
+    monkeypatch.setattr(runtime_connections, "retry_with_backoff", retry_must_not_run)
+    monkeypatch.setattr(runtime_connections.Redis, "from_url", lambda *a, **k: client)
+
+    with pytest.raises(SystemExit) as exc_info:
+        await runtime_connections.connect_redis_with_retry(
+            settings, logger=FakeLogger()
+        )
+
+    assert exc_info.value.code == 1
+    assert client.ping_count == 1
+    assert client.closed is True
