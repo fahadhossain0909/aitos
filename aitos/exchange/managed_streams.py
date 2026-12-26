@@ -463,10 +463,10 @@ class ManagedOrderBookStream:
     async def update_levels(self, levels: int) -> bool:
         """Apply a new depth to this stream and its existing local books.
 
-        Reductions trim every retained book immediately. Increases require
-        deeper levels that were never fetched, so every existing book is
-        re-bootstrapped from a fresh REST snapshot at the new depth; if any
-        refresh fails the previous stream depth and books are left untouched.
+        Reductions change only the published depth and preserve the deeper
+        retained snapshot. Increases re-bootstrap every existing book from a
+        fresh snapshot at least as deep as the configured snapshot depth; if
+        any refresh fails the previous stream depth and books are left intact.
         """
         normalized = max(20, int(levels))
         async with self._lock:
