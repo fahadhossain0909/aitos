@@ -118,7 +118,6 @@ def test_amt_analysis_is_deterministic_for_equal_timestamp_trade_order():
     assert first.profile == second.profile
 
 
-
 def test_amt_profile_and_auction_use_latest_utc_session_from_rolling_trade_buffer():
     first_session = datetime(2026, 1, 1, tzinfo=timezone.utc)
     second_session = first_session + timedelta(days=1)
