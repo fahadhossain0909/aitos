@@ -425,10 +425,11 @@ class CanonicalMarketDataPersistenceSink:
         try:
             # Keep lightweight repository doubles and legacy adapters
             # compatible; the production repository accepts the stable key.
-            parameters = self._WRITER_PARAM_CACHE.get(id(writer))
+            writer_identity = getattr(writer, "__func__", writer)
+            parameters = self._WRITER_PARAM_CACHE.get(id(writer_identity))
             if parameters is None:
                 parameters = frozenset(inspect.signature(writer).parameters)
-                self._WRITER_PARAM_CACHE[id(writer)] = parameters
+                self._WRITER_PARAM_CACHE[id(writer_identity)] = parameters
             if idempotency_key and "idempotency_key" in parameters:
                 await writer(payload, idempotency_key=idempotency_key)
             else:
