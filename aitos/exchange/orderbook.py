@@ -488,12 +488,8 @@ class LocalOrderBook:
                     )
         # OFI normalization uses the nearest 20 price levels, not the 20
         # largest quantities; heap selection avoids sorting the entire book.
-        scale = sum(
-            self._bids[-price] for price in self._bid_price_index[:20]
-        )
-        scale += sum(
-            self._asks[price] for price in self._ask_price_index[:20]
-        )
+        scale = sum(self._bids[-price] for price in self._bid_price_index[:20])
+        scale += sum(self._asks[price] for price in self._ask_price_index[:20])
         normalized = weighted_ofi / max(scale, 1e-12)
         reductions = bid_reduce + ask_reduce
         return {
