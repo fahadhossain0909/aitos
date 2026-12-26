@@ -121,11 +121,10 @@ def test_clickhouse_forensics_casts_string_compatible_counters_before_aggregatio
     )
 
 
-
 def test_strategy_trade_audit_marks_empty_trade_history_and_redis_auth_failures():
-    script = (
-        ROOT / "scripts" / "strategy_trade_lifecycle_audit.sh"
-    ).read_text(encoding="utf-8")
+    script = (ROOT / "scripts" / "strategy_trade_lifecycle_audit.sh").read_text(
+        encoding="utf-8"
+    )
 
     assert "PROFITABILITY EVIDENCE: INSUFFICIENT" in script
     assert "Decision evidence quality" in script
