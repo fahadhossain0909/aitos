@@ -53,9 +53,9 @@ latest_cte="(SELECT * FROM aitos.trades ORDER BY trade_id, recorded_at DESC, par
   for table in trade_ticks order_book_snapshots decision_journal order_execution_ledger trade_runtime_state trades paper_closed_trade_ledger; do
     count="$(ch "SELECT count() FROM aitos.${table} FORMAT TabSeparated" 2>/dev/null | tail -n 1 || true)"
     if [[ "$count" =~ ^[0-9]+$ ]]; then
-      printf '  %-28s %s\\n' "$table" "$count"
+      printf '  %-28s %s\n' "$table" "$count"
     else
-      printf '  %-28s UNAVAILABLE\\n' "$table"
+      printf '  %-28s UNAVAILABLE\n' "$table"
       STATUS=1
     fi
   done
