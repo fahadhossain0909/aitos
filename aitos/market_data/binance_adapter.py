@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
-import os
 
 from aitos.exchange.base import ExchangeAdapter
 from aitos.exchange.parsing import parse_agg_trade_ws, parse_kline_ws
