@@ -55,6 +55,8 @@ MAX_EVENTBUS_IN_FLIGHT = 32
 STREAM_MAXLEN_DEFAULTS = {
     "intelligence.events.normalized": 25_000,
     "market.trade": 25_000,
+    "market.kline": 25_000,
+    "market.kline.": 25_000,
     "market.book.delta": 25_000,
     "market.book.snapshot": 5_000,
     "market.ticker": 10_000,

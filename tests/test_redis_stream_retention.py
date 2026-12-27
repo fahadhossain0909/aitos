@@ -76,3 +76,15 @@ def test_normalized_intelligence_stream_retention_can_be_overridden(
 ) -> None:
     monkeypatch.setenv("REDIS_STREAM_MAXLEN_INTELLIGENCE_EVENTS_NORMALIZED", "5000")
     assert _stream_maxlen("intelligence.events.normalized") == 5000
+
+
+def test_kline_market_streams_are_bounded_and_overridable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Kline streams are transient market transport buffers, not the canonical
+    # historical store; unbounded growth under maxmemory=noeviction can stall
+    # every XADD (including ACK-relevant writes) once Redis fills.
+    assert _stream_maxlen("market.kline") == 25_000
+    assert _stream_maxlen("market.kline.BTCUSDT.1m") == 25_000
+    monkeypatch.setenv("REDIS_STREAM_MAXLEN_MARKET_KLINE", "8000")
+    assert _stream_maxlen("market.kline") == 8000
