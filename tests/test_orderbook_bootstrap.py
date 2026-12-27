@@ -98,6 +98,22 @@ def test_bootstrap_rejects_mismatched_pu_even_when_range_overlaps_snapshot():
     assert book.forensics_snapshot()["sequence_gap_count"] == 1
 
 
+def test_bootstrap_accepts_diff_straddling_rest_snapshot_last_update_id():
+    book = LocalOrderBook("FXSUSDT", max_levels=20)
+    book.seed(_snapshot(517006315859))
+
+    # Observed Binance futures REST/WS race: snapshot lastUpdateId falls
+    # inside the first buffered diff's [U, u] range while pu precedes S.
+    result = book.apply(_update(517006315271, 517006316407, previous=517006315162))
+
+    assert result is not None
+    assert result.last_update_id == 517006316407
+    assert result.bids == ((100.0, 2.0),)
+    diagnostics = book.forensics_snapshot()
+    assert diagnostics["awaiting_first_update"] is False
+    assert diagnostics["sequence_errors"] == 0
+
+
 def test_orderbook_recovery_metrics_record_snapshot_to_first_bridge():
     book = LocalOrderBook("BTCUSDT", max_levels=20)
     book.seed(_snapshot(100))

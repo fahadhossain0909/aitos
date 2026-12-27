@@ -270,7 +270,25 @@ class LocalOrderBook:
                 <= self.last_update_id + 1
                 <= update.final_update_id
             )
-            if not (bridges_by_previous or bridges_by_range):
+            # REST snapshot and WebSocket diffs race: the snapshot's
+            # last_update_id can land inside a buffered diff's [U, u] range
+            # when IDs are allocated to non-depth events (observed on
+            # FXSUSDT: S=517006315859, U=517006315271, u=517006316407,
+            # pu=517006315162). That diff carries absolute quantities for
+            # every level changed in [U, u], including (S, u], so applying it
+            # to the S snapshot is causally safe. A diff starting strictly
+            # after S with a mismatched pu is still rejected below.
+            bridges_by_straddling_snapshot = (
+                update.previous_update_id <= self.last_update_id
+                and update.first_update_id
+                <= self.last_update_id
+                < update.final_update_id
+            )
+            if not (
+                bridges_by_previous
+                or bridges_by_range
+                or bridges_by_straddling_snapshot
+            ):
                 self._forensics["sequence_errors"] = (
                     int(self._forensics["sequence_errors"]) + 1
                 )
