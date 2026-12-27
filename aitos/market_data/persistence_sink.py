@@ -122,6 +122,9 @@ class CanonicalMarketDataPersistenceSink:
                         live_only=False,
                         market_type=market_type,
                         max_in_flight=self._consumer_max_in_flight,
+                        # Durable ACK-after-persistence work must not be
+                        # starved by optional shadow/analytics consumers.
+                        concurrency_class="critical",
                     )
                 )
         self._workers = [

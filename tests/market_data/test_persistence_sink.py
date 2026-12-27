@@ -638,6 +638,34 @@ async def test_persistence_retries_reuse_stable_per_table_idempotency_keys():
 
 
 @pytest.mark.asyncio
+async def test_subscriptions_reserve_critical_concurrency_for_durable_ack():
+    from unittest.mock import AsyncMock
+
+    class SubscriptionBus:
+        def __init__(self):
+            self.calls = []
+
+        async def subscribe(self, event_type, handler, **kwargs):
+            self.calls.append((event_type, kwargs))
+            return AsyncMock()
+
+    repo = FakeRepository()
+    sink = CanonicalMarketDataPersistenceSink(None, repo)
+    sink._bus = SubscriptionBus()
+    sink.consumer_max_in_flight = 8
+    await sink.initialize()
+
+    assert sink._bus.calls
+    assert all(
+        kwargs["concurrency_class"] == "critical"
+        and kwargs["max_in_flight"] == 8
+        and kwargs["live_only"] is False
+        for _, kwargs in sink._bus.calls
+    )
+    sink._workers.clear()
+
+
+@pytest.mark.asyncio
 async def test_persistence_stage_latency_ignores_replayed_event_age():
     from datetime import timedelta
 
