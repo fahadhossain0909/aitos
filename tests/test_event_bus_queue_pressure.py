@@ -290,6 +290,91 @@ async def test_queue_pressure_snapshot_flags_trim_only_when_unread_entries_are_m
     assert bus._trimmed_unread_detected == 1
 
 
+@pytest.mark.asyncio
+async def test_queue_pressure_flags_trim_via_entries_added_read_counter_gap(
+    monkeypatch,
+):
+    """Redis lag counts only retained entries; entries-added - entries-read
+    exposes undelivered entries that MAXLEN already trimmed."""
+    from aitos.eventbus import redis_bus
+
+    monkeypatch.setattr(redis_bus.time, "time", lambda: 1_800_000_000.0)
+
+    class TrimmedCounterRedis(PendingRedis):
+        async def xinfo_stream(self, stream):
+            return {"entries-added": 945_421, "length": 10_001}
+
+        async def xinfo_groups(self, stream):
+            return [
+                {
+                    "name": "market-persistence",
+                    "lag": 10_001,
+                    "entries-read": 935_418,  # 10_003 undelivered > 10_001 retained
+                    "last-delivered-id": "1798383447196-9",
+                }
+            ]
+
+        async def xrange(self, stream, *, min, max, count):
+            if min == "-":
+                return [("1798383447196-12", {b"payload": b"oldest retained"})]
+            return [("1798383447196-12", {b"payload": b"unread backlog"})]
+
+        async def xpending(self, stream, group):
+            return {"pending": 1}
+
+    bus = EventBus(TrimmedCounterRedis(idle_ms=1))
+    bus._known_topics.add("market.trade.BTCUSDT")
+    bus._subscriptions = [
+        SimpleNamespace(topic_pattern="market.trade.*", group="market-persistence")
+    ]
+
+    pressure = await bus.queue_pressure_snapshot()
+    assert pressure["trimmed_ahead_groups"] == 1
+    assert pressure["trimmed_streams"] == ["stream:market.trade.BTCUSDT"]
+    assert bus._trimmed_unread_detected == 1
+    assert await bus.queue_lag_seconds() is None
+
+
+@pytest.mark.asyncio
+async def test_queue_pressure_does_not_flag_trim_for_retained_backlog_with_counters(
+    monkeypatch,
+):
+    from aitos.eventbus import redis_bus
+
+    monkeypatch.setattr(redis_bus.time, "time", lambda: 1_800_000_000.0)
+
+    class HealthyBacklogRedis(PendingRedis):
+        async def xinfo_stream(self, stream):
+            return {"entries-added": 100, "length": 100}
+
+        async def xinfo_groups(self, stream):
+            return [
+                {
+                    "name": "market-persistence",
+                    "lag": 4,
+                    "entries-read": 96,
+                    "last-delivered-id": "1000-0",
+                }
+            ]
+
+        async def xrange(self, stream, *, min, max, count):
+            return [("1799999996500-0", {b"payload": b"unread"})]
+
+        async def xpending(self, stream, group):
+            return {"pending": 0}
+
+    bus = EventBus(HealthyBacklogRedis(idle_ms=0))
+    bus._known_topics.add("market.trade.BTCUSDT")
+    bus._subscriptions = [
+        SimpleNamespace(topic_pattern="market.trade.*", group="market-persistence")
+    ]
+
+    pressure = await bus.queue_pressure_snapshot()
+    assert pressure["trimmed_ahead_groups"] == 0
+    assert pressure["trimmed_streams"] == []
+    assert bus._trimmed_unread_detected == 0
+
+
 def test_stream_event_decode_is_shared_across_consumer_groups(monkeypatch):
     from aitos.core.contracts import Event
 

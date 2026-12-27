@@ -100,6 +100,48 @@ def _stream_id_gt(left: str, right: str) -> bool:
     return _parts(left) > _parts(right)
 
 
+def _stream_entries_added(stream_info: Any) -> int | None:
+    if not isinstance(stream_info, dict):
+        return None
+    value = stream_info.get("entries-added", stream_info.get(b"entries-added"))
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _trimmed_undelivered_count(
+    group_info: dict[Any, Any], lag: int | None, entries_added: int | None
+) -> int | None:
+    """Count undelivered entries discarded by MAXLEN trimming, if observable.
+
+    Redis 7 exposes ``entries-added`` on ``XINFO STREAM`` and ``entries-read``
+    on ``XINFO GROUPS``. ``entries-added - entries-read`` is the total number
+    of entries never delivered to the group over the stream's lifetime, while
+    ``lag`` counts only *retained* undelivered entries. A positive difference
+    proves undelivered entries were trimmed before this group could read them,
+    even when unread entries still remain after the cursor (which would
+    otherwise look like healthy backlog). Returns ``None`` when the
+    server/client does not expose the counters, so callers fall back to the
+    unread-entry check.
+    """
+
+    def _field(*names: str) -> Any:
+        for name in names:
+            value = group_info.get(name, group_info.get(name.encode()))
+            if value is not None:
+                return value
+        return None
+
+    read = _field("entries-read")
+    if entries_added is None or read is None or lag is None:
+        return None
+    try:
+        return max(0, int(entries_added) - int(read) - int(lag))
+    except (TypeError, ValueError):
+        return None
+
+
 def _normalize_fields(fields: dict[Any, Any]) -> dict[str, Any]:
     """Decode bytes keys and values to ``str``.
 
@@ -369,6 +411,44 @@ class EventBus(AITOSModule):
             "error": bool(loading) or aof_status == "err" or rdb_status == "err",
         }
 
+    def _note_trimmed_unread(
+        self,
+        stream_key: str,
+        group: str,
+        lag: int | None,
+        trimmed_undelivered: int | None = None,
+    ) -> None:
+        self._trimmed_unread_detected += 1
+        gate = getattr(self, "_trim_log_gate", None)
+        if gate is None:
+            from aitos.logging_setup import IntervalLogGate
+
+            gate = IntervalLogGate(30.0)
+            self._trim_log_gate = gate
+        allowed, suppressed = gate.allow(stream_key)
+        if allowed:
+            logger.warning(
+                "unread stream entries were trimmed before delivery",
+                extra={
+                    "aitos_extra": {
+                        "stream": stream_key,
+                        "group": group,
+                        "lag": lag,
+                        "trimmed_undelivered": trimmed_undelivered,
+                        "suppressed_since_last": suppressed,
+                    }
+                },
+            )
+
+    async def _safe_xinfo_stream(self, stream_key: str) -> dict[Any, Any] | None:
+        fn = getattr(self._redis, "xinfo_stream", None)
+        if not callable(fn):
+            return None
+        try:
+            return await fn(stream_key)
+        except (AttributeError, NotImplementedError):
+            return None
+
     async def queue_lag_seconds(self, *, max_groups: int = 8) -> float | None:
         """Return the oldest observable unread/pending age across active groups.
 
@@ -429,7 +509,18 @@ class EventBus(AITOSModule):
                 last_id = group_info.get(
                     "last-delivered-id", group_info.get(b"last-delivered-id")
                 )
-                if (lag is None or int(lag) > 0) and last_id is not None:
+                lag_int = int(lag) if lag is not None else None
+                stream_info = await self._safe_xinfo_stream(stream_key)
+                trimmed_undelivered = _trimmed_undelivered_count(
+                    group_info, lag_int, _stream_entries_added(stream_info)
+                )
+                if trimmed_undelivered is not None and trimmed_undelivered > 0:
+                    self._note_trimmed_unread(
+                        stream_key, group, lag_int, trimmed_undelivered
+                    )
+                    self._queue_lag_cache[max_groups] = (time.monotonic(), None)
+                    return None
+                if (lag_int is None or lag_int > 0) and last_id is not None:
                     last_id_text = (
                         last_id.decode() if isinstance(last_id, bytes) else str(last_id)
                     )
@@ -445,29 +536,10 @@ class EventBus(AITOSModule):
                         )
                         event_time_ms = int(entry_id_text.split("-", 1)[0])
                         max_age_ms = max(max_age_ms, now_ms - event_time_ms)
-                    elif lag is not None and int(lag) > 0:
+                    elif lag_int is not None and lag_int > 0:
                         # Unread entries are gone from the capped stream.
                         # Report unknown instead of a healthy zero backlog.
-                        self._trimmed_unread_detected += 1
-                        gate = getattr(self, "_trim_log_gate", None)
-                        if gate is None:
-                            from aitos.logging_setup import IntervalLogGate
-
-                            gate = IntervalLogGate(30.0)
-                            self._trim_log_gate = gate
-                        allowed, suppressed = gate.allow(stream_key)
-                        if allowed:
-                            logger.warning(
-                                "unread stream entries were trimmed before delivery",
-                                extra={
-                                    "aitos_extra": {
-                                        "stream": stream_key,
-                                        "group": group,
-                                        "lag": int(lag),
-                                        "suppressed_since_last": suppressed,
-                                    }
-                                },
-                            )
+                        self._note_trimmed_unread(stream_key, group, lag_int)
                         self._queue_lag_cache[max_groups] = (time.monotonic(), None)
                         return None
 
@@ -579,7 +651,25 @@ class EventBus(AITOSModule):
                         oldest_available_ms,
                         now_ms - _stream_id_ms(first_id_text),
                     )
-                if lag is not None and int(lag) > 0 and last_id is not None:
+                lag_int = int(lag) if lag is not None else None
+                stream_info = await self._safe_xinfo_stream(stream_key)
+                trimmed_undelivered = _trimmed_undelivered_count(
+                    group_info, lag_int, _stream_entries_added(stream_info)
+                )
+                trimmed_detected = bool(
+                    trimmed_undelivered is not None and trimmed_undelivered > 0
+                )
+                if trimmed_detected:
+                    # entries-added - entries-read exceeds retained lag:
+                    # undelivered entries were discarded before delivery even
+                    # though unread backlog remains after the cursor.
+                    self._note_trimmed_unread(
+                        stream_key, group, lag_int, trimmed_undelivered
+                    )
+                    trimmed_ahead_groups += 1
+                    if stream_key not in trimmed_streams:
+                        trimmed_streams.append(stream_key)
+                if lag_int is not None and lag_int > 0 and last_id is not None:
                     last_id_text = _stream_id_text(last_id)
                     unread = await self._redis.xrange(
                         stream_key, min=f"({last_id_text}", max="+", count=1
@@ -587,17 +677,18 @@ class EventBus(AITOSModule):
                     if unread:
                         # A first available ID newer than the group cursor is
                         # normal when unread backlog remains. It is not evidence
-                        # of trimming; use this unread query to distinguish it.
+                        # of trimming; use the entries-added/read counters above
+                        # (or the empty-unread fallback below) to distinguish it.
                         entry_id_text = _stream_id_text(unread[0][0])
                         oldest_unread_ms = max(
                             oldest_unread_ms,
                             now_ms - _stream_id_ms(entry_id_text),
                         )
-                    else:
+                    elif not trimmed_detected:
                         # Redis reports unread entries but none remain after
                         # the cursor: capped retention discarded undelivered
                         # data. Only this condition is positive trim evidence.
-                        self._trimmed_unread_detected += 1
+                        self._note_trimmed_unread(stream_key, group, lag_int)
                         trimmed_ahead_groups += 1
                         if stream_key not in trimmed_streams:
                             trimmed_streams.append(stream_key)
