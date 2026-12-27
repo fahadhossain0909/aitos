@@ -197,3 +197,38 @@ def test_live_trade_analytics_reconciliation_is_interval_gated():
     instance._process_live_trade_analytics(work)
     assert counts["labels"] == 2
     assert counts["markouts"] == 2
+
+
+def test_candidate_markout_reconciliation_deduplicates_ledger_lookups():
+    instance = scanner_module.OpportunityScanner.__new__(
+        scanner_module.OpportunityScanner
+    )
+    instance._candidate_outcomes = SimpleNamespace(
+        completed_markouts=lambda **_: [
+            {
+                "attribution_id": "cand-1",
+                "candidate_id": "cand-1",
+                "signed_return_pct": 1.25,
+                "observed_at": 1901.0,
+                "price": 101.25,
+                "mae_pct": 0.1,
+                "mfe_pct": 1.4,
+                "reason": "risk_gate",
+                "symbol": "BTCUSDT",
+            }
+        ]
+    )
+    lookups = []
+
+    class Ledger:
+        def list_decisions(self, **kwargs):
+            lookups.append(kwargs["entity_id"])
+            return []
+
+        def resolve_entity(self, entity_id, **_kwargs):
+            return 1
+
+    instance._decision_outcome_ledger = Ledger()
+    assert instance._reconcile_candidate_markouts() == 1
+    assert instance._reconcile_candidate_markouts() == 0
+    assert lookups == ["cand-1:MARKOUT:900"]

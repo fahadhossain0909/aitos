@@ -3414,15 +3414,31 @@ class OpportunityScanner(AITOSModule):
     def _reconcile_candidate_markouts(self) -> int:
         """Resolve rejected-candidate decisions from the final 15-minute markout."""
         resolved = 0
+        seen = getattr(self, "_reconciled_markout_ids", None)
+        if seen is None:
+            from collections import OrderedDict
+
+            seen = OrderedDict()
+            self._reconciled_markout_ids = seen
         for markout in self._candidate_outcomes.completed_markouts(horizon_seconds=900):
             attribution_id = str(markout.get("attribution_id") or "")
             if not attribution_id:
                 continue
             markout_entity_id = f"{attribution_id}:MARKOUT:900"
+            # completed_markouts() returns the full 900s window on every pass;
+            # re-querying the decision ledger for already-reconciled IDs
+            # dominated scanner worker CPU. Outcomes are durable, so a
+            # successfully handled ID never needs another ledger lookup.
+            if markout_entity_id in seen:
+                continue
             existing = self._decision_outcome_ledger.list_decisions(
                 entity_id=markout_entity_id
             )
             if any(row.get("outcome_value") is not None for row in existing):
+                seen[markout_entity_id] = None
+                seen.move_to_end(markout_entity_id)
+                while len(seen) > 10_000:
+                    seen.popitem(last=False)
                 continue
             observed_at = datetime.fromtimestamp(
                 float(markout["observed_at"]), tz=timezone.utc
@@ -3444,6 +3460,10 @@ class OpportunityScanner(AITOSModule):
                     candidate_id=str(markout.get("candidate_id") or attribution_id),
                     outcome_provenance="COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
                 )
+                seen[markout_entity_id] = None
+                seen.move_to_end(markout_entity_id)
+                while len(seen) > 10_000:
+                    seen.popitem(last=False)
             except Exception:
                 logger.exception(
                     "rejected-candidate outcome reconciliation failed",
