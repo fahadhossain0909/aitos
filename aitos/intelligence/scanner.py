@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 import uuid
 from collections import deque
@@ -1011,8 +1012,22 @@ class OpportunityScanner(AITOSModule):
         symbol, event, price, timestamp = work_item
         self._financial_ml.ingest_market_event(symbol, event)
         self._financial_ml.observe_price(symbol, price, timestamp)
-        self._reconcile_financial_ml_labels()
         self._candidate_outcomes.update_price(symbol, price, timestamp)
+        # Reconciliation scans the SQLite decision ledger and is idempotent.
+        # Running it on every trade event saturated the shared worker thread
+        # pool and global consumer semaphore; gate it to a bounded interval
+        # while keeping per-event price/feature ingestion unchanged.
+        gate = getattr(self, "_financial_ml_reconcile_gate", None)
+        if gate is None:
+            gate = threading.Lock()
+            self._financial_ml_reconcile_gate = gate
+            self._financial_ml_last_reconcile_at = 0.0
+        now = time.monotonic()
+        with gate:
+            if now - self._financial_ml_last_reconcile_at < 5.0:
+                return
+            self._financial_ml_last_reconcile_at = now
+        self._reconcile_financial_ml_labels()
         self._reconcile_candidate_markouts()
 
     async def _handle_financial_ml_market_event(self, event: Any) -> None:

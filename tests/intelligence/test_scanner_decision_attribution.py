@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import time
+from types import SimpleNamespace
+
 import pytest
 
 from aitos.intelligence import scanner as scanner_module
@@ -157,3 +160,40 @@ def test_rejected_candidate_markout_has_separate_horizon_entity():
     assert resolved["outcome_provenance"] == (
         "COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT"
     )
+
+
+def test_live_trade_analytics_reconciliation_is_interval_gated():
+    """Per-event ingestion runs every trade; ledger reconciliation is throttled."""
+    instance = scanner_module.OpportunityScanner.__new__(
+        scanner_module.OpportunityScanner
+    )
+    counts = {"ingest": 0, "price": 0, "update": 0, "labels": 0, "markouts": 0}
+    instance._financial_ml = SimpleNamespace(
+        ingest_market_event=lambda *_: counts.__setitem__(
+            "ingest", counts["ingest"] + 1
+        ),
+        observe_price=lambda *_: counts.__setitem__("price", counts["price"] + 1),
+    )
+    instance._candidate_outcomes = SimpleNamespace(
+        update_price=lambda *_: counts.__setitem__("update", counts["update"] + 1)
+    )
+    instance._reconcile_financial_ml_labels = lambda: counts.__setitem__(
+        "labels", counts["labels"] + 1
+    )
+    instance._reconcile_candidate_markouts = lambda: counts.__setitem__(
+        "markouts", counts["markouts"] + 1
+    )
+    work = ("BTCUSDT", object(), 100.0, time.time())
+    for _ in range(10):
+        instance._process_live_trade_analytics(work)
+
+    assert counts["ingest"] == 10
+    assert counts["price"] == 10
+    assert counts["update"] == 10
+    assert counts["labels"] == 1
+    assert counts["markouts"] == 1
+
+    instance._financial_ml_last_reconcile_at = time.monotonic() - 6.0
+    instance._process_live_trade_analytics(work)
+    assert counts["labels"] == 2
+    assert counts["markouts"] == 2
