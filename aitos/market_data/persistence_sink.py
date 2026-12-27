@@ -442,6 +442,7 @@ class CanonicalMarketDataPersistenceSink:
     async def _persist_batch(self, events: list[MarketEvent]) -> None:
         if self._repository is None or not events:
             return
+        batch_started = time.perf_counter()
         grouped: dict[MarketEventType, list[MarketEvent]] = defaultdict(list)
         for event in events:
             grouped[event.event_type].append(event)
@@ -563,8 +564,12 @@ class CanonicalMarketDataPersistenceSink:
             )
             from aitos.forensics.data_flow_schema import PipelineStage
 
+            # Stage latency measures the actual durable batch write, not the
+            # age of an event replayed from a Redis backlog (which could be
+            # hours old and previously inflated p95 to ~68,000,000 ms).
+            write_latency_ms = max(0.0, (time.perf_counter() - batch_started) * 1000.0)
             for event in events:
-                latency_ms = max(
+                event_age_ms = max(
                     0.0,
                     (datetime.now(timezone.utc) - event.ingest_time).total_seconds()
                     * 1000.0,
@@ -572,14 +577,14 @@ class CanonicalMarketDataPersistenceSink:
                 record_output(
                     PipelineStage.PERSISTENCE.value,
                     symbol=event.symbol,
-                    latency_ms=latency_ms,
+                    latency_ms=write_latency_ms,
                 )
                 note_trace(
                     trace_id=event.trace_id,
                     stage=PipelineStage.PERSISTENCE.value,
                     symbol=event.symbol,
                     event_id=event.event_id,
-                    latency_ms=latency_ms,
+                    latency_ms=event_age_ms,
                     extra={"phase": "persisted", "event_type": event.event_type.value},
                 )
             # Queue depth is a batch-level gauge; recording it once avoids a

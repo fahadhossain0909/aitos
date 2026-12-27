@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -634,3 +635,24 @@ async def test_persistence_retries_reuse_stable_per_table_idempotency_keys():
     assert {name for name, _ in first_attempt} == {"canonical", "trades"}
     assert all(token and token.startswith("aitos:") for _, token in first_attempt)
     assert len({token for _, token in first_attempt}) == 2
+
+
+@pytest.mark.asyncio
+async def test_persistence_stage_latency_ignores_replayed_event_age():
+    from datetime import timedelta
+
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+
+    repo = FakeRepository()
+    sink = make_sink(repo)
+    stale = trade_event(800)
+    stale = replace(
+        stale,
+        ingest_time=stale.ingest_time - timedelta(hours=10),
+        symbol="REPLAYAGEUSDT",
+    )
+    await sink._persist_batch([stale])
+    snapshot = get_data_flow_registry().snapshot_stage("persistence", "REPLAYAGEUSDT")
+    assert snapshot.latency_sample_count >= 1
+    assert snapshot.latency_max_ms is not None
+    assert snapshot.latency_max_ms < 5_000
