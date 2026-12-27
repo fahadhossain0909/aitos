@@ -69,10 +69,7 @@ def _process_consumer_semaphores(
     semaphores = getattr(loop, "_aitos_consumer_semaphores", None)
     if semaphores is None:
         total = consumer_concurrency()
-        # Durable ACK-after-persistence handlers can have max_in_flight=8 per
-        # subscription across several streams; reserve half the budget so
-        # critical work does not queue behind optional analytics consumers.
-        reserved = max(1, total // 2)
+        reserved = max(1, total // 4)
         semaphores = {
             "global": asyncio.Semaphore(total),
             "critical": asyncio.Semaphore(reserved),
