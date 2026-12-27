@@ -132,7 +132,14 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
             self._consumed_events += 1
             self._last_consumed_at = datetime.now(timezone.utc).isoformat()
             try:
-                event = self._event_from_wire(fields)
+                # Prefer the shared bounded decode cache when the bus provides
+                # it; falling back to raw Event.from_wire silently defeated the
+                # cache for the ordered-concurrency consumer loop.
+                shared_decode = getattr(self, "_decode_stream_event", None)
+                if callable(shared_decode):
+                    event = shared_decode(stream_key, entry_id, fields)
+                else:
+                    event = self._event_from_wire(fields)
             except AttributeError:
                 from aitos.core.contracts import Event
 

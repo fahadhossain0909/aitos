@@ -73,13 +73,20 @@ class DecisionOutcomeLedger:
                 "ON decision_outcomes(symbol, side, decision_type, decision_at)"
             )
 
+    # WAL mode is persisted in the SQLite file header; re-issuing
+    # PRAGMA journal_mode=WAL on every short-lived connection takes a write
+    # lock and showed up as ~15% of worker CPU in a 20s py-spy profile.
+    _WAL_INITIALIZED: set[str] = set()
+
     def _connect(self):
         connection = sqlite3.connect(
             self.database_path, timeout=self.busy_timeout_ms / 1000
         )
         connection.row_factory = sqlite3.Row
         connection.execute(f"PRAGMA busy_timeout={self.busy_timeout_ms}")
-        connection.execute("PRAGMA journal_mode=WAL")
+        if self.database_path not in self._WAL_INITIALIZED:
+            connection.execute("PRAGMA journal_mode=WAL")
+            self._WAL_INITIALIZED.add(self.database_path)
         return connection
 
     def record_decision(

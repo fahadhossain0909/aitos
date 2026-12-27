@@ -317,3 +317,30 @@ def test_shared_decode_cache_measures_copy_cost_and_isolates_handler_payloads():
     assert bus._decoded_event_cache_misses == 1
     assert len(bus._decoded_event_decode_samples_ms) == 1
     assert len(bus._decoded_event_copy_samples_ms) == 2
+
+
+@pytest.mark.asyncio
+async def test_ordered_concurrency_loop_uses_shared_decode_cache():
+    install_eventbus_consumer_concurrency(EventBus)
+    bus = EventBus(redis_client=AsyncMock())
+    event = Event(
+        topic="market.trade.BTCUSDT",
+        payload={"symbol": "BTCUSDT", "nested": {"levels": [1, 2]}},
+        source_module="ordered-concurrency-cache-test",
+    )
+    fields = event.to_wire()
+    seen: list[Event] = []
+
+    async def handler(decoded: Event) -> None:
+        seen.append(decoded)
+
+    for group in ("group-a", "group-b"):
+        await bus._process_message(
+            "stream:market.trade.BTCUSDT", "1700000000001-0", fields, group, handler
+        )
+
+    assert len(seen) == 2
+    seen[0].payload["nested"]["levels"].append(99)
+    assert seen[1].payload["nested"]["levels"] == [1, 2]
+    assert bus._decoded_event_cache_hits == 1
+    assert bus._decoded_event_cache_misses == 1
