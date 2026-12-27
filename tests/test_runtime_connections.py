@@ -530,10 +530,13 @@ def test_live_oms_dsn_accepts_postgres_database_url_compatibility_fallback():
         {},
         {"DATABASE_URL": "sqlite:////tmp/aitos.sqlite3"},
         {"AITOS_POSTGRES_OMS_DSN": "mysql://db/aitos"},
+        {"AITOS_POSTGRES_OMS_DSN": "postgresql://oms:secret@db:5432"},
+        {"AITOS_POSTGRES_OMS_DSN": "postgresql://"},
+        {"AITOS_POSTGRES_OMS_DSN": "postgresql://oms:secret@db:5432/aitos db"},
     ],
 )
 def test_live_oms_dsn_rejects_missing_or_non_postgres_urls(environment):
     from aitos.config.settings import resolve_postgres_oms_dsn
 
-    with pytest.raises(ValueError, match="PostgreSQL DSN"):
+    with pytest.raises(ValueError, match="PostgreSQL"):
         resolve_postgres_oms_dsn(environment)

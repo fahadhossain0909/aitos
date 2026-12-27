@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from typing import Literal
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
@@ -190,6 +191,12 @@ def resolve_postgres_oms_dsn(environ: dict[str, str] | None = None) -> str:
             "live trading requires AITOS_POSTGRES_OMS_DSN to be a PostgreSQL "
             "DSN (postgres:// or postgresql://); SQLite DATABASE_URL is not "
             "valid for the canonical OMS"
+        )
+    parsed = urlparse(dsn)
+    if not parsed.path.lstrip("/") or any(ch.isspace() for ch in dsn):
+        raise ValueError(
+            "live trading requires AITOS_POSTGRES_OMS_DSN to name a PostgreSQL "
+            "database and contain no whitespace"
         )
     return dsn
 
