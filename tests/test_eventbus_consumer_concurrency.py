@@ -10,6 +10,7 @@ import pytest
 from aitos.core.contracts import Event
 from aitos.eventbus.consumer_concurrency import (
     _bounded_read_count,
+    _process_consumer_semaphores,
     install_eventbus_consumer_concurrency,
     record_persistence_wait,
 )
@@ -317,6 +318,16 @@ def test_shared_decode_cache_measures_copy_cost_and_isolates_handler_payloads():
     assert bus._decoded_event_cache_misses == 1
     assert len(bus._decoded_event_decode_samples_ms) == 1
     assert len(bus._decoded_event_copy_samples_ms) == 2
+
+
+@pytest.mark.asyncio
+async def test_critical_consumer_class_reserves_half_of_global_budget():
+    critical, global_sem = _process_consumer_semaphores("critical")
+    default, _ = _process_consumer_semaphores("default")
+    assert critical is not global_sem
+    assert critical is not default
+    assert critical._value >= global_sem._value // 2
+    assert default._value >= 1
 
 
 @pytest.mark.asyncio
