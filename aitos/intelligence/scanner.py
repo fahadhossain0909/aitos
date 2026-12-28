@@ -862,7 +862,12 @@ class OpportunityScanner(AITOSModule):
         """Compute SQLite/aggregation-heavy health fields off the event loop."""
         return {
             "candidate_rotation": self._candidate_rotation.snapshot(),
-            "candidate_outcomes": self._candidate_outcomes.snapshot(),
+            # Full world-intelligence markout attribution parses up to 5,000
+            # JSON feature blobs. It is an observational report, not a health
+            # invariant; do not contend with the live markout reconciler here.
+            "candidate_outcomes": self._candidate_outcomes.snapshot(
+                include_world_intelligence_attribution=False
+            ),
             "decision_outcome_ledger": self._decision_outcome_ledger.snapshot(),
             "financial_ml": self._financial_ml.snapshot(),
             "directional_funnel": self._directional_funnel.snapshot(),
@@ -3463,9 +3468,15 @@ class OpportunityScanner(AITOSModule):
 
             seen = OrderedDict()
             self._reconciled_markout_ids = seen
-        for markout in self._candidate_outcomes.completed_markouts(horizon_seconds=900):
+        cursor = getattr(self, "_reconciled_markout_cursor", None)
+        for markout in self._candidate_outcomes.completed_markouts(
+            horizon_seconds=900, after_rowid=cursor
+        ):
+            cursor_id = markout.get("cursor_id")
             attribution_id = str(markout.get("attribution_id") or "")
             if not attribution_id:
+                if cursor_id is not None:
+                    self._reconciled_markout_cursor = int(cursor_id)
                 continue
             markout_entity_id = f"{attribution_id}:MARKOUT:900"
             # completed_markouts() returns the full 900s window on every pass;
@@ -3473,6 +3484,8 @@ class OpportunityScanner(AITOSModule):
             # dominated scanner worker CPU. Outcomes are durable, so a
             # successfully handled ID never needs another ledger lookup.
             if markout_entity_id in seen:
+                if cursor_id is not None:
+                    self._reconciled_markout_cursor = int(cursor_id)
                 continue
             existing = self._decision_outcome_ledger.list_decisions(
                 entity_id=markout_entity_id
@@ -3482,6 +3495,8 @@ class OpportunityScanner(AITOSModule):
                 seen.move_to_end(markout_entity_id)
                 while len(seen) > 10_000:
                     seen.popitem(last=False)
+                if cursor_id is not None:
+                    self._reconciled_markout_cursor = int(cursor_id)
                 continue
             observed_at = datetime.fromtimestamp(
                 float(markout["observed_at"]), tz=timezone.utc
@@ -3529,6 +3544,8 @@ class OpportunityScanner(AITOSModule):
                 seen.move_to_end(markout_entity_id)
                 while len(seen) > 10_000:
                     seen.popitem(last=False)
+                if cursor_id is not None:
+                    self._reconciled_markout_cursor = int(cursor_id)
             except Exception:
                 logger.exception(
                     "rejected-candidate outcome reconciliation failed",
