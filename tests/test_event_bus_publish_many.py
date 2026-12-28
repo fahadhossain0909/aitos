@@ -374,11 +374,13 @@ async def test_local_dispatch_runs_independent_symbols_concurrently_and_orders_e
             eth_started.set()
 
     market_bus.set_local_dispatcher(local_dispatch)
-    await market_bus.publish_many([
-        _market_event("BTCUSDT", "btc-1"),
-        _market_event("BTCUSDT", "btc-2"),
-        _market_event("ETHUSDT", "eth-1"),
-    ])
+    await market_bus.publish_many(
+        [
+            _market_event("BTCUSDT", "btc-1"),
+            _market_event("BTCUSDT", "btc-2"),
+            _market_event("ETHUSDT", "eth-1"),
+        ]
+    )
     await asyncio.wait_for(btc_first_started.wait(), timeout=0.5)
     await asyncio.wait_for(eth_started.wait(), timeout=0.5)
     assert not btc_second_started.is_set()
