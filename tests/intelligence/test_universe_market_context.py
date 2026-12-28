@@ -64,6 +64,50 @@ async def test_all_market_tickers_are_compacted_and_ranked_without_candles():
     assert service.health_snapshot()["memory_symbols"] == 3
 
 
+@pytest.mark.asyncio
+async def test_all_market_ticker_batch_normalizes_usdm_rows_and_flushes_once():
+    redis = FakeRedis()
+    service = UniverseMarketContext(redis)
+    now = datetime.now(timezone.utc)
+    timestamp_ms = int(now.timestamp() * 1000)
+    items = [
+        {
+            "s": "BTCUSDT",
+            "st": 1,
+            "E": timestamp_ms,
+            "c": "100",
+            "P": "2",
+            "q": "1000000",
+            "n": "100",
+            "h": "105",
+            "l": "95",
+            "b": "99.9",
+            "a": "100.1",
+        },
+        {
+            "s": "ETHUSDT",
+            "st": 1,
+            "E": timestamp_ms,
+            "c": "200",
+            "P": "3",
+            "q": "500000",
+            "n": "80",
+            "h": "210",
+            "l": "190",
+        },
+        {"s": "BTCUSD_PERP", "st": 2, "E": timestamp_ms, "c": "100"},
+        {"s": "BADUSDT", "st": 1, "E": timestamp_ms, "c": "0"},
+    ]
+
+    await service.on_ticker_snapshot_batch(items)
+
+    snapshot = await service.snapshot()
+    assert {row["symbol"] for row in snapshot} == {"BTCUSDT", "ETHUSDT"}
+    assert service.health_snapshot()["ticker_events"] == 2
+    assert set(redis.data) == {"BTCUSDT", "ETHUSDT"}
+    assert redis.expire_calls == 1
+
+
 def test_universe_score_is_bounded_and_finite():
     score = UniverseMarketContext.score(
         {
