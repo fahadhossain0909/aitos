@@ -870,17 +870,23 @@ class OpportunityScanner(AITOSModule):
         }
 
     async def _cached_expensive_health_snapshots(self) -> dict[str, Any]:
-        # Offloading Python aggregation to a thread does not bypass the GIL
-        # and adds contention under load; cache the aggregates synchronously
-        # instead (15s matches HealthServer's cached snapshot horizon).
+        # SQLite reads/aggregations and markout lineage joins can take seconds
+        # once the decision ledger grows. Never run them on the market-data
+        # event loop: refresh a single cached snapshot in the default bounded
+        # executor, and serialize concurrent refresh requests behind one lock.
         ttl = 15.0
-        now = time.monotonic()
-        cached = getattr(self, "_expensive_health_cache", None)
-        if cached is not None and now - cached[0] < ttl:
-            return cached[1]
-        value = self._expensive_health_snapshots()
-        self._expensive_health_cache = (now, value)
-        return value
+        lock = getattr(self, "_expensive_health_cache_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._expensive_health_cache_lock = lock
+        async with lock:
+            now = time.monotonic()
+            cached = getattr(self, "_expensive_health_cache", None)
+            if cached is not None and now - cached[0] < ttl:
+                return cached[1]
+            value = await asyncio.to_thread(self._expensive_health_snapshots)
+            self._expensive_health_cache = (time.monotonic(), value)
+            return value
 
     async def health_check(self) -> HealthStatus:
         now = datetime.now(timezone.utc)
