@@ -870,12 +870,15 @@ class OpportunityScanner(AITOSModule):
         }
 
     async def _cached_expensive_health_snapshots(self) -> dict[str, Any]:
-        ttl = 3.0
+        # Offloading Python aggregation to a thread does not bypass the GIL
+        # and adds contention under load; cache the aggregates synchronously
+        # instead (15s matches HealthServer's cached snapshot horizon).
+        ttl = 15.0
         now = time.monotonic()
         cached = getattr(self, "_expensive_health_cache", None)
         if cached is not None and now - cached[0] < ttl:
             return cached[1]
-        value = await asyncio.to_thread(self._expensive_health_snapshots)
+        value = self._expensive_health_snapshots()
         self._expensive_health_cache = (now, value)
         return value
 
