@@ -136,27 +136,50 @@ class _ManagedFundingEventStream:
 class BinanceAuxiliaryMarketDataAdapter(BinanceCanonicalMarketDataAdapter):
     """Real producers for ticker/funding/liquidation and REST-polled OI/instruments."""
 
-    async def stream_all_tickers(self) -> AsyncIterator[MarketEvent]:
-        """Consume Binance's single all-market ticker stream."""
+    async def stream_all_ticker_snapshots(
+        self,
+    ) -> AsyncIterator[list[dict[str, Any]]]:
+        """Yield each raw all-market ticker frame as one batch.
+
+        The universe context consumes every symbol, but only a small rotating
+        allowlist is published to Redis. Keeping the frame batched avoids
+        scheduling one coroutine per symbol on the live event loop.
+        """
         async for data, _name in self.exchange._raw_stream(
             ["!ticker@arr"], emit_reconnect=True
         ):
             items = data if isinstance(data, list) else [data]
+            batch = [item for item in items if isinstance(item, dict)]
+            if batch:
+                yield batch
+
+    def ticker_event_from_snapshot(
+        self, item: dict[str, Any]
+    ) -> MarketEvent | None:
+        """Convert one USD-M ticker snapshot only when durable fan-out needs it."""
+        if not isinstance(item, dict):
+            return None
+        try:
+            if int(item.get("st", 1)) != 1:
+                return None
+        except (TypeError, ValueError):
+            return None
+        symbol = str(item.get("s", "")).upper()
+        if not symbol:
+            return None
+        try:
+            event_time = _dt(item.get("E"))
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return _event(MarketEventType.TICKER, symbol, dict(item), event_time)
+
+    async def stream_all_tickers(self) -> AsyncIterator[MarketEvent]:
+        """Compatibility stream that expands batched all-market snapshots."""
+        async for items in self.stream_all_ticker_snapshots():
             for item in items:
-                if not isinstance(item, dict):
-                    continue
-                # Binance merges UM+CM instruments on this stream; keep
-                # the USD-M runtime scoped to UM contracts.
-                try:
-                    if int(item.get("st", 1)) != 1:
-                        continue
-                except (TypeError, ValueError):
-                    continue
-                symbol = str(item.get("s", "")).upper()
-                if symbol:
-                    yield _event(
-                        MarketEventType.TICKER, symbol, dict(item), _dt(item.get("E"))
-                    )
+                event = self.ticker_event_from_snapshot(item)
+                if event is not None:
+                    yield event
 
     async def stream_tickers(self, symbols: list[str]) -> AsyncIterator[MarketEvent]:
         bounded = (await self._valid_symbols(symbols))[:TOP_SYMBOL_LIMIT]
