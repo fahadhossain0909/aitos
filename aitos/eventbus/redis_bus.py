@@ -12,7 +12,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
-from aitos.core.immutable import freeze_value
 from aitos.core.contracts import (
     AITOSModule,
     Event,
@@ -22,6 +21,7 @@ from aitos.core.contracts import (
     ModuleStatus,
 )
 from aitos.core.exceptions import EventSchemaValidationError, ModuleNotInitializedError
+from aitos.core.immutable import freeze_value
 from aitos.logging_setup import get_logger
 
 logger = get_logger("aitos.eventbus")
