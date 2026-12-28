@@ -247,7 +247,7 @@ async def test_try_connect_neo4j_driver_import_runs_in_worker_thread(monkeypatch
 
     def load_driver_factory():
         import_thread_ids.append(threading.get_ident())
-        return SimpleNamespace(driver=lambda _uri, _auth: driver)
+        return SimpleNamespace(driver=lambda _uri, auth: driver)
 
     monkeypatch.setattr(
         runtime_connections,
