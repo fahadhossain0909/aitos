@@ -3529,9 +3529,7 @@ class OpportunityScanner(AITOSModule):
                 # markout so they are counterfactually evaluated rather than
                 # left permanently unresolved, but never overwrite an entity
                 # already resolved by a Financial-ML barrier label.
-                gate_total, gate_resolved = outcome_states.get(
-                    attribution_id, (0, 0)
-                )
+                gate_total, gate_resolved = outcome_states.get(attribution_id, (0, 0))
                 if gate_total > 0 and gate_resolved == 0:
                     self._decision_outcome_ledger.resolve_entity(
                         attribution_id,
