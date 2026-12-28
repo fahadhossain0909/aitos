@@ -9,6 +9,7 @@ from typing import Any
 from aitos.config.settings import get_settings
 from aitos.intelligence.historical_market_intelligence import HistoricalEvidenceStore
 from aitos.intelligence.universe_market_context import UniverseMarketContext
+from aitos.intelligence.scanner_cpu import get_scanner_cpu_executor
 from aitos.logging_setup import get_logger
 from aitos.market_data.auxiliary_runtime import BinanceAuxiliaryMarketDataRuntime
 from aitos.market_data.binance_adapter import BinanceCanonicalMarketDataAdapter
@@ -331,7 +332,8 @@ class DataIngestionService(_LegacyDataIngestionService):
         if self._canonical_runtime is not None:
             if self._universe_market_context is None:
                 self._universe_market_context = UniverseMarketContext(
-                    getattr(self._event_bus, "_redis", None)
+                    getattr(self._event_bus, "_redis", None),
+                    executor=get_scanner_cpu_executor(),
                 )
             # The universe context is hot state, not history: feed it
             # in-process from the all-market ticker frame instead of making
