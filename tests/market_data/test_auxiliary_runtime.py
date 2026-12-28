@@ -139,6 +139,59 @@ def _ticker_event(symbol):
     )
 
 
+class _BatchTickerAdapter(_NeverEndingAdapter):
+    def __init__(self, snapshots):
+        self.snapshots = list(snapshots)
+
+    def stream_all_ticker_snapshots(self):
+        async def _gen():
+            yield self.snapshots
+            while True:
+                await asyncio.sleep(10)
+
+        return _gen()
+
+    def ticker_event_from_snapshot(self, item):
+        return _ticker_event(item["s"])
+
+
+@pytest.mark.asyncio
+async def test_batched_ticker_snapshot_updates_full_universe_and_fans_out_allowlist():
+    adapter = _BatchTickerAdapter(
+        [
+            {"s": "BTCUSDT", "st": 1},
+            {"s": "ETHUSDT", "st": 1},
+        ]
+    )
+    published = []
+    gateway = MarketDataGateway(
+        "binance", "usd_m_futures", lambda event: _record(published, event)
+    )
+    runtime = BinanceAuxiliaryMarketDataRuntime(adapter, gateway, ["BTCUSDT"])
+    batches = []
+
+    async def on_batch(items):
+        batches.append([item["s"] for item in items])
+
+    runtime.set_ticker_snapshot_batch_handler(on_batch)
+    runtime.set_ticker_publish_symbols(["BTCUSDT"])
+
+    await runtime.start()
+    try:
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if batches and published:
+                break
+        assert batches == [["BTCUSDT", "ETHUSDT"]]
+        assert [event.symbol for event in published] == ["BTCUSDT"]
+        routing = runtime.snapshot()["ticker_routing"]
+        assert routing["snapshot_events"] == 2
+        assert routing["skipped_publish"] == 1
+        assert routing["handler_errors"] == 0
+    finally:
+        await runtime.stop()
+
+
 @pytest.mark.asyncio
 async def test_ticker_snapshot_handler_bypasses_gateway_for_untracked_symbols():
     adapter = _TickerAdapter([_ticker_event("BTCUSDT"), _ticker_event("ETHUSDT")])
