@@ -250,26 +250,27 @@ class DecisionOutcomeLedger:
             raise ValueError("entity_ids must contain non-empty strings")
         if not normalized:
             return {}
-        placeholders = ",".join("?" for _ in normalized)
+        states: dict[str, tuple[int, int]] = {}
         with self._connect() as connection:
-            rows = connection.execute(
-                f"""
-                SELECT entity_id, COUNT(*) AS total_count,
-                       SUM(CASE WHEN outcome_value IS NOT NULL THEN 1 ELSE 0 END)
-                           AS resolved_count
-                FROM decision_outcomes
-                WHERE entity_id IN ({placeholders})
-                GROUP BY entity_id
-                """,
-                normalized,
-            ).fetchall()
-        return {
-            str(row["entity_id"]): (
-                int(row["total_count"]),
-                int(row["resolved_count"] or 0),
-            )
-            for row in rows
-        }
+            for entity_id in normalized:
+                row = connection.execute(
+                    """
+                    SELECT COUNT(*) AS total_count,
+                           SUM(
+                               CASE WHEN outcome_value IS NOT NULL THEN 1 ELSE 0 END
+                           ) AS resolved_count
+                    FROM decision_outcomes
+                    WHERE entity_id=?
+                    """,
+                    (entity_id,),
+                ).fetchone()
+                total_count = int(row["total_count"])
+                if total_count:
+                    states[entity_id] = (
+                        total_count,
+                        int(row["resolved_count"] or 0),
+                    )
+        return states
 
     def list_decisions(
         self,
