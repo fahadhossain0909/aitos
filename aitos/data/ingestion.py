@@ -8,8 +8,8 @@ from typing import Any
 
 from aitos.config.settings import get_settings
 from aitos.intelligence.historical_market_intelligence import HistoricalEvidenceStore
-from aitos.intelligence.universe_market_context import UniverseMarketContext
 from aitos.intelligence.scanner_cpu import get_scanner_cpu_executor
+from aitos.intelligence.universe_market_context import UniverseMarketContext
 from aitos.logging_setup import get_logger
 from aitos.market_data.auxiliary_runtime import BinanceAuxiliaryMarketDataRuntime
 from aitos.market_data.binance_adapter import BinanceCanonicalMarketDataAdapter
