@@ -59,6 +59,27 @@ Per-core `mpstat` showed balanced utilization (28-56% busy on each of 6 cores, ~
   sequence-gap REST re-bootstrap and explicit REST-fallback degradation in
   `MarketDataGateway`; golden incremental-vs-batch order-flow test passes.
 
+## Final 5-minute smoke soak (image `aitos:73b8a252`, 2026-12-28T13:55:40Z–14:00:39Z)
+
+Evidence: `/home/aitos/aitos-paper-run-clean/soak-20261228T135540Z.jsonl`.
+
+| Metric | Result |
+| --- | --- |
+| HTTP health probes | 10/10 healthy after deployment window; **0 HTTP 503** (only 1 `000` during container recreation) |
+| Consumer semaphore wait p95 | 0.044–10.7 ms (baseline 960.8 ms) |
+| Publisher total p95 | 158–292 ms (baseline 253.9 ms; improved from prior soak's 390–605 ms) |
+| Event loop p50 / p95 / max | 8.7–41.8 ms / 337–611 ms / 1.17–2.08 s |
+| Scanner | 7 batches, **0 timeouts**, symbol p95 4,292 ms (baseline 5,174 ms / 1 timeout) |
+| Attribution genuinely pending | 289–359 (baseline 1,069) |
+| Redis AOF / persistence errors | `ok` / `0` on every sample |
+| Container restarts / OOM | 0 / 0 during soak |
+
+CI on commit `73b8a252`: 19 completed check runs all SUCCESS (Unit & Integration
+Tests 3.10/3.11/3.12, Security Scan, Lint & Code Quality, Python Formatting,
+isort/no-writes lint, Docker & Compose Validation, Real Redis crash/reclaim,
+PostgreSQL Storage Integration, Three-Store Recovery, Market Data Contracts,
+Backtest, paper-intent, platform contracts) with macOS contract queued.
+
 ## Backup / DR targets
 
 - RPO: Redis ~1 s (`appendfsync everysec`, daily verified backup); ClickHouse/PG/Neo4j per-backup (daily 03:15 UTC).
