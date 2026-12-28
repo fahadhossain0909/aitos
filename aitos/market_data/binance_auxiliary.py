@@ -153,9 +153,7 @@ class BinanceAuxiliaryMarketDataAdapter(BinanceCanonicalMarketDataAdapter):
             if batch:
                 yield batch
 
-    def ticker_event_from_snapshot(
-        self, item: dict[str, Any]
-    ) -> MarketEvent | None:
+    def ticker_event_from_snapshot(self, item: dict[str, Any]) -> MarketEvent | None:
         """Convert one USD-M ticker snapshot only when durable fan-out needs it."""
         if not isinstance(item, dict):
             return None
