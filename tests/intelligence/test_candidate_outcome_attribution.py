@@ -92,6 +92,59 @@ def test_rejected_candidate_records_all_forward_markout_horizons(tmp_path):
     assert all(row["signed_return_pct"] == pytest.approx(1.0) for row in markouts)
 
 
+def test_completed_markouts_support_incremental_rowid_cursor(tmp_path):
+    store = CandidateOutcomeStore(tmp_path / "candidate-outcomes.sqlite3")
+
+    def candidate(symbol, trace_id):
+        return SimpleNamespace(
+            entry_price=100.0,
+            direction=TradeSide.LONG,
+            component_scores={"flow": 8.0},
+            component_availability={"flow": True},
+            regime="trending",
+            rationale=["flow confirmation"],
+            symbol=symbol,
+            composite_score=80.0,
+            trace_id=trace_id,
+        )
+
+    store.record_rejection(candidate("BTCUSDT", "first"), "risk_gate", timestamp=1000)
+    store.update_price("BTCUSDT", 101.0, timestamp=1901)
+    store.record_rejection(candidate("ETHUSDT", "second"), "risk_gate", timestamp=2000)
+    store.update_price("ETHUSDT", 101.0, timestamp=2901)
+
+    first = store.completed_markouts(
+        horizon_seconds=900, after_rowid=0, limit=1
+    )
+    assert len(first) == 1
+    assert first[0]["cursor_id"] > 0
+    second = store.completed_markouts(
+        horizon_seconds=900, after_rowid=first[0]["cursor_id"]
+    )
+    assert len(second) == 1
+    assert second[0]["cursor_id"] > first[0]["cursor_id"]
+    assert second[0]["rejection_id"] != first[0]["rejection_id"]
+    assert store.completed_markouts(
+        horizon_seconds=900, after_rowid=second[0]["cursor_id"]
+    ) == ()
+
+
+def test_health_snapshot_defers_full_world_intelligence_attribution(tmp_path, monkeypatch):
+    store = CandidateOutcomeStore(tmp_path / "candidate-outcomes.sqlite3")
+
+    def fail_if_called(**_kwargs):
+        raise AssertionError("health snapshot must not decode full markout history")
+
+    monkeypatch.setattr(store, "world_intelligence_attribution_report", fail_if_called)
+    snapshot = store.snapshot(include_world_intelligence_attribution=False)
+    assert snapshot["world_intelligence_attribution"]["status"] == (
+        "deferred_from_health_snapshot"
+    )
+    assert snapshot["world_intelligence_attribution"]["interpretation"] == (
+        "observational_not_causal"
+    )
+
+
 def test_world_intelligence_lineage_is_reported_with_counterfactual_markouts(tmp_path):
     store = CandidateOutcomeStore(tmp_path / "candidate-outcomes.sqlite3")
     candidate = SimpleNamespace(
