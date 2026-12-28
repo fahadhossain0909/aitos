@@ -20,6 +20,39 @@ class _Redis:
 
 
 @pytest.mark.asyncio
+async def test_health_tolerates_transient_event_loop_burst_but_detects_stall():
+    import asyncio
+
+    from aitos.eventbus.redis_bus import REDIS_HEALTH_PING_TIMEOUT_SECONDS
+
+    assert REDIS_HEALTH_PING_TIMEOUT_SECONDS >= 2.0
+
+    class _SlowRedis:
+        def __init__(self, delay_seconds: float):
+            self.delay = delay_seconds
+
+        async def ping(self):
+            await asyncio.sleep(self.delay)
+            return True
+
+        async def info(self, section):
+            return {
+                "loading": 0,
+                "aof_enabled": 1,
+                "aof_last_write_status": "ok",
+                "rdb_last_bgsave_status": "ok",
+            }
+
+    healthy = await EventBus(_SlowRedis(0.9)).health_check()
+    assert healthy.status is ModuleStatus.HEALTHY
+
+    unhealthy = await EventBus(
+        _SlowRedis(REDIS_HEALTH_PING_TIMEOUT_SECONDS + 0.5)
+    ).health_check()
+    assert unhealthy.status is ModuleStatus.UNHEALTHY
+
+
+@pytest.mark.asyncio
 async def test_health_degrades_when_rdb_save_is_failing():
     bus = EventBus(
         _Redis(

@@ -52,6 +52,24 @@ def test_staging_soak_preserves_http_503_health_evidence():
     assert "SOAK_HEALTH_BODY" in script
 
 
+def test_paper_run_clean_soak_script_is_valid_and_records_latency_evidence():
+    import subprocess
+
+    script = ROOT / "scripts" / "paper_run_clean_soak.sh"
+    result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    source = script.read_text(encoding="utf-8")
+    for token in (
+        "event_loop_p95_ms",
+        "semaphore_wait_p95_ms",
+        "scanner_timeouts",
+        "pending_attribution",
+        "redis_aof_status",
+        "RestartCount",
+    ):
+        assert token in source
+
+
 def test_audit_shell_helpers_pass_bash_syntax_check():
     import shutil
     import subprocess
