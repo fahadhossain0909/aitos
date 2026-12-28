@@ -365,6 +365,29 @@ async def test_priority_gate_bounds_total_and_preempts_waiting_default(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_priority_gate_releases_slot_when_durable_handler_fails():
+    """Injected persistence failure must not leak a critical consumer slot."""
+    from aitos.eventbus.consumer_concurrency import PriorityConsumerGate
+
+    gate = PriorityConsumerGate(1)
+    with pytest.raises(RuntimeError, match="durable store unavailable"):
+        async with gate.priority(critical=True):
+            assert gate._value == 0
+            raise RuntimeError("durable store unavailable")
+    assert gate._value == 1
+    acquired = False
+
+    async def next_critical() -> None:
+        nonlocal acquired
+        async with gate.priority(critical=True):
+            acquired = True
+
+    await asyncio.wait_for(next_critical(), timeout=0.5)
+    assert acquired
+    assert gate._value == 1
+
+
+@pytest.mark.asyncio
 async def test_priority_gate_allows_default_to_use_full_budget_when_idle():
     from aitos.eventbus.consumer_concurrency import PriorityConsumerGate
 
