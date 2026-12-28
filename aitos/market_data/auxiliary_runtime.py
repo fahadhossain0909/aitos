@@ -37,6 +37,7 @@ class BinanceAuxiliaryMarketDataRuntime:
         # attached it consumes every item in-process, and only symbols that
         # durable Redis consumers actually need are published to the gateway.
         self._ticker_snapshot_handler: Callable | None = None
+        self._ticker_snapshot_batch_handler: Callable | None = None
         self._ticker_publish_anchor_symbols: set[str] = set()
         self._ticker_publish_symbols: set[str] | None = None
         self._ticker_snapshot_events = 0
@@ -46,6 +47,10 @@ class BinanceAuxiliaryMarketDataRuntime:
     def set_ticker_snapshot_handler(self, handler: Callable | None) -> None:
         """Deliver all-market tickers in-process instead of per-event Redis fan-out."""
         self._ticker_snapshot_handler = handler
+
+    def set_ticker_snapshot_batch_handler(self, handler: Callable | None) -> None:
+        """Consume one complete all-market ticker frame in a single callback."""
+        self._ticker_snapshot_batch_handler = handler
 
     def set_ticker_publish_symbols(self, symbols) -> None:
         """Restrict Redis ticker publication to symbols durable consumers need.
@@ -69,7 +74,11 @@ class BinanceAuxiliaryMarketDataRuntime:
         self._drain_tasks = [
             asyncio.create_task(self._drain_loop(), name="market-data-auxiliary-drain")
         ]
-        self._start("ticker", lambda: self.adapter.stream_all_tickers())
+        ticker_batches = getattr(self.adapter, "stream_all_ticker_snapshots", None)
+        if callable(ticker_batches):
+            self._start("ticker", lambda: ticker_batches())
+        else:
+            self._start("ticker", lambda: self.adapter.stream_all_tickers())
         managed_funding = getattr(self.adapter, "stream_funding_managed", None)
         if callable(managed_funding):
 
@@ -136,6 +145,59 @@ class BinanceAuxiliaryMarketDataRuntime:
                 stream = factory().__aiter__()
                 while not self._stopped:
                     event = await stream.__anext__()
+                    if name == "ticker" and isinstance(event, list):
+                        self.gateway.mark_connected()
+                        converter = getattr(
+                            self.adapter, "ticker_event_from_snapshot", None
+                        )
+                        snapshot_handler_ok = False
+                        if self._ticker_snapshot_batch_handler is not None:
+                            try:
+                                await self._ticker_snapshot_batch_handler(event)
+                                snapshot_handler_ok = True
+                            except Exception:
+                                self._ticker_handler_errors += 1
+                        elif self._ticker_snapshot_handler is not None:
+                            try:
+                                for item in event:
+                                    ticker_event = (
+                                        converter(item) if callable(converter) else None
+                                    )
+                                    if ticker_event is not None:
+                                        await self._ticker_snapshot_handler(
+                                            ticker_event
+                                        )
+                                        snapshot_handler_ok = True
+                            except Exception:
+                                self._ticker_handler_errors += 1
+                        valid_tickers = 0
+                        for item in event:
+                            if not isinstance(item, dict):
+                                continue
+                            try:
+                                if int(item.get("st", 1)) != 1:
+                                    continue
+                            except (TypeError, ValueError):
+                                continue
+                            symbol = str(item.get("s", "")).upper()
+                            if not symbol:
+                                continue
+                            valid_tickers += 1
+                            if (
+                                self._ticker_publish_symbols is not None
+                                and symbol not in self._ticker_publish_symbols
+                            ):
+                                self._ticker_skipped_publish += 1
+                                continue
+                            ticker_event = (
+                                converter(item) if callable(converter) else None
+                            )
+                            if ticker_event is not None:
+                                await self.gateway.accept_async(ticker_event)
+                        if snapshot_handler_ok:
+                            self._ticker_snapshot_events += valid_tickers
+                        delay = 1.0
+                        continue
                     if event.source == MarketSource.WEBSOCKET:
                         self.gateway.mark_connected()
                     if name == "ticker" and self._ticker_snapshot_handler is not None:
