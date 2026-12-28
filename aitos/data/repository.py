@@ -33,6 +33,9 @@ from aitos.models.market import (
 )
 
 logger = get_logger("aitos.data.repository")
+# Must stay below the 2s outer module health timeout while tolerating transient
+# event-loop bursts under ClickHouse write load.
+HEALTH_PROBE_TIMEOUT_SECONDS = 1.5
 CLICKHOUSE_ASYNC_INSERT_BUSY_TIMEOUT_MS = 20
 
 CREATE_MARKET_OHLCV = """
@@ -254,12 +257,12 @@ class MarketDataRepository(AITOSModule):
         start = time.monotonic()
         try:
             await asyncio.wait_for(
-                self._client.command("SELECT 1"), timeout=1.0
+                self._client.command("SELECT 1"), timeout=HEALTH_PROBE_TIMEOUT_SECONDS
             )
             status = ModuleStatus.HEALTHY
             details = {
                 "probe": "bounded_select_1",
-                "probe_timeout_seconds": 1.0,
+                "probe_timeout_seconds": HEALTH_PROBE_TIMEOUT_SECONDS,
                 "insert_latency_by_table": self.insert_latency_snapshot(),
             }
         except Exception as exc:
@@ -269,7 +272,7 @@ class MarketDataRepository(AITOSModule):
                 "error_type": type(exc).__name__,
                 "error": str(exc)[:300],
                 "probe": "bounded_select_1",
-                "probe_timeout_seconds": 1.0,
+                "probe_timeout_seconds": HEALTH_PROBE_TIMEOUT_SECONDS,
                 "insert_latency_by_table": self.insert_latency_snapshot(),
             }
         return HealthStatus(

@@ -21,6 +21,9 @@ from aitos.core.exceptions import ModuleNotInitializedError
 from aitos.logging_setup import get_logger
 
 logger = get_logger("aitos.journal.decision_repository")
+# Must stay below the 2s outer module health timeout while tolerating transient
+# event-loop bursts under ClickHouse write load.
+HEALTH_PROBE_TIMEOUT_SECONDS = 1.5
 CREATE_DECISION_JOURNAL = """
 CREATE TABLE IF NOT EXISTS decision_journal (
  recorded_at DateTime64(3, 'UTC'), decision_id String, record_type String,
@@ -92,16 +95,21 @@ class DecisionJournalRepository(AITOSModule):
     async def health_check(self):
         start = time.monotonic()
         try:
-            await asyncio.wait_for(self._client.command("SELECT 1"), timeout=1.0)
+            await asyncio.wait_for(
+                self._client.command("SELECT 1"), timeout=HEALTH_PROBE_TIMEOUT_SECONDS
+            )
             status = ModuleStatus.HEALTHY
-            details = {"probe": "bounded_select_1", "probe_timeout_seconds": 1.0}
+            details = {
+                "probe": "bounded_select_1",
+                "probe_timeout_seconds": HEALTH_PROBE_TIMEOUT_SECONDS,
+            }
         except Exception as exc:
             status = ModuleStatus.UNHEALTHY
             details = {
                 "error_type": type(exc).__name__,
                 "error": str(exc)[:300],
                 "probe": "bounded_select_1",
-                "probe_timeout_seconds": 1.0,
+                "probe_timeout_seconds": HEALTH_PROBE_TIMEOUT_SECONDS,
             }
             logger.error("decision journal health check failed: %s", exc)
         return HealthStatus(
