@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -285,11 +286,13 @@ async def test_expensive_health_snapshots_are_cached_and_off_event_loop():
     instance = scanner_module.OpportunityScanner.__new__(
         scanner_module.OpportunityScanner
     )
-    calls = {"count": 0}
+    calls = {"count": 0, "thread_ids": set()}
+    event_loop_thread = threading.get_ident()
 
     class Counter:
         def snapshot(self):
             calls["count"] += 1
+            calls["thread_ids"].add(threading.get_ident())
             return {"calls": calls["count"]}
 
     instance._candidate_rotation = Counter()
@@ -303,6 +306,8 @@ async def test_expensive_health_snapshots_are_cached_and_off_event_loop():
     second = await instance._cached_expensive_health_snapshots()
     assert first == second
     assert calls["count"] == 6
+    assert calls["thread_ids"]
+    assert event_loop_thread not in calls["thread_ids"]
 
 
 def test_rejected_candidate_markout_does_not_overwrite_barrier_outcome():
