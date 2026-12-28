@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from redis.asyncio import Redis
 from redis.exceptions import AuthenticationError
 
@@ -54,10 +56,23 @@ async def connect_redis_with_retry(settings, *, logger) -> Redis:
         raise SystemExit(1) from exc
 
 
+def _load_neo4j_async_graph_database():
+    """Import the optional Neo4j driver away from the trading event loop."""
+    from neo4j import AsyncGraphDatabase
+
+    return AsyncGraphDatabase
+
+
 async def try_connect_neo4j(settings, *, logger):
     """Connect to optional Neo4j storage without blocking core trading startup."""
 
-    from neo4j import AsyncGraphDatabase
+    try:
+        AsyncGraphDatabase = await asyncio.to_thread(
+            _load_neo4j_async_graph_database
+        )
+    except ImportError as exc:
+        logger.warning("Neo4j driver unavailable: %s", exc)
+        return None
 
     driver = AsyncGraphDatabase.driver(
         settings.neo4j.uri,
