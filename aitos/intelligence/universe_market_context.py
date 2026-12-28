@@ -25,7 +25,9 @@ def _normalize_ticker_payload(
     symbol: str, payload: dict[str, Any], timestamp: float
 ) -> tuple[str, dict[str, Any]] | None:
     try:
-        close = float(payload.get("c", payload.get("lastPrice", payload.get("price", 0))))
+        close = float(
+            payload.get("c", payload.get("lastPrice", payload.get("price", 0)))
+        )
         change = float(payload.get("P", payload.get("priceChangePercent", 0)))
         quote_volume = float(payload.get("q", payload.get("quoteVolume", 0)))
         trade_count = int(payload.get("n", payload.get("count", 0)))
@@ -166,7 +168,8 @@ class UniverseMarketContext:
             await self._flush_pending()
 
     def _apply_ticker_rows(
-        self, rows: list[tuple[str, dict[str, Any]]] | tuple[tuple[str, dict[str, Any]], ...]
+        self,
+        rows: list[tuple[str, dict[str, Any]]] | tuple[tuple[str, dict[str, Any]], ...],
     ) -> None:
         for symbol, row in rows:
             self.metrics["ticker_events"] += 1
