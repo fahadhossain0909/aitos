@@ -63,13 +63,19 @@ async def test_repeated_gate_evaluations_share_entity_but_have_unique_decision_i
 class _CandidateOutcomes:
     def __init__(self):
         self.markouts = []
+        self.completed_queries = []
 
     def record_rejection(self, _candidate, _reason):
         return "rejection-1"
 
-    def completed_markouts(self, *, horizon_seconds):
+    def completed_markouts(self, *, horizon_seconds, after_rowid=None):
         assert horizon_seconds == 900
-        return self.markouts
+        self.completed_queries.append(after_rowid)
+        return [
+            row
+            for row in self.markouts
+            if after_rowid is None or int(row["cursor_id"]) > after_rowid
+        ]
 
 
 class _FinancialML:
@@ -145,6 +151,7 @@ def test_rejected_candidate_markout_has_separate_horizon_entity():
 
     instance._candidate_outcomes.markouts = [
         {
+            "cursor_id": 1,
             "attribution_id": "candidate-1",
             "candidate_id": "candidate-1",
             "signed_return_pct": 1.25,
@@ -156,6 +163,8 @@ def test_rejected_candidate_markout_has_separate_horizon_entity():
         }
     ]
     assert instance._reconcile_candidate_markouts() == 1
+    assert instance._reconcile_candidate_markouts() == 0
+    assert instance._candidate_outcomes.completed_queries == [None, 1]
     resolved = instance._decision_outcome_ledger.resolutions[0]
     assert resolved["entity_id"] == "candidate-1:MARKOUT:900"
     assert resolved["outcome_provenance"] == (
@@ -204,9 +213,10 @@ def test_candidate_markout_reconciliation_deduplicates_ledger_lookups():
     instance = scanner_module.OpportunityScanner.__new__(
         scanner_module.OpportunityScanner
     )
-    instance._candidate_outcomes = SimpleNamespace(
-        completed_markouts=lambda **_: [
+    instance._candidate_outcomes = _CandidateOutcomes()
+    instance._candidate_outcomes.markouts = [
             {
+                "cursor_id": 1,
                 "attribution_id": "cand-1",
                 "candidate_id": "cand-1",
                 "signed_return_pct": 1.25,
@@ -218,7 +228,6 @@ def test_candidate_markout_reconciliation_deduplicates_ledger_lookups():
                 "symbol": "BTCUSDT",
             }
         ]
-    )
     lookups = []
 
     class Ledger:
@@ -232,6 +241,7 @@ def test_candidate_markout_reconciliation_deduplicates_ledger_lookups():
     instance._decision_outcome_ledger = Ledger()
     assert instance._reconcile_candidate_markouts() == 1
     assert instance._reconcile_candidate_markouts() == 0
+    assert instance._candidate_outcomes.completed_queries == [None, 1]
     assert lookups == ["cand-1:MARKOUT:900", "cand-1"]
 
 
@@ -290,7 +300,7 @@ async def test_expensive_health_snapshots_are_cached_and_off_event_loop():
     event_loop_thread = threading.get_ident()
 
     class Counter:
-        def snapshot(self):
+        def snapshot(self, **_kwargs):
             calls["count"] += 1
             calls["thread_ids"].add(threading.get_ident())
             return {"calls": calls["count"]}
