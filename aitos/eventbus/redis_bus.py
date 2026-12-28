@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import fnmatch
 import os
 import time
@@ -13,6 +12,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
 
+from aitos.core.immutable import freeze_value
 from aitos.core.contracts import (
     AITOSModule,
     Event,
@@ -1362,10 +1362,12 @@ class EventBus(AITOSModule):
             if now - cached_at <= DECODED_EVENT_CACHE_TTL_SECONDS:
                 self._decoded_event_cache.move_to_end(key)
                 self._decoded_event_cache_hits += 1
-                # Never expose the cached payload to handlers: legacy handlers
-                # receive an independent mutable dict for each delivery.
+                # Each handler gets an independent mutable top-level dict.
+                # Nested JSON containers are frozen once on cache insertion,
+                # so legacy top-level enrichment remains safe without repeating
+                # a recursive deepcopy for every consumer group.
                 copy_started = time.perf_counter()
-                isolated = replace(event, payload=copy.deepcopy(event.payload))
+                isolated = replace(event, payload=dict(event.payload))
                 self._decoded_event_copy_samples_ms.append(
                     (time.perf_counter() - copy_started) * 1000.0
                 )
@@ -1374,6 +1376,7 @@ class EventBus(AITOSModule):
 
         decode_started = time.perf_counter()
         event = Event.from_wire(fields)
+        event = replace(event, payload=freeze_value(event.payload))
         self._decoded_event_decode_samples_ms.append(
             (time.perf_counter() - decode_started) * 1000.0
         )
@@ -1382,7 +1385,7 @@ class EventBus(AITOSModule):
         while len(self._decoded_event_cache) > DECODED_EVENT_CACHE_MAX_ENTRIES:
             self._decoded_event_cache.popitem(last=False)
         copy_started = time.perf_counter()
-        isolated = replace(event, payload=copy.deepcopy(event.payload))
+        isolated = replace(event, payload=dict(event.payload))
         self._decoded_event_copy_samples_ms.append(
             (time.perf_counter() - copy_started) * 1000.0
         )
