@@ -113,9 +113,7 @@ def test_completed_markouts_support_incremental_rowid_cursor(tmp_path):
     store.record_rejection(candidate("ETHUSDT", "second"), "risk_gate", timestamp=2000)
     store.update_price("ETHUSDT", 101.0, timestamp=2901)
 
-    first = store.completed_markouts(
-        horizon_seconds=900, after_rowid=0, limit=1
-    )
+    first = store.completed_markouts(horizon_seconds=900, after_rowid=0, limit=1)
     assert len(first) == 1
     assert first[0]["cursor_id"] > 0
     second = store.completed_markouts(
@@ -124,12 +122,17 @@ def test_completed_markouts_support_incremental_rowid_cursor(tmp_path):
     assert len(second) == 1
     assert second[0]["cursor_id"] > first[0]["cursor_id"]
     assert second[0]["rejection_id"] != first[0]["rejection_id"]
-    assert store.completed_markouts(
-        horizon_seconds=900, after_rowid=second[0]["cursor_id"]
-    ) == ()
+    assert (
+        store.completed_markouts(
+            horizon_seconds=900, after_rowid=second[0]["cursor_id"]
+        )
+        == ()
+    )
 
 
-def test_health_snapshot_defers_full_world_intelligence_attribution(tmp_path, monkeypatch):
+def test_health_snapshot_defers_full_world_intelligence_attribution(
+    tmp_path, monkeypatch
+):
     store = CandidateOutcomeStore(tmp_path / "candidate-outcomes.sqlite3")
 
     def fail_if_called(**_kwargs):
