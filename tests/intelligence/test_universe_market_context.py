@@ -3,6 +3,7 @@ import math
 from datetime import datetime, timezone
 
 import pytest
+from concurrent.futures import ThreadPoolExecutor
 
 from aitos.intelligence.universe_market_context import UniverseMarketContext
 from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
@@ -27,8 +28,9 @@ class FakeRedis:
 @pytest.mark.asyncio
 async def test_all_market_tickers_are_compacted_and_ranked_without_candles():
     redis = FakeRedis()
-    service = UniverseMarketContext(redis)
-    now = datetime.now(timezone.utc)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        service = UniverseMarketContext(redis, executor=executor)
+        now = datetime.now(timezone.utc)
     for symbol, pct, qv in [
         ("BTCUSDT", 2, 1e9),
         ("ETHUSDT", 4, 1e8),
@@ -99,13 +101,17 @@ async def test_all_market_ticker_batch_normalizes_usdm_rows_and_flushes_once():
         {"s": "BADUSDT", "st": 1, "E": timestamp_ms, "c": "0"},
     ]
 
-    await service.on_ticker_snapshot_batch(items)
+        await service.on_ticker_snapshot_batch(items)
 
-    snapshot = await service.snapshot()
-    assert set(snapshot) == {"BTCUSDT", "ETHUSDT"}
-    assert service.health_snapshot()["ticker_events"] == 2
-    assert set(redis.data) == {"BTCUSDT", "ETHUSDT"}
-    assert redis.expire_calls == 1
+        snapshot = await service.snapshot()
+        assert set(snapshot) == {"BTCUSDT", "ETHUSDT"}
+        assert service.health_snapshot()["ticker_events"] == 2
+        assert (
+            service.health_snapshot()["batch_normalization_executor"]
+            == "ThreadPoolExecutor"
+        )
+        assert set(redis.data) == {"BTCUSDT", "ETHUSDT"}
+        assert redis.expire_calls == 1
 
 
 def test_universe_score_is_bounded_and_finite():
