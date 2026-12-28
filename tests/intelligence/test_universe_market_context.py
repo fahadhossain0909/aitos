@@ -102,7 +102,7 @@ async def test_all_market_ticker_batch_normalizes_usdm_rows_and_flushes_once():
     await service.on_ticker_snapshot_batch(items)
 
     snapshot = await service.snapshot()
-    assert {row["symbol"] for row in snapshot} == {"BTCUSDT", "ETHUSDT"}
+    assert set(snapshot) == {"BTCUSDT", "ETHUSDT"}
     assert service.health_snapshot()["ticker_events"] == 2
     assert set(redis.data) == {"BTCUSDT", "ETHUSDT"}
     assert redis.expire_calls == 1
