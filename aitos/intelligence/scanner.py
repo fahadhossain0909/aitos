@@ -879,7 +879,10 @@ class OpportunityScanner(AITOSModule):
                 "background_work": self.background_work_snapshot(),
                 "symbols_tracked": len(self._symbols),
                 "footprint_tick_sizes_loaded": len(self._footprint_tick_sizes),
-                "amt_symbols": len(self._amt_engines),
+                # AMT is computed in the CPU worker pool via
+                # compute_amt_footprint_features() and cached in
+                # _last_amt_context; _amt_engines is an unused legacy dict.
+                "amt_symbols": len(self._last_amt_context),
                 "live_state_symbols": len(live_states),
                 "live_state_symbols_by_symbol": list(live_states),
                 "live_trade_events_by_symbol": {
@@ -3443,23 +3446,45 @@ class OpportunityScanner(AITOSModule):
             observed_at = datetime.fromtimestamp(
                 float(markout["observed_at"]), tz=timezone.utc
             ).isoformat()
+            counterfactual_outcome = {
+                "counterfactual": True,
+                "provenance": "COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
+                "horizon_seconds": 900,
+                "markout_price": float(markout["price"]),
+                "mae_pct": float(markout["mae_pct"]),
+                "mfe_pct": float(markout["mfe_pct"]),
+                "rejection_reason": str(markout["reason"]),
+            }
+            counterfactual_value = float(markout["signed_return_pct"]) / 100.0
+            resolved_candidate_id = str(markout.get("candidate_id") or attribution_id)
             try:
                 resolved += self._decision_outcome_ledger.resolve_entity(
                     markout_entity_id,
-                    outcome_value=float(markout["signed_return_pct"]) / 100.0,
+                    outcome_value=counterfactual_value,
                     outcome_at=observed_at,
-                    outcome={
-                        "counterfactual": True,
-                        "provenance": "COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
-                        "horizon_seconds": 900,
-                        "markout_price": float(markout["price"]),
-                        "mae_pct": float(markout["mae_pct"]),
-                        "mfe_pct": float(markout["mfe_pct"]),
-                        "rejection_reason": str(markout["reason"]),
-                    },
-                    candidate_id=str(markout.get("candidate_id") or attribution_id),
+                    outcome=counterfactual_outcome,
+                    candidate_id=resolved_candidate_id,
                     outcome_provenance="COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
                 )
+                # Intermediate funnel GATE and REJECTION decisions share the
+                # candidate's entity_id. Apply the same 900s counterfactual
+                # markout so they are counterfactually evaluated rather than
+                # left permanently unresolved, but never overwrite an entity
+                # already resolved by a Financial-ML barrier label.
+                gate_rows = self._decision_outcome_ledger.list_decisions(
+                    entity_id=attribution_id
+                )
+                if gate_rows and all(
+                    row.get("outcome_value") is None for row in gate_rows
+                ):
+                    self._decision_outcome_ledger.resolve_entity(
+                        attribution_id,
+                        outcome_value=counterfactual_value,
+                        outcome_at=observed_at,
+                        outcome=counterfactual_outcome,
+                        candidate_id=resolved_candidate_id,
+                        outcome_provenance="COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
+                    )
                 seen[markout_entity_id] = None
                 seen.move_to_end(markout_entity_id)
                 while len(seen) > 10_000:

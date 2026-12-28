@@ -231,4 +231,89 @@ def test_candidate_markout_reconciliation_deduplicates_ledger_lookups():
     instance._decision_outcome_ledger = Ledger()
     assert instance._reconcile_candidate_markouts() == 1
     assert instance._reconcile_candidate_markouts() == 0
-    assert lookups == ["cand-1:MARKOUT:900"]
+    assert lookups == ["cand-1:MARKOUT:900", "cand-1"]
+
+
+def test_rejected_candidate_markout_resolves_intermediate_gate_decisions():
+    instance = scanner_module.OpportunityScanner.__new__(
+        scanner_module.OpportunityScanner
+    )
+    instance._candidate_outcomes = SimpleNamespace(
+        completed_markouts=lambda **_: [
+            {
+                "attribution_id": "cand-2",
+                "candidate_id": "cand-2",
+                "signed_return_pct": -0.75,
+                "observed_at": 1901.0,
+                "price": 99.25,
+                "mae_pct": 1.1,
+                "mfe_pct": 0.2,
+                "reason": "liquidity_gate",
+            }
+        ]
+    )
+
+    class Ledger:
+        def __init__(self):
+            self.resolutions = []
+
+        def list_decisions(self, *, entity_id):
+            return [
+                {"entity_id": "cand-2", "outcome_value": None},
+                {"entity_id": "cand-2:MARKOUT:900", "outcome_value": None},
+            ]
+
+        def resolve_entity(self, entity_id, **kwargs):
+            self.resolutions.append({"entity_id": entity_id, **kwargs})
+            return 1
+
+    instance._decision_outcome_ledger = Ledger()
+    assert instance._reconcile_candidate_markouts() == 1
+    resolved_ids = [
+        row["entity_id"] for row in instance._decision_outcome_ledger.resolutions
+    ]
+    assert resolved_ids == ["cand-2:MARKOUT:900", "cand-2"]
+    assert all(
+        row["outcome_value"] == -0.0075
+        and row["outcome_provenance"] == "COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT"
+        for row in instance._decision_outcome_ledger.resolutions
+    )
+
+
+def test_rejected_candidate_markout_does_not_overwrite_barrier_outcome():
+    instance = scanner_module.OpportunityScanner.__new__(
+        scanner_module.OpportunityScanner
+    )
+    instance._candidate_outcomes = SimpleNamespace(
+        completed_markouts=lambda **_: [
+            {
+                "attribution_id": "cand-3",
+                "candidate_id": "cand-3",
+                "signed_return_pct": -0.75,
+                "observed_at": 1901.0,
+                "price": 99.25,
+                "mae_pct": 1.1,
+                "mfe_pct": 0.2,
+                "reason": "liquidity_gate",
+            }
+        ]
+    )
+
+    class Ledger:
+        def __init__(self):
+            self.resolutions = []
+
+        def list_decisions(self, *, entity_id):
+            if entity_id == "cand-3":
+                return [{"entity_id": "cand-3", "outcome_value": 0.02}]
+            return [{"entity_id": "cand-3:MARKOUT:900", "outcome_value": None}]
+
+        def resolve_entity(self, entity_id, **kwargs):
+            self.resolutions.append({"entity_id": entity_id, **kwargs})
+            return 1
+
+    instance._decision_outcome_ledger = Ledger()
+    assert instance._reconcile_candidate_markouts() == 1
+    assert [
+        row["entity_id"] for row in instance._decision_outcome_ledger.resolutions
+    ] == ["cand-3:MARKOUT:900"]
