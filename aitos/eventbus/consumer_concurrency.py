@@ -59,27 +59,105 @@ PENDING_RECLAIM_SCAN_INTERVAL_SECONDS = 5.0
 LIVE_CONSUMER_CLEANUP_INTERVAL_SECONDS = 30.0
 
 
+class PriorityConsumerGate:
+    """Bounded concurrency that prioritizes critical handlers over bulk work.
+
+    Unlike a static split between critical and default semaphores, this gate
+    lets default consumers use every available slot when no critical consumer
+    is waiting, while a waiting critical consumer takes the next freed slot
+    ahead of waiting default consumers. Total in-flight work is still strictly
+    bounded to ``total``.
+    """
+
+    def __init__(self, total: int) -> None:
+        self._total = int(total)
+        self._in_use = 0
+        self._critical_waiters = 0
+        self._cond = asyncio.Condition()
+
+    @property
+    def _value(self) -> int:
+        return self._total - self._in_use
+
+    @property
+    def value(self) -> int:
+        return self._value
+
+    async def acquire(self, critical: bool = False) -> None:
+        async with self._cond:
+            if critical:
+                self._critical_waiters += 1
+                try:
+                    await self._cond.wait_for(lambda: self._in_use < self._total)
+                finally:
+                    self._critical_waiters -= 1
+            else:
+                await self._cond.wait_for(
+                    lambda: self._critical_waiters == 0 and self._in_use < self._total
+                )
+            self._in_use += 1
+
+    def release(self) -> None:
+        if self._in_use <= 0:
+            raise ValueError("PriorityConsumerGate released without acquire")
+        self._in_use -= 1
+
+        # notify_all is required: waiting default consumers may become
+        # eligible together when the critical wait queue drains.
+        async def _notify() -> None:
+            async with self._cond:
+                self._cond.notify_all()
+
+        asyncio.get_running_loop().create_task(_notify())
+
+    def priority(self, *, critical: bool) -> "_PriorityAcquire":
+        return _PriorityAcquire(self, critical=critical)
+
+    async def __aenter__(self) -> "PriorityConsumerGate":
+        await self.acquire(critical=False)
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.release()
+
+
+class _PriorityAcquire:
+    def __init__(self, gate: PriorityConsumerGate, *, critical: bool) -> None:
+        self._gate = gate
+        self._critical = critical
+
+    async def __aenter__(self) -> PriorityConsumerGate:
+        await self._gate.acquire(critical=self._critical)
+        return self._gate
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self._gate.release()
+
+
 def _process_consumer_semaphores(
     concurrency_class: str,
-) -> tuple[asyncio.Semaphore, asyncio.Semaphore]:
-    """Return class-reserved and process-wide consumer budgets for this loop."""
+) -> tuple[asyncio.Semaphore, PriorityConsumerGate]:
+    """Return class-scoped and process-wide priority gates for this loop.
+
+    The process-wide gate enforces the total concurrency cap and gives
+    latency-critical consumers priority without reserving idle capacity.
+    """
     if concurrency_class not in {"default", "critical"}:
         raise ValueError("concurrency_class must be 'default' or 'critical'")
     loop = asyncio.get_running_loop()
     semaphores = getattr(loop, "_aitos_consumer_semaphores", None)
     if semaphores is None:
         total = consumer_concurrency()
-        reserved = max(1, total // 4)
         semaphores = {
-            "global": asyncio.Semaphore(total),
-            "critical": asyncio.Semaphore(reserved),
-            "default": asyncio.Semaphore(max(1, total - reserved)),
+            "global": PriorityConsumerGate(total),
+            "critical": asyncio.Semaphore(total),
+            "default": asyncio.Semaphore(total),
         }
         setattr(loop, "_aitos_consumer_semaphores", semaphores)
     return semaphores[concurrency_class], semaphores["global"]
 
 
-def _process_consumer_semaphore() -> asyncio.Semaphore:
+def _process_consumer_semaphore() -> PriorityConsumerGate:
     """Backward-compatible access to the process-wide consumer cap."""
     return _process_consumer_semaphores("default")[1]
 
@@ -387,7 +465,9 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
             async def _run_handler() -> None:
                 wait_started = time.perf_counter()
                 async with class_semaphore:
-                    async with global_semaphore:
+                    async with global_semaphore.priority(
+                        critical=(concurrency_class == "critical")
+                    ):
                         wait_ms = (time.perf_counter() - wait_started) * 1000.0
                         wait_samples = getattr(
                             self, "_consumer_semaphore_wait_samples_ms", None
