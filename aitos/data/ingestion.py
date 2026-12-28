@@ -341,6 +341,9 @@ class DataIngestionService(_LegacyDataIngestionService):
                 self._auxiliary_runtime.set_ticker_snapshot_handler(
                     self._universe_market_context.on_ticker
                 )
+                self._auxiliary_runtime.set_ticker_snapshot_batch_handler(
+                    self._universe_market_context.on_ticker_snapshot_batch
+                )
                 self._auxiliary_runtime.set_ticker_publish_symbols(
                     None
                     if self._publish_all_ticker_symbols
