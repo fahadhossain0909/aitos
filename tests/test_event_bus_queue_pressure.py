@@ -399,7 +399,11 @@ def test_stream_event_decode_is_shared_across_consumer_groups(monkeypatch):
     assert first is not second
     assert first.payload == second.payload
     assert first.payload is not second.payload
-    first.payload["nested"]["size"] = 99
+    first.payload["handler_annotation"] = "first"
+    assert "handler_annotation" not in second.payload
+    assert first.payload["nested"] is second.payload["nested"]
+    with pytest.raises(TypeError):
+        first.payload["nested"]["size"] = 99
     assert second.payload["nested"]["size"] == 2
     assert calls == 1
     assert bus._decoded_event_cache_hits == 1
