@@ -101,8 +101,20 @@ class _AttributionLedger:
         self.decisions.append((decision_id, kwargs))
         return True
 
-    def list_decisions(self, *, entity_id):
-        return [row for row in self.resolutions if row["entity_id"] == entity_id]
+    def entity_outcome_states(self, entity_ids):
+        states = {}
+        for entity_id in entity_ids:
+            decisions = [
+                kwargs
+                for _decision_id, kwargs in self.decisions
+                if kwargs["entity_id"] == entity_id
+            ]
+            resolutions = [
+                row for row in self.resolutions if row["entity_id"] == entity_id
+            ]
+            if decisions:
+                states[entity_id] = (len(decisions), len(resolutions))
+        return states
 
     def resolve_entity(self, entity_id, **kwargs):
         self.resolutions.append({"entity_id": entity_id, **kwargs})
@@ -167,6 +179,9 @@ def test_rejected_candidate_markout_has_separate_horizon_entity():
     assert instance._candidate_outcomes.completed_queries == [None, 1]
     resolved = instance._decision_outcome_ledger.resolutions[0]
     assert resolved["entity_id"] == "candidate-1:MARKOUT:900"
+    assert {
+        row["entity_id"] for row in instance._decision_outcome_ledger.resolutions
+    } == {"candidate-1:MARKOUT:900", "candidate-1"}
     assert resolved["outcome_provenance"] == (
         "COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT"
     )
@@ -231,9 +246,9 @@ def test_candidate_markout_reconciliation_deduplicates_ledger_lookups():
     lookups = []
 
     class Ledger:
-        def list_decisions(self, **kwargs):
-            lookups.append(kwargs["entity_id"])
-            return []
+        def entity_outcome_states(self, entity_ids):
+            lookups.append(tuple(entity_ids))
+            return {}
 
         def resolve_entity(self, entity_id, **_kwargs):
             return 1
@@ -242,7 +257,7 @@ def test_candidate_markout_reconciliation_deduplicates_ledger_lookups():
     assert instance._reconcile_candidate_markouts() == 1
     assert instance._reconcile_candidate_markouts() == 0
     assert instance._candidate_outcomes.completed_queries == [None, 1]
-    assert lookups == ["cand-1:MARKOUT:900", "cand-1"]
+    assert lookups == [("cand-1:MARKOUT:900", "cand-1")]
 
 
 def test_rejected_candidate_markout_resolves_intermediate_gate_decisions():
@@ -268,11 +283,8 @@ def test_rejected_candidate_markout_resolves_intermediate_gate_decisions():
         def __init__(self):
             self.resolutions = []
 
-        def list_decisions(self, *, entity_id):
-            return [
-                {"entity_id": "cand-2", "outcome_value": None},
-                {"entity_id": "cand-2:MARKOUT:900", "outcome_value": None},
-            ]
+        def entity_outcome_states(self, entity_ids):
+            return {entity_id: (1, 0) for entity_id in entity_ids}
 
         def resolve_entity(self, entity_id, **kwargs):
             self.resolutions.append({"entity_id": entity_id, **kwargs})
@@ -343,10 +355,14 @@ def test_rejected_candidate_markout_does_not_overwrite_barrier_outcome():
         def __init__(self):
             self.resolutions = []
 
-        def list_decisions(self, *, entity_id):
-            if entity_id == "cand-3":
-                return [{"entity_id": "cand-3", "outcome_value": 0.02}]
-            return [{"entity_id": "cand-3:MARKOUT:900", "outcome_value": None}]
+        def entity_outcome_states(self, entity_ids):
+            return {
+                entity_id: (
+                    1,
+                    1 if entity_id == "cand-3" else 0,
+                )
+                for entity_id in entity_ids
+            }
 
         def resolve_entity(self, entity_id, **kwargs):
             self.resolutions.append({"entity_id": entity_id, **kwargs})
