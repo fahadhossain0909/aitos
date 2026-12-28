@@ -13,6 +13,7 @@ import json
 import math
 import time
 from collections import OrderedDict
+from concurrent.futures import Executor
 from typing import Any
 
 from aitos.market_data.bus import MarketDataBus
@@ -91,8 +92,10 @@ class UniverseMarketContext:
         max_symbols: int = 2500,
         flush_interval_seconds: float = 1.0,
         max_pending_fields: int = 10_000,
+        executor: Executor | None = None,
     ):
         self.redis = redis_client
+        self._executor = executor
         self.ttl_seconds = max(5, ttl_seconds)
         self.max_symbols = max(50, max_symbols)
         self._memory: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -162,7 +165,12 @@ class UniverseMarketContext:
 
     async def on_ticker_snapshot_batch(self, items: list[dict[str, Any]]) -> None:
         """Normalize a complete all-market frame off-loop, then apply it atomically."""
-        rows = await asyncio.to_thread(_normalize_ticker_snapshot_batch, items)
+        if self._executor is None:
+            rows = await asyncio.to_thread(_normalize_ticker_snapshot_batch, items)
+        else:
+            rows = await asyncio.get_running_loop().run_in_executor(
+                self._executor, _normalize_ticker_snapshot_batch, items
+            )
         self._apply_ticker_rows(rows)
         if self._flush_task is None:
             await self._flush_pending()
@@ -277,4 +285,9 @@ class UniverseMarketContext:
             "memory_symbols": len(self._memory),
             "pending_fields": len(self._pending),
             "flush_interval_seconds": self._flush_interval,
+            "batch_normalization_executor": (
+                type(self._executor).__name__
+                if self._executor is not None
+                else "asyncio.to_thread"
+            ),
         }
