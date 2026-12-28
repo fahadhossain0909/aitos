@@ -3487,10 +3487,13 @@ class OpportunityScanner(AITOSModule):
                 if cursor_id is not None:
                     self._reconciled_markout_cursor = int(cursor_id)
                 continue
-            existing = self._decision_outcome_ledger.list_decisions(
-                entity_id=markout_entity_id
+            outcome_states = self._decision_outcome_ledger.entity_outcome_states(
+                (markout_entity_id, attribution_id)
             )
-            if any(row.get("outcome_value") is not None for row in existing):
+            _markout_total, markout_resolved = outcome_states.get(
+                markout_entity_id, (0, 0)
+            )
+            if markout_resolved > 0:
                 seen[markout_entity_id] = None
                 seen.move_to_end(markout_entity_id)
                 while len(seen) > 10_000:
@@ -3526,12 +3529,10 @@ class OpportunityScanner(AITOSModule):
                 # markout so they are counterfactually evaluated rather than
                 # left permanently unresolved, but never overwrite an entity
                 # already resolved by a Financial-ML barrier label.
-                gate_rows = self._decision_outcome_ledger.list_decisions(
-                    entity_id=attribution_id
+                gate_total, gate_resolved = outcome_states.get(
+                    attribution_id, (0, 0)
                 )
-                if gate_rows and all(
-                    row.get("outcome_value") is None for row in gate_rows
-                ):
+                if gate_total > 0 and gate_resolved == 0:
                     self._decision_outcome_ledger.resolve_entity(
                         attribution_id,
                         outcome_value=counterfactual_value,
