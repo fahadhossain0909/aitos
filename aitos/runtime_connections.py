@@ -67,9 +67,7 @@ async def try_connect_neo4j(settings, *, logger):
     """Connect to optional Neo4j storage without blocking core trading startup."""
 
     try:
-        AsyncGraphDatabase = await asyncio.to_thread(
-            _load_neo4j_async_graph_database
-        )
+        AsyncGraphDatabase = await asyncio.to_thread(_load_neo4j_async_graph_database)
     except ImportError as exc:
         logger.warning("Neo4j driver unavailable: %s", exc)
         return None
