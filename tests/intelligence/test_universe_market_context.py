@@ -1,9 +1,9 @@
 import asyncio
 import math
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import pytest
-from concurrent.futures import ThreadPoolExecutor
 
 from aitos.intelligence.universe_market_context import UniverseMarketContext
 from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
@@ -112,6 +112,7 @@ async def test_all_market_ticker_batch_normalizes_usdm_rows_and_flushes_once():
         )
         assert set(redis.data) == {"BTCUSDT", "ETHUSDT"}
         assert redis.expire_calls == 1
+
 
 def test_universe_score_is_bounded_and_finite():
     score = UniverseMarketContext.score(
