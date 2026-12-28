@@ -90,6 +90,40 @@ def test_decision_ledger_validates_types_and_limits(tmp_path):
         ledger.list_decisions(limit=0)
 
 
+def test_entity_outcome_states_returns_counts_without_decoding_payloads(tmp_path):
+    ledger = DecisionOutcomeLedger(tmp_path / "entity-outcome-states.sqlite3")
+    for decision_id, entity_id in (
+        ("decision-a1", "entity-a"),
+        ("decision-a2", "entity-a"),
+        ("decision-b1", "entity-b"),
+    ):
+        ledger.record_decision(
+            decision_id,
+            entity_id=entity_id,
+            symbol="BTCUSDT",
+            side="LONG",
+            decision_type="REJECTION",
+            accepted=False,
+            reason="test",
+            payload={"large_payload": {"nested": [1, 2, 3]}},
+        )
+    ledger.resolve_entity(
+        "entity-a",
+        outcome_value=0.01,
+        outcome_at="2026-11-08T12:00:00+00:00",
+    )
+
+    assert ledger.entity_outcome_states(("entity-a", "entity-b")) == {
+        "entity-a": (2, 2),
+        "entity-b": (1, 0),
+    }
+    assert ledger.entity_outcome_states(()) == {}
+    with pytest.raises(ValueError):
+        ledger.entity_outcome_states("entity-a")
+    with pytest.raises(ValueError):
+        ledger.entity_outcome_states(("entity-a", ""))
+
+
 def test_decision_ledger_persists_candidate_and_resolution_provenance(tmp_path):
     ledger = DecisionOutcomeLedger(tmp_path / "candidate-decisions.sqlite3")
     candidate_id = "a" * 32
