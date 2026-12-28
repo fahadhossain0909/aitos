@@ -1061,6 +1061,11 @@ class OpportunityScanner(AITOSModule):
             expire = getattr(ledger, "expire_stale_gate_decisions", None)
             if callable(expire):
                 expire()
+            expire_rejections = getattr(
+                ledger, "expire_stale_rejection_diagnostics", None
+            )
+            if callable(expire_rejections):
+                expire_rejections()
 
     async def _handle_financial_ml_market_event(self, event: Any) -> None:
         """Persist research features from the durable trade stream before ACK."""

@@ -398,6 +398,37 @@ class DecisionOutcomeLedger:
             )
             return int(cursor.rowcount or 0)
 
+    def expire_stale_rejection_diagnostics(
+        self,
+        *,
+        older_than_seconds: int = 3600,
+        reason: str = "expired_unmarked_rejection_diagnostic",
+    ) -> int:
+        """Explicitly expire terminal rejections that never produced a markout.
+
+        Rejected candidates are evaluated through the 900-second counterfactual
+        markout pipeline. Once the horizon plus grace period has elapsed with
+        no markout and no outcome, the decision will never be resolved by a
+        late label; record why instead of leaving it indefinitely pending.
+        Never touches rows with an outcome or an existing unresolved reason.
+        """
+        if older_than_seconds < 900:
+            raise ValueError("older_than_seconds must be at least 900")
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(seconds=older_than_seconds)
+        ).isoformat()
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """UPDATE decision_outcomes
+                SET unresolved_reason = ?
+                WHERE decision_type = 'REJECTION'
+                  AND outcome_value IS NULL
+                  AND unresolved_reason IS NULL
+                  AND decision_at < ?""",
+                (reason, cutoff),
+            )
+            return int(cursor.rowcount or 0)
+
     def snapshot(self) -> dict[str, Any]:
         """Return bounded aggregate counts for runtime health and canary evidence."""
         with self._connect() as connection:

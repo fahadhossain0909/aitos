@@ -280,3 +280,34 @@ def test_expire_stale_gate_decisions_records_explicit_unresolved_reason(tmp_path
     assert snapshot["by_unresolved_reason"] == {
         "expired_intermediate_gate_diagnostic": 1
     }
+
+
+def test_expire_stale_rejection_diagnostics_records_explicit_reason(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    ledger = DecisionOutcomeLedger(tmp_path / "rejection-expiry.sqlite3")
+    old = (datetime.now(timezone.utc) - timedelta(hours=4)).isoformat()
+    recent = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    with ledger._connect() as connection:
+        connection.executemany(
+            """INSERT INTO decision_outcomes
+            (decision_id, entity_id, symbol, side, decision_type, decision_at,
+             accepted, reason, payload_json)
+            VALUES (?, ?, 'BTCUSDT', 'LONG', ?, ?, 0, 'diagnostic', '{}')""",
+            [
+                ("old-rejection", "cand-old", "REJECTION", old),
+                ("recent-rejection", "cand-recent", "REJECTION", recent),
+                ("old-gate", "trace-old", "GATE", old),
+            ],
+        )
+
+    with pytest.raises(ValueError, match="at least 900"):
+        ledger.expire_stale_rejection_diagnostics(older_than_seconds=600)
+    assert ledger.expire_stale_rejection_diagnostics(older_than_seconds=3600) == 1
+    assert ledger.expire_stale_rejection_diagnostics(older_than_seconds=3600) == 0
+    snapshot = ledger.snapshot()
+    assert snapshot["explicitly_unresolved_total"] == 1
+    assert snapshot["unresolved_total"] == 2
+    assert snapshot["by_unresolved_reason"] == {
+        "expired_unmarked_rejection_diagnostic": 1
+    }
