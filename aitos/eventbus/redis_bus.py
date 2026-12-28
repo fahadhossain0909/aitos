@@ -51,8 +51,9 @@ PENDING_RECLAIM_MAX_PAGES = 2
 # Health probes run on the same event loop as market-data handlers and
 # ClickHouse batch writes. A 0.75 s bound produced false UNHEALTHY / HTTP 503
 # results when the loop experienced a ~400-900 ms scheduling burst even though
-# Redis RTT remained sub-millisecond. Bound real outages within 2 s instead.
-REDIS_HEALTH_PING_TIMEOUT_SECONDS = 2.0
+# Redis RTT remained sub-millisecond. Keep below the 2 s outer module health
+# check timeout while tolerating transient scheduling bursts.
+REDIS_HEALTH_PING_TIMEOUT_SECONDS = 1.5
 LIVE_CONSUMER_CLEANUP_IDLE_MS = 60_000
 MAX_EVENTBUS_IN_FLIGHT = 32
 

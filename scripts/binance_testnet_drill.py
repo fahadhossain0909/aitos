@@ -20,7 +20,7 @@ import os
 import sys
 import time
 import uuid
-from decimal import Decimal, ROUND_DOWN
+from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,11 +28,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from aitos.spot.binance import BinanceSpotAdapter  # noqa: E402
-from aitos.spot.models import (
+from aitos.spot.models import (  # noqa: E402
     SpotOrderRequest,
     SpotOrderSide,
     SpotOrderType,
-)  # noqa: E402
+)
 
 TESTNET_BASE_URL = "https://testnet.binance.vision"
 

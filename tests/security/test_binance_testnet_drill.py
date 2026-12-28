@@ -12,12 +12,12 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.binance_testnet_drill import run_drill  # noqa: E402
-from aitos.spot.models import (
+from aitos.spot.models import (  # noqa: E402
     SpotOrderSide,
     SpotOrderStatus,
     SpotOrderType,
-)  # noqa: E402
+)
+from scripts.binance_testnet_drill import run_drill  # noqa: E402
 
 
 class _FakeOrder:

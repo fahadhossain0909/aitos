@@ -24,8 +24,9 @@ async def test_health_tolerates_transient_event_loop_burst_but_detects_stall():
     import asyncio
 
     from aitos.eventbus.redis_bus import REDIS_HEALTH_PING_TIMEOUT_SECONDS
+    from aitos.health_server import HEALTH_CHECK_TIMEOUT_SECONDS
 
-    assert REDIS_HEALTH_PING_TIMEOUT_SECONDS >= 2.0
+    assert 1.0 <= REDIS_HEALTH_PING_TIMEOUT_SECONDS < HEALTH_CHECK_TIMEOUT_SECONDS
 
     class _SlowRedis:
         def __init__(self, delay_seconds: float):
