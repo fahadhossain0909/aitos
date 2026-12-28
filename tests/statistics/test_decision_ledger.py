@@ -251,3 +251,32 @@ def test_executed_trade_world_intelligence_report_limit_is_bounded(tmp_path):
     ledger = DecisionOutcomeLedger(tmp_path / "wiats-limit.sqlite3")
     with pytest.raises(ValueError, match="attribution limit"):
         ledger.world_intelligence_attribution_report(limit=0)
+
+
+def test_expire_stale_gate_decisions_records_explicit_unresolved_reason(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    ledger = DecisionOutcomeLedger(tmp_path / "gate-expiry.sqlite3")
+    old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    recent = datetime.now(timezone.utc).isoformat()
+    with ledger._connect() as connection:
+        connection.executemany(
+            """INSERT INTO decision_outcomes
+            (decision_id, entity_id, symbol, side, decision_type, decision_at,
+             accepted, reason, payload_json)
+            VALUES (?, ?, 'BTCUSDT', 'LONG', ?, ?, 0, 'diagnostic', '{}')""",
+            [
+                ("old-gate", "trace-old", "GATE", old),
+                ("recent-gate", "trace-recent", "GATE", recent),
+                ("old-rejection", "cand-old", "REJECTION", old),
+            ],
+        )
+
+    assert ledger.expire_stale_gate_decisions(older_than_seconds=900) == 1
+    assert ledger.expire_stale_gate_decisions(older_than_seconds=900) == 0
+    snapshot = ledger.snapshot()
+    assert snapshot["explicitly_unresolved_total"] == 1
+    assert snapshot["unresolved_total"] == 2
+    assert snapshot["by_unresolved_reason"] == {
+        "expired_intermediate_gate_diagnostic": 1
+    }

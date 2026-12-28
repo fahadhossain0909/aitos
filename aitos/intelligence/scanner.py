@@ -1032,6 +1032,15 @@ class OpportunityScanner(AITOSModule):
             self._financial_ml_last_reconcile_at = now
         self._reconcile_financial_ml_labels()
         self._reconcile_candidate_markouts()
+        # Periodically expire stale intermediate GATE diagnostics with an
+        # explicit recorded reason, keeping genuine pending decisions visible.
+        ledger = getattr(self, "_decision_outcome_ledger", None)
+        last_expire = getattr(self, "_last_gate_expiration_at", 0.0)
+        if ledger is not None and now - last_expire >= 300.0:
+            self._last_gate_expiration_at = now
+            expire = getattr(ledger, "expire_stale_gate_decisions", None)
+            if callable(expire):
+                expire()
 
     async def _handle_financial_ml_market_event(self, event: Any) -> None:
         """Persist research features from the durable trade stream before ACK."""

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +47,8 @@ class DecisionOutcomeLedger:
                     outcome_json TEXT,
                     candidate_id TEXT,
                     label_resolution_time TEXT,
-                    outcome_provenance TEXT
+                    outcome_provenance TEXT,
+                    unresolved_reason TEXT
                 )
                 """
             )
@@ -55,7 +56,12 @@ class DecisionOutcomeLedger:
                 row["name"]
                 for row in connection.execute("PRAGMA table_info(decision_outcomes)")
             }
-            for name in ("candidate_id", "label_resolution_time", "outcome_provenance"):
+            for name in (
+                "candidate_id",
+                "label_resolution_time",
+                "outcome_provenance",
+                "unresolved_reason",
+            ):
                 if name not in columns:
                     connection.execute(
                         f"ALTER TABLE decision_outcomes ADD COLUMN {name} TEXT"
@@ -362,6 +368,36 @@ class DecisionOutcomeLedger:
             "dimensions": summaries,
         }
 
+    def expire_stale_gate_decisions(
+        self,
+        *,
+        older_than_seconds: int = 900,
+        reason: str = "expired_intermediate_gate_diagnostic",
+    ) -> int:
+        """Explicitly expire stale intermediate GATE diagnostics.
+
+        Funnel stage events are diagnostics, not terminal decisions awaiting
+        an outcome. Mark them expired with a recorded reason after the
+        counterfactual horizon instead of leaving them permanently unresolved.
+        Never touches rows with an outcome or an existing unresolved reason.
+        """
+        if older_than_seconds < 60:
+            raise ValueError("older_than_seconds must be at least 60")
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(seconds=older_than_seconds)
+        ).isoformat()
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """UPDATE decision_outcomes
+                SET unresolved_reason = ?
+                WHERE decision_type = 'GATE'
+                  AND outcome_value IS NULL
+                  AND unresolved_reason IS NULL
+                  AND decision_at < ?""",
+                (reason, cutoff),
+            )
+            return int(cursor.rowcount or 0)
+
     def snapshot(self) -> dict[str, Any]:
         """Return bounded aggregate counts for runtime health and canary evidence."""
         with self._connect() as connection:
@@ -369,7 +405,11 @@ class DecisionOutcomeLedger:
                 """
                 SELECT COUNT(*) AS decisions_total,
                        SUM(CASE WHEN outcome_value IS NOT NULL THEN 1 ELSE 0 END)
-                           AS resolved_total
+                           AS resolved_total,
+                       SUM(CASE WHEN outcome_value IS NULL
+                                 AND unresolved_reason IS NOT NULL
+                                THEN 1 ELSE 0 END)
+                           AS explicitly_unresolved_total
                 FROM decision_outcomes
                 """
             ).fetchone()
@@ -391,12 +431,24 @@ class DecisionOutcomeLedger:
                 GROUP BY outcome_provenance ORDER BY outcome_provenance
                 """
             ).fetchall()
+            by_unresolved_reason = connection.execute(
+                """
+                SELECT unresolved_reason, COUNT(*) AS count
+                FROM decision_outcomes
+                WHERE outcome_value IS NULL AND unresolved_reason IS NOT NULL
+                GROUP BY unresolved_reason ORDER BY unresolved_reason
+                """
+            ).fetchall()
         decisions_total = int(totals["decisions_total"] or 0)
         resolved_total = int(totals["resolved_total"] or 0)
+        explicitly_unresolved_total = int(totals["explicitly_unresolved_total"] or 0)
         return {
             "decisions_total": decisions_total,
             "resolved_total": resolved_total,
-            "unresolved_total": decisions_total - resolved_total,
+            "explicitly_unresolved_total": explicitly_unresolved_total,
+            "unresolved_total": (
+                decisions_total - resolved_total - explicitly_unresolved_total
+            ),
             "by_type": {
                 str(row["decision_type"]): {
                     "count": int(row["count"]),
@@ -407,6 +459,10 @@ class DecisionOutcomeLedger:
             "by_provenance": {
                 str(row["outcome_provenance"]): int(row["count"])
                 for row in by_provenance
+            },
+            "by_unresolved_reason": {
+                str(row["unresolved_reason"]): int(row["count"])
+                for row in by_unresolved_reason
             },
             "world_intelligence_attribution": (
                 self.world_intelligence_attribution_report()
