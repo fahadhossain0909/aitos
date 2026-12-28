@@ -307,12 +307,16 @@ def test_shared_decode_cache_measures_copy_cost_and_isolates_handler_payloads():
     first = bus._decode_stream_event(
         "stream:market.trade.BTCUSDT", "1700000000000-0", fields
     )
-    first.payload["nested"]["levels"].append(4)
+    first.payload["handler_annotation"] = "first"
     second = bus._decode_stream_event(
         "stream:market.trade.BTCUSDT", "1700000000000-0", fields
     )
 
+    assert "handler_annotation" not in second.payload
     assert second.payload["nested"]["levels"] == [1, 2, 3]
+    assert first.payload["nested"] is second.payload["nested"]
+    with pytest.raises(TypeError):
+        first.payload["nested"]["levels"].append(4)
     assert bus._decoded_event_cache_hits == 1
     assert bus._decoded_event_cache_misses == 1
     assert len(bus._decoded_event_decode_samples_ms) == 1
@@ -340,7 +344,11 @@ async def test_ordered_concurrency_loop_uses_shared_decode_cache():
         )
 
     assert len(seen) == 2
-    seen[0].payload["nested"]["levels"].append(99)
+    seen[0].payload["handler_annotation"] = "group-a"
+    assert "handler_annotation" not in seen[1].payload
+    assert seen[0].payload["nested"] is seen[1].payload["nested"]
+    with pytest.raises(TypeError):
+        seen[0].payload["nested"]["levels"].append(99)
     assert seen[1].payload["nested"]["levels"] == [1, 2]
     assert bus._decoded_event_cache_hits == 1
     assert bus._decoded_event_cache_misses == 1
