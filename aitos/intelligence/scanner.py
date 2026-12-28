@@ -858,8 +858,30 @@ class OpportunityScanner(AITOSModule):
             "cpu_allocation": cpu_allocation_snapshot(),
         }
 
+    def _expensive_health_snapshots(self) -> dict[str, Any]:
+        """Compute SQLite/aggregation-heavy health fields off the event loop."""
+        return {
+            "candidate_rotation": self._candidate_rotation.snapshot(),
+            "candidate_outcomes": self._candidate_outcomes.snapshot(),
+            "decision_outcome_ledger": self._decision_outcome_ledger.snapshot(),
+            "financial_ml": self._financial_ml.snapshot(),
+            "directional_funnel": self._directional_funnel.snapshot(),
+            "ranking_hysteresis": self._ranking_hysteresis.snapshot(),
+        }
+
+    async def _cached_expensive_health_snapshots(self) -> dict[str, Any]:
+        ttl = 3.0
+        now = time.monotonic()
+        cached = getattr(self, "_expensive_health_cache", None)
+        if cached is not None and now - cached[0] < ttl:
+            return cached[1]
+        value = await asyncio.to_thread(self._expensive_health_snapshots)
+        self._expensive_health_cache = (now, value)
+        return value
+
     async def health_check(self) -> HealthStatus:
         now = datetime.now(timezone.utc)
+        expensive = await self._cached_expensive_health_snapshots()
         live_states = {
             symbol: state
             for symbol in self._symbols
@@ -931,12 +953,7 @@ class OpportunityScanner(AITOSModule):
                     if (state := self._live_cache.snapshot(symbol)) is not None
                     and state.last_hawkes_timestamp is not None
                 },
-                "candidate_rotation": self._candidate_rotation.snapshot(),
-                "candidate_outcomes": self._candidate_outcomes.snapshot(),
-                "decision_outcome_ledger": self._decision_outcome_ledger.snapshot(),
-                "financial_ml": self._financial_ml.snapshot(),
-                "directional_funnel": self._directional_funnel.snapshot(),
-                "ranking_hysteresis": self._ranking_hysteresis.snapshot(),
+                **expensive,
             },
         )
 

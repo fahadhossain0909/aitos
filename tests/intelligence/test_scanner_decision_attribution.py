@@ -280,6 +280,31 @@ def test_rejected_candidate_markout_resolves_intermediate_gate_decisions():
     )
 
 
+@pytest.mark.asyncio
+async def test_expensive_health_snapshots_are_cached_and_off_event_loop():
+    instance = scanner_module.OpportunityScanner.__new__(
+        scanner_module.OpportunityScanner
+    )
+    calls = {"count": 0}
+
+    class Counter:
+        def snapshot(self):
+            calls["count"] += 1
+            return {"calls": calls["count"]}
+
+    instance._candidate_rotation = Counter()
+    instance._candidate_outcomes = Counter()
+    instance._decision_outcome_ledger = Counter()
+    instance._financial_ml = Counter()
+    instance._directional_funnel = Counter()
+    instance._ranking_hysteresis = Counter()
+
+    first = await instance._cached_expensive_health_snapshots()
+    second = await instance._cached_expensive_health_snapshots()
+    assert first == second
+    assert calls["count"] == 6
+
+
 def test_rejected_candidate_markout_does_not_overwrite_barrier_outcome():
     instance = scanner_module.OpportunityScanner.__new__(
         scanner_module.OpportunityScanner
