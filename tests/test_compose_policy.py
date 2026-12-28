@@ -88,3 +88,25 @@ def test_compose_policy_requires_paper_redis_authentication():
     assert any(
         "Paper must receive a non-empty REDIS_PASSWORD" in error for error in errors
     )
+
+
+def test_compose_policy_rejects_public_database_port_publication():
+    model = valid_model()
+    model["services"]["redis"]["ports"] = [{"published": "6379", "host_ip": "0.0.0.0"}]
+    model["services"]["postgres"] = {
+        "ports": [{"published": "15432", "host_ip": ""}],
+    }
+    errors = validate(model)
+    assert any("redis publishes database port 6379" in error for error in errors)
+    assert any("postgres publishes database port 15432" in error for error in errors)
+
+
+def test_compose_policy_accepts_loopback_database_port_publication():
+    model = valid_model()
+    model["services"]["redis"]["ports"] = [
+        {"published": "6379", "host_ip": "127.0.0.1"},
+    ]
+    model["services"]["clickhouse"] = {
+        "ports": [{"published": "8123", "host_ip": "::1"}],
+    }
+    assert validate(model) == []

@@ -22,9 +22,40 @@ def _option(command: list[str], name: str) -> str | None:
         return None
 
 
+DATABASE_PORTS = frozenset({5432, 6379, 7474, 7687, 8123, 9000, 15432})
+LOOPBACK_HOST_IPS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def _validate_database_port_bindings(
+    services: dict[str, Any], errors: list[str]
+) -> None:
+    """Database ports may only be published on loopback host interfaces."""
+    for service_name, service in services.items():
+        if not isinstance(service, dict):
+            continue
+        for port in service.get("ports") or ():
+            if isinstance(port, dict):
+                published = str(port.get("published", ""))
+                host_ip = str(port.get("host_ip", ""))
+            elif isinstance(port, str):
+                parts = port.split(":")
+                published = parts[-2] if len(parts) >= 2 else ""
+                host_ip = parts[0] if len(parts) == 3 else ""
+            else:
+                continue
+            if published.isdigit() and int(published) in DATABASE_PORTS:
+                if host_ip not in LOOPBACK_HOST_IPS:
+                    errors.append(
+                        f"{service_name} publishes database port {published} on "
+                        f"non-loopback host_ip={host_ip or '<all interfaces>'!r}; "
+                        "bind to 127.0.0.1."
+                    )
+
+
 def validate(config: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     services = config.get("services", {})
+    _validate_database_port_bindings(services, errors)
     redis = services.get("redis")
     if not isinstance(redis, dict):
         return ["Compose model is missing the redis service."]
