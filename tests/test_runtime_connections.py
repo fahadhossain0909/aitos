@@ -230,6 +230,44 @@ async def test_try_connect_neo4j_returns_connected_driver(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_try_connect_neo4j_driver_import_runs_in_worker_thread(monkeypatch):
+    import threading
+
+    loop_thread_id = threading.get_ident()
+    import_thread_ids = []
+
+    class FakeDriver:
+        async def verify_connectivity(self):
+            return None
+
+        async def close(self):
+            raise AssertionError("connected driver must not be closed")
+
+    driver = FakeDriver()
+
+    def load_driver_factory():
+        import_thread_ids.append(threading.get_ident())
+        return SimpleNamespace(driver=lambda _uri, _auth: driver)
+
+    monkeypatch.setattr(
+        runtime_connections,
+        "_load_neo4j_async_graph_database",
+        load_driver_factory,
+    )
+    settings = SimpleNamespace(
+        neo4j=SimpleNamespace(
+            uri="bolt://localhost:7687", user="neo4j", password="test"
+        )
+    )
+
+    result = await runtime_connections.try_connect_neo4j(settings, logger=FakeLogger())
+
+    assert result is driver
+    assert import_thread_ids
+    assert import_thread_ids[0] != loop_thread_id
+
+
+@pytest.mark.asyncio
 async def test_try_connect_neo4j_closes_driver_when_unavailable(monkeypatch) -> None:
     class FakeDriver:
         def __init__(self) -> None:
