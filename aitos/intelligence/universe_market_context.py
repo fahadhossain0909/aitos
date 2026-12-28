@@ -21,6 +21,65 @@ from aitos.market_data.contracts import MarketEvent, MarketEventType
 KEY = "aitos:hmie:universe-context:v1"
 
 
+def _normalize_ticker_payload(
+    symbol: str, payload: dict[str, Any], timestamp: float
+) -> tuple[str, dict[str, Any]] | None:
+    try:
+        close = float(payload.get("c", payload.get("lastPrice", payload.get("price", 0))))
+        change = float(payload.get("P", payload.get("priceChangePercent", 0)))
+        quote_volume = float(payload.get("q", payload.get("quoteVolume", 0)))
+        trade_count = int(payload.get("n", payload.get("count", 0)))
+        high = float(payload.get("h", payload.get("highPrice", close)))
+        low = float(payload.get("l", payload.get("lowPrice", close)))
+        bid = float(payload.get("b", payload.get("bidPrice", 0)))
+        ask = float(payload.get("a", payload.get("askPrice", 0)))
+        if close <= 0 or not all(
+            math.isfinite(value)
+            for value in (close, change, quote_volume, high, low, timestamp)
+        ):
+            return None
+        row = {
+            "symbol": symbol,
+            "timestamp": timestamp,
+            "last_price": close,
+            "change_pct_24h": change,
+            "quote_volume_24h": max(0, quote_volume),
+            "trade_count_24h": max(0, trade_count),
+            "range_pct_24h": max(0, (high - low) / close * 100),
+            "spread_pct": (ask - bid) / close * 100 if ask > bid > 0 else None,
+        }
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return symbol, row
+
+
+def _normalize_ticker_snapshot_batch(
+    items: list[dict[str, Any]],
+) -> list[tuple[str, dict[str, Any]]]:
+    rows = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            if int(item.get("st", 1)) != 1:
+                continue
+        except (TypeError, ValueError):
+            continue
+        symbol = str(item.get("s", "")).upper()
+        if not symbol:
+            continue
+        try:
+            timestamp = (
+                float(item["E"]) / 1000.0 if item.get("E") is not None else time.time()
+            )
+        except (TypeError, ValueError, OverflowError):
+            timestamp = time.time()
+        normalized = _normalize_ticker_payload(symbol, item, timestamp)
+        if normalized is not None:
+            rows.append(normalized)
+    return rows
+
+
 class UniverseMarketContext:
     def __init__(
         self,
@@ -88,47 +147,38 @@ class UniverseMarketContext:
             await self._flush_pending()
 
     async def on_ticker(self, event: MarketEvent):
-        p = event.payload
-        try:
-            close = float(p.get("c", p.get("lastPrice", p.get("price", 0))))
-            change = float(p.get("P", p.get("priceChangePercent", 0)))
-            qv = float(p.get("q", p.get("quoteVolume", 0)))
-            count = int(p.get("n", p.get("count", 0)))
-            high = float(p.get("h", p.get("highPrice", close)))
-            low = float(p.get("l", p.get("lowPrice", close)))
-            bid = float(p.get("b", p.get("bidPrice", 0)))
-            ask = float(p.get("a", p.get("askPrice", 0)))
-            if close <= 0 or not all(
-                math.isfinite(x) for x in (close, change, qv, high, low)
-            ):
-                return
-            row = {
-                "symbol": event.symbol.upper(),
-                "timestamp": event.event_time.timestamp(),
-                "last_price": close,
-                "change_pct_24h": change,
-                "quote_volume_24h": max(0, qv),
-                "trade_count_24h": max(0, count),
-                "range_pct_24h": max(0, (high - low) / close * 100),
-                "spread_pct": (ask - bid) / close * 100 if ask > bid > 0 else None,
-            }
-        except (TypeError, ValueError, OverflowError):
+        normalized = _normalize_ticker_payload(
+            event.symbol.upper(), event.payload, event.event_time.timestamp()
+        )
+        if normalized is None:
             return
-        self.metrics["ticker_events"] += 1
-        symbol = event.symbol.upper()
-        self._memory[symbol] = row
-        self._memory.move_to_end(symbol)
-        while len(self._memory) > self.max_symbols:
-            self._memory.popitem(last=False)
-        if self.redis is not None:
-            self._pending[symbol] = row
-            while len(self._pending) > self._max_pending_fields:
-                self._pending.popitem(last=False)
-                self.metrics["pending_dropped"] += 1
-            # Standalone use (no started flush loop): keep the historical
-            # write-through behaviour so callers see Redis updated immediately.
-            if self._flush_task is None:
-                await self._flush_pending()
+        self._apply_ticker_rows((normalized,))
+        # Standalone use (no started flush loop): keep the historical
+        # write-through behaviour so callers see Redis updated immediately.
+        if self._flush_task is None:
+            await self._flush_pending()
+
+    async def on_ticker_snapshot_batch(self, items: list[dict[str, Any]]) -> None:
+        """Normalize a complete all-market frame off-loop, then apply it atomically."""
+        rows = await asyncio.to_thread(_normalize_ticker_snapshot_batch, items)
+        self._apply_ticker_rows(rows)
+        if self._flush_task is None:
+            await self._flush_pending()
+
+    def _apply_ticker_rows(
+        self, rows: list[tuple[str, dict[str, Any]]] | tuple[tuple[str, dict[str, Any]], ...]
+    ) -> None:
+        for symbol, row in rows:
+            self.metrics["ticker_events"] += 1
+            self._memory[symbol] = row
+            self._memory.move_to_end(symbol)
+            while len(self._memory) > self.max_symbols:
+                self._memory.popitem(last=False)
+            if self.redis is not None:
+                self._pending[symbol] = row
+                while len(self._pending) > self._max_pending_fields:
+                    self._pending.popitem(last=False)
+                    self.metrics["pending_dropped"] += 1
 
     async def _flush_loop(self) -> None:
         while True:
