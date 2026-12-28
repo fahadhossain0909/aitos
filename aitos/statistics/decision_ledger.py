@@ -232,6 +232,45 @@ class DecisionOutcomeLedger:
             connection.execute("COMMIT")
             return updated
 
+    def entity_outcome_states(
+        self, entity_ids: tuple[str, ...] | list[str]
+    ) -> dict[str, tuple[int, int]]:
+        """Return per-entity decision and resolved counts without decoding payloads.
+
+        Markout reconciliation only needs to know whether an entity exists and
+        whether any of its decisions already have an outcome. Reading complete
+        decision rows repeatedly parsed payload_json and needlessly contended
+        with the live decision writer. This bounded aggregate uses the existing
+        entity_id index and leaves the full list_decisions API unchanged.
+        """
+        if isinstance(entity_ids, str):
+            raise ValueError("entity_ids must be a collection of non-empty strings")
+        normalized = tuple(dict.fromkeys(entity_ids))
+        if any(not isinstance(item, str) or not item.strip() for item in normalized):
+            raise ValueError("entity_ids must contain non-empty strings")
+        if not normalized:
+            return {}
+        placeholders = ",".join("?" for _ in normalized)
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT entity_id, COUNT(*) AS total_count,
+                       SUM(CASE WHEN outcome_value IS NOT NULL THEN 1 ELSE 0 END)
+                           AS resolved_count
+                FROM decision_outcomes
+                WHERE entity_id IN ({placeholders})
+                GROUP BY entity_id
+                """,
+                normalized,
+            ).fetchall()
+        return {
+            str(row["entity_id"]): (
+                int(row["total_count"]),
+                int(row["resolved_count"] or 0),
+            )
+            for row in rows
+        }
+
     def list_decisions(
         self,
         *,
