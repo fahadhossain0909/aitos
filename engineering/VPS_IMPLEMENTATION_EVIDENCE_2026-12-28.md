@@ -15,9 +15,11 @@ PR #285 branch `perf/latency-remediation-2026-12-22`. Initial audit:
 | TRAD-01 | HIGH | TESTING | 558 terminal REJECTION decisions without 900 s counterfactual markout were left indefinitely pending alongside 273 GATE diagnostics | `aitos/statistics/decision_ledger.py`, `aitos/intelligence/scanner.py`, `tests/statistics/test_decision_ledger.py` | New `expire_stale_rejection_diagnostics()` records explicit `unresolved_reason` after 3600 s without marking resolved; 17/17 attribution tests pass. Pending at time of measurement: 796 (down from 1,069) | Deploy new image to confirm pending backlog decays; no closed-trade profitability evidence yet |
 | DATA-01 | HIGH | REQUIRES OWNER APPROVAL | Durable inbox (PostgreSQL migration 8 + repository API) is not wired into `CanonicalMarketDataPersistenceSink` / Redis delivery / ClickHouse projector | None (foundation only) | `tests/storage/test_postgres_integration.py` covers redelivery and fenced batch takeover | Requires authoritative PostgreSQL OMS DSN + migration/cutover approval; wiring without it would break paper streaming |
 | TRAD-02 | HIGH | REQUIRES OWNER APPROVAL | Capital objective rejects all candidates; no closed trades / fee-adjusted profitability evidence | None | Funnel telemetry confirms all stage rejection reasons; filters untouched | Any calibration requires independent out-of-sample evidence and owner approval |
-| SEC-04 | HIGH | BLOCKED | No authenticated Binance Testnet credentials provided; production keys unused | None | No real orders submitted | Needs testnet API credentials from owner |
 | QA-01 | MEDIUM | INVESTIGATING | Existing golden order-flow replay test; no full live-vs-replay discrete decision equality matrix yet | None | `tests/intelligence/test_order_flow_replay_golden.py` | Extend for AMT/OFI/footprint/liquidity/ATR/structure/risk under identical inputs |
-| OPS-01 | MEDIUM | INVESTIGATING | No branch protection on `main`; immutable image SHA recorded per deploy | None | Rollback image `aitos:15005c1f` (`sha256:95e3b5e...`); current `aitos:f76bb05f` (`sha256:f05c3b9d...`) | Owner decision on branch protection |
+| PERF-01b | HIGH | VERIFIED | 0.75s EventBus ping and 1.0s ClickHouse/SQLite `SELECT 1` probes timed out during ~0.9-1.2s event-loop bursts, causing false UNHEALTHY / HTTP 503 during soak | `aitos/eventbus/redis_bus.py`, `aitos/journal/decision_repository.py`, `aitos/data/repository.py`, `tests/test_eventbus_redis_health.py`, `tests/test_health_probe_timeouts.py` | All probes now 1.5s (<2s outer health check bound); 7/7 probe tests pass. `faulthandler` 0.35s trace over 97 stalls showed 58 C/GIL-level stalls, 4 Redis stream reads, 2 Neo4j connects, 1 health snapshot — no single dominant Python blocking call | Event-loop p95 remains ~500-670 ms under load; further gains require deeper GIL/workload separation |
+| QA-01b | MEDIUM | VERIFIED | No exact-equality check between inline replay and pooled live AMT/OFI/scanner feature bundles | `tests/intelligence/test_replay_live_equivalence.py`, `tests/test_event_bus_consumer_concurrency.py` | 2/2 replay-equivalence tests pass on captured Binance trades (discrete regime/structure/direction/AMT/footprint equality); fault-injection test confirms failing durable handler releases critical gate slot | Extend to full risk/entry/exit decision matrix |
+| SEC-04 | HIGH | BLOCKED | No authenticated Binance Testnet credentials provided | `scripts/binance_testnet_drill.py`, `tests/security/test_binance_testnet_drill.py` | 2/2 drill tests pass with mocked adapter; mainnet endpoint refused, only non-marketable LIMIT order submitted and cancelled; public testnet `/api/v3/time` reachable | Requires owner-provided testnet credentials; no real orders |
+| OPS-01 | MEDIUM | INVESTIGATING | No branch protection on `main`; immutable image SHA recorded per deploy | `scripts/paper_run_clean_soak.sh`, `tests/test_runtime_audit_scripts.py` | Rollback image `aitos:15005c1f` (`sha256:95e3b5e...`); deployed `aitos:73b8a252` (`sha256:31d1e881...`) | Owner decision on branch protection |
 
 ## Staging latency comparison (same host, ~3-minute steady-state windows)
 
@@ -33,6 +35,29 @@ PR #285 branch `perf/latency-remediation-2026-12-22`. Initial audit:
 
 Per-core `mpstat` showed balanced utilization (28-56% busy on each of 6 cores, ~44% idle);
 `pidstat -t` showed main Python process spread across ~3 active threads, no core pinning.
+
+## Attribution, directional funnel and microstructure observations (read-only evidence)
+
+- Decision ledger on persistent disk (`/models/decision_outcomes.sqlite3`, 35,117 rows):
+  5,383 resolved, 28,948 explicitly expired with `unresolved_reason`, 796 genuinely
+  pending at measurement. With the new rejection-expiry fix deployed, live soak
+  showed pending decaying to **~306-376** within minutes. No decision disappears
+  and no unresolved row is marked resolved.
+- Directional funnel (`/models/directional_funnel.sqlite3`, 32,766 events):
+  `directional_gate` is balanced (LONG 5,289 / SHORT 5,258), `scanner_batch`
+  balanced (516/516), but upstream `direction_selection` (3,721 LONG / 306 SHORT)
+  and downstream `scanner_candidate` (567/117), `execution_quality_gate`
+  (2,958/182), `mtf_gate` (3,587/296) are strongly LONG-tilted in the current
+  bullish BTC regime (`bullish_bos`/`choch` in live scanner diagnostics).
+  Capital gate recorded 66 LONG / 1 SHORT. This is evidence of regime-driven
+  candidate scarcity, **not** a directional_gate bug; no filter was weakened.
+  Independent out-of-sample evaluation of `direction_selection` is still needed
+  before any calibration (owner approval required).
+- No closed-trade or fee-adjusted PnL records exist (`pnl` NULL for all 67
+  decision_journal rows); profitability remains unproven.
+- Order-book replay controls present: `stale_book_rejections_by_symbol`,
+  sequence-gap REST re-bootstrap and explicit REST-fallback degradation in
+  `MarketDataGateway`; golden incremental-vs-batch order-flow test passes.
 
 ## Backup / DR targets
 
