@@ -136,6 +136,7 @@ def market_event_from_wire(payload: dict[str, Any]) -> MarketEvent:
 MarketEventHandler = Callable[[MarketEvent], Awaitable[Any]]
 logger = logging.getLogger(__name__)
 LOCAL_DISPATCH_QUEUE_CAPACITY = 4096
+LOCAL_DISPATCH_WORKERS = 4
 LOCAL_DISPATCH_YIELD_BUDGET_SECONDS = 0.005
 
 
@@ -152,6 +153,11 @@ class MarketDataBus:
             asyncio.Queue(maxsize=LOCAL_DISPATCH_QUEUE_CAPACITY)
         )
         self._local_dispatch_task: asyncio.Task | None = None
+        self._local_dispatch_tasks: set[asyncio.Task] = set()
+        # Multiple workers drain one bounded queue. Per-symbol locks preserve
+        # the original FIFO order for trades/book updates while allowing
+        # independent symbols to progress concurrently.
+        self._local_dispatch_symbol_locks: dict[str, asyncio.Lock] = {}
         self._local_dispatch_enqueued = 0
         self._local_dispatch_completed = 0
         self._local_dispatch_skipped = 0
@@ -245,7 +251,15 @@ class MarketDataBus:
                 self._local_dispatch_queue_wait_ms.append(
                     max(0.0, started - queued_at) * 1000.0
                 )
-                await self._dispatch_local(event)
+                # asyncio.Lock wakes waiters FIFO. Since workers acquire the
+                # symbol lock immediately after dequeue, same-symbol events
+                # retain queue order even when different symbols run in parallel.
+                symbol = str(event.symbol or "").upper()
+                symbol_lock = self._local_dispatch_symbol_locks.setdefault(
+                    symbol, asyncio.Lock()
+                )
+                async with symbol_lock:
+                    await self._dispatch_local(event)
                 self._local_dispatch_completed += 1
             except asyncio.CancelledError:
                 raise
@@ -283,12 +297,16 @@ class MarketDataBus:
     def _queue_local_dispatch(self, event: MarketEvent) -> None:
         if self._local_dispatcher is None:
             return
-        task = self._local_dispatch_task
-        if task is None or task.done():
-            self._local_dispatch_task = asyncio.create_task(
-                self._run_local_dispatch_worker(),
-                name="aitos-market-data-local-dispatch",
-            )
+        active = {task for task in self._local_dispatch_tasks if not task.done()}
+        self._local_dispatch_tasks = active
+        if not active:
+            for worker_index in range(LOCAL_DISPATCH_WORKERS):
+                task = asyncio.create_task(
+                    self._run_local_dispatch_worker(),
+                    name=f"aitos-market-data-local-dispatch-{worker_index}",
+                )
+                self._local_dispatch_tasks.add(task)
+            self._local_dispatch_task = next(iter(self._local_dispatch_tasks))
         try:
             self._local_dispatch_queue.put_nowait((event, time.perf_counter()))
             self._local_dispatch_enqueued += 1
@@ -339,6 +357,10 @@ class MarketDataBus:
         return {
             "queue_depth": self._local_dispatch_queue.qsize(),
             "queue_capacity": self._local_dispatch_queue.maxsize,
+            "worker_count": len(
+                [task for task in self._local_dispatch_tasks if not task.done()]
+            ),
+            "symbol_ordering": "fifo_per_symbol",
             "enqueued": self._local_dispatch_enqueued,
             "completed": self._local_dispatch_completed,
             "skipped_fallback_to_redis": self._local_dispatch_skipped,
@@ -358,8 +380,10 @@ class MarketDataBus:
     async def shutdown_local_dispatcher(
         self, grace_period_seconds: float = 1.0
     ) -> None:
-        task = self._local_dispatch_task
-        if task is None:
+        tasks = {task for task in self._local_dispatch_tasks if not task.done()}
+        if not tasks:
+            self._local_dispatch_task = None
+            self._local_dispatch_tasks.clear()
             return
         try:
             await asyncio.wait_for(
@@ -371,10 +395,11 @@ class MarketDataBus:
                 "local market-data dispatch did not drain before shutdown; Redis replay remains authoritative",
                 extra={"aitos_extra": self.local_dispatch_snapshot()},
             )
-        if not task.done():
+        for task in tasks:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         self._local_dispatch_task = None
+        self._local_dispatch_tasks.clear()
         # Undelivered fast-path items remain in Redis for normal consumer replay.
         while True:
             try:
