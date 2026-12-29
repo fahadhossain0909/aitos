@@ -20,20 +20,11 @@ class FrozenDict(dict):
     """A recursively frozen dict that remains JSON-encoder compatible."""
 
     def __init__(self, value: Mapping | None = None, **kwargs: Any) -> None:
-        # Book depth payloads contain hundreds of tiny scalar-only level
-        # mappings. Copy those directly in C after one scalar validation pass,
-        # avoiding a Python freeze_value call for every level and the
-        # intermediate source/items allocations.
-        if (
-            not kwargs
-            and type(value) is dict
-            and all(_is_scalar_type(type(item)) for item in value.values())
-        ):
-            dict.__init__(self, value)
-            return
-
         source = dict(value or {})
         source.update(kwargs)
+        # Inline the scalar check: market payloads are mostly flat scalar
+        # maps, and calling freeze_value per key (which then runs ABC
+        # isinstance checks) dominated ticker/book normalization CPU.
         items: list[tuple[Any, Any]] = []
         for key, item in source.items():
             if _is_scalar_type(type(item)):
@@ -70,15 +61,6 @@ class FrozenList(list):
     """A recursively frozen list that preserves list equality and JSON shape."""
 
     def __init__(self, values=()) -> None:
-        # Depth delta levels are commonly two-scalar lists. Copy scalar-only
-        # lists directly in C after validating them, without a Python append
-        # and recursive dispatch for every price/quantity pair.
-        if type(values) is list and all(
-            _is_scalar_type(type(item)) for item in values
-        ):
-            list.__init__(self, values)
-            return
-
         items: list[Any] = []
         for item in values:
             if _is_scalar_type(type(item)):
