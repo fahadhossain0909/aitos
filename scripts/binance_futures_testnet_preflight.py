@@ -71,14 +71,18 @@ async def run_preflight(
         if not isinstance(open_orders, list):
             raise RuntimeError("Futures open-order inventory is not a complete list")
         if not isinstance(open_algo_orders, list):
-            raise RuntimeError("Futures conditional-order inventory is not a complete list")
+            raise RuntimeError(
+                "Futures conditional-order inventory is not a complete list"
+            )
         if isinstance(equity, bool) or not isinstance(equity, (Decimal, int, float)):
             raise RuntimeError("Futures account equity response is invalid")
 
         open_positions = 0
         for row in positions:
             if not isinstance(row, dict):
-                raise RuntimeError("Futures position inventory contains a malformed row")
+                raise RuntimeError(
+                    "Futures position inventory contains a malformed row"
+                )
             try:
                 amount = Decimal(str(row.get("positionAmt", "0")))
             except Exception as exc:
