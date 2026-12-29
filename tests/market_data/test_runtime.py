@@ -87,7 +87,15 @@ async def test_runtime_restarts_streams_after_unexpected_end():
     )
 
     await runtime.start()
-    await asyncio.sleep(1.2)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 5.0
+    while (
+        len(published) < 2
+        or adapter.trade_starts < 2
+        or adapter.book_starts < 2
+        or gateway.health.reconnect_count < 2
+    ) and loop.time() < deadline:
+        await asyncio.sleep(0.05)
     await runtime.stop()
 
     assert len(published) >= 2
