@@ -130,3 +130,34 @@ def test_freeze_scalar_mapping_sequence_is_deeply_immutable_and_detached():
         levels[0]["price"] = 101.0
     with pytest.raises(TypeError, match="scalar-only"):
         freeze_scalar_mapping_sequence([{"price": {"nested": 1}}])
+
+
+def test_book_snapshot_bridge_reuses_frozen_scalar_reduction_rows():
+    from aitos.market_data.legacy_bridge import book_snapshot_event
+    from aitos.models.market import OrderBookSnapshot
+
+    source_depth = {
+        "event_time_ms": 1_800_000_000_000,
+        "first_update_id": 10,
+        "final_update_id": 11,
+        "previous_update_id": 9,
+        "reductions": [{"side": "bid", "price": 100.0, "quantity": 2.0}],
+    }
+    book = OrderBookSnapshot(
+        symbol="BTCUSDT",
+        bids=((100.0, 2.0),),
+        asks=((101.0, 3.0),),
+        last_update_id=11,
+        timestamp=datetime.now(timezone.utc),
+        depth_event=source_depth,
+    )
+
+    event = book_snapshot_event(book)
+    reductions = event.payload["depth_event"]["reductions"]
+
+    assert isinstance(reductions, FrozenList)
+    assert isinstance(reductions[0], FrozenDict)
+    assert reductions[0] == source_depth["reductions"][0]
+    with pytest.raises(TypeError, match="immutable"):
+        reductions[0]["quantity"] = 99.0
+    assert source_depth["reductions"][0]["quantity"] == 2.0
