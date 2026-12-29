@@ -101,7 +101,6 @@ def test_operational_entrypoints_install_pipeline_telemetry_before_runtime_start
         assert install_at < call_at < runtime_at
 
 
-
 @pytest.mark.asyncio
 async def test_zero_transaction_timestamp_falls_back_to_valid_exchange_time():
     class ZeroTransactionTimeWebSocket:
