@@ -242,3 +242,20 @@ def test_staging_workflow_collects_active_binance_recovery_evidence():
     assert "--expected-venues binance" in workflow
     assert "venue-recovery.json" in workflow
     assert "steps.venue_recovery_observation.outcome == 'failure'" in workflow
+
+
+def test_staging_credentials_are_generated_once_and_postgres_dsn_is_wired():
+    deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+
+    assert 'saved_secret POSTGRES_PASSWORD' in deploy
+    assert 'POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(openssl rand -hex 32)}"' in deploy
+    assert 'POSTGRES_PASSWORD=%s' in deploy
+    assert 'urllib.parse.quote' in deploy
+    assert 'AITOS_POSTGRES_OMS_DSN=$AITOS_POSTGRES_OMS_DSN' in deploy
+    assert 'POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"' in compose
+    assert 'profiles: [live]' in compose
+    assert 'postgres: {condition: service_healthy}' in compose
+    assert 'POSTGRES_PASSWORD=' in env_example
+    assert 'AITOS_POSTGRES_OMS_DSN=' in env_example
