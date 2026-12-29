@@ -148,10 +148,11 @@ async def test_future_exchange_timestamp_is_reported_as_clock_skew_not_zero_age(
 
 @pytest.mark.asyncio
 async def test_mark_price_uses_event_time_not_next_funding_time():
+    event_ms = int(time.time() * 1000) - 25
+    funding_ms = event_ms + 4 * 60 * 60 * 1000
+
     class MarkPriceWebSocket:
         async def recv(self):
-            event_ms = int(time.time() * 1000) - 25
-            funding_ms = event_ms + 4 * 60 * 60 * 1000
             return json.dumps(
                 {
                     "stream": "btcusdt@markPrice@1s",
@@ -177,10 +178,11 @@ async def test_mark_price_uses_event_time_not_next_funding_time():
 
 @pytest.mark.asyncio
 async def test_kline_uses_event_time_not_candle_close_time():
+    event_ms = int(time.time() * 1000) - 25
+    close_ms = event_ms + 60_000
+
     class KlineWebSocket:
         async def recv(self):
-            event_ms = int(time.time() * 1000) - 25
-            close_ms = event_ms + 60_000
             return json.dumps(
                 {
                     "stream": "btcusdt@kline_1m",
