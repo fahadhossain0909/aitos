@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+import pytest
+
 from aitos.market_data.bus import (
     MarketDataBus,
     channel_for,
@@ -128,3 +130,35 @@ async def test_market_bus_preserves_redis_delivery_context_out_of_band():
             delivery_context=context,
         ).to_wire()
     )
+
+
+def test_book_snapshot_wire_decode_keeps_level_rows_immutable():
+    from aitos.core.immutable import FrozenDict, FrozenList
+    from aitos.market_data.legacy_bridge import book_snapshot_event
+    from aitos.models.market import OrderBookSnapshot
+
+    book = OrderBookSnapshot(
+        symbol="BTCUSDT",
+        bids=((100.0, 2.0),),
+        asks=((101.0, 3.0),),
+        last_update_id=11,
+        timestamp=datetime.now(timezone.utc),
+        depth_event={
+            "event_time_ms": 1_800_000_000_000,
+            "first_update_id": 10,
+            "final_update_id": 11,
+            "previous_update_id": 9,
+            "reductions": [{"side": "bid", "price": 100.0, "quantity": 2.0}],
+        },
+    )
+    source = book_snapshot_event(book)
+    restored = market_event_from_wire(market_event_to_wire(source))
+
+    assert restored.payload == source.payload
+    assert isinstance(restored.payload["bids"], FrozenList)
+    assert isinstance(restored.payload["bids"][0], FrozenDict)
+    assert isinstance(
+        restored.payload["depth_event"]["reductions"][0], FrozenDict
+    )
+    with pytest.raises(TypeError, match="immutable"):
+        restored.payload["bids"][0]["price"] = 99.0
