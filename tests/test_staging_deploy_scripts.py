@@ -286,3 +286,14 @@ def test_database_compose_has_no_insecure_password_fallbacks():
     assert "CLICKHOUSE_PASSWORD=" in env_example
     assert "NEO4J_PASSWORD=" in env_example
     assert "POSTGRES_PASSWORD=" in env_example
+
+
+def test_postgres_data_directory_is_part_of_durable_storage_bootstrap():
+    bootstrap = (ROOT / "scripts" / "bootstrap_storage.sh").read_text(encoding="utf-8")
+    deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8")
+
+    assert "databases/postgres" in bootstrap
+    assert "POSTGRES_DATA_DIR=$AITOS_DATA_ROOT/databases/postgres" in deploy
+    assert "POSTGRES_DATA_DIR=$AITOS_DATA_ROOT/databases/postgres" in workflow
+    assert "databases/postgres" in workflow
