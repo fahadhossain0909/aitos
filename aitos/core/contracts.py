@@ -57,6 +57,9 @@ class Event:
     created_at: str = field(default_factory=_utc_now_iso)
     correlation_id: str | None = None
     schema_version: str = "1.0"
+    delivery_context: dict[str, Any] | None = field(
+        default=None, compare=False, repr=False
+    )
 
     def to_wire(self) -> dict[str, Any]:
         """Serialize to a flat dict suitable for Redis Streams (str values)."""

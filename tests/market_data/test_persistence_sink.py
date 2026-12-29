@@ -684,3 +684,103 @@ async def test_persistence_stage_latency_ignores_replayed_event_age():
     assert snapshot.latency_sample_count >= 1
     assert snapshot.latency_max_ms is not None
     assert snapshot.latency_max_ms < 5_000
+
+
+@pytest.mark.asyncio
+async def test_durable_inbox_precedes_projection_and_completion_precedes_ack():
+    calls = []
+
+    class OrderedRepository(FakeRepository):
+        async def save_market_events_versioned(self, events):
+            calls.append("clickhouse")
+            await super().save_market_events_versioned(events)
+
+    class FakeInbox:
+        async def record_market_event_delivery(self, **kwargs):
+            calls.append("inbox_insert")
+            assert kwargs["stream_key"] == "aitos:stream:market.trade"
+            assert kwargs["consumer_group"] == "market-persistence"
+            assert kwargs["entry_id"] == "1700000000000-1"
+            return {
+                "status": "pending",
+                "entry_id": kwargs["entry_id"],
+                "batch_id": None,
+            }
+
+        async def create_market_event_batch(self, **kwargs):
+            calls.append("batch_freeze")
+            assert kwargs["entry_ids"] == ["1700000000000-1"]
+            return {"batch_id": "batch-1"}
+
+        async def claim_market_event_batch(self, **kwargs):
+            calls.append("batch_claim")
+            return {"batch_id": kwargs["batch_id"]}
+
+        async def complete_market_event_batch(self, **kwargs):
+            calls.append("inbox_projected")
+            return 1
+
+        async def release_market_event_batch(self, **kwargs):
+            calls.append("inbox_released")
+            return True
+
+    repo = OrderedRepository()
+    sink = make_sink(repo)
+    sink._durable_inbox_repository = FakeInbox()
+    sink._inbox_lease_owner = "test-worker"
+    worker = asyncio.create_task(sink._worker(0))
+    try:
+        source_event = replace(
+            trade_event(202),
+            delivery_context={
+                "stream_key": "aitos:stream:market.trade",
+                "consumer_group": "market-persistence",
+                "entry_id": "1700000000000-1",
+            },
+        )
+        await asyncio.wait_for(sink._persist_before_ack(source_event), timeout=1.0)
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    assert calls == [
+        "inbox_insert",
+        "batch_freeze",
+        "batch_claim",
+        "clickhouse",
+        "inbox_projected",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_filtered_event_does_not_create_durable_inbox_row():
+    class Inbox:
+        calls = 0
+
+        async def record_market_event_delivery(self, **kwargs):
+            self.calls += 1
+            raise AssertionError("filtered events must not enter the durable inbox")
+
+    sink = make_sink(FakeRepository())
+    sink._durable_inbox_repository = Inbox()
+    filtered = replace(
+        trade_event(203, symbol="ETHUSDT"),
+        delivery_context={
+            "stream_key": "aitos:stream:market.trade",
+            "consumer_group": "market-persistence",
+            "entry_id": "1700000000000-2",
+        },
+    )
+    await sink._persist_before_ack(filtered)
+    assert sink._durable_inbox_repository.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_required_durable_inbox_fails_closed_without_market_repository(
+    monkeypatch,
+):
+    monkeypatch.setenv("AITOS_DURABLE_MARKET_INBOX_REQUIRED", "true")
+    monkeypatch.delenv("AITOS_POSTGRES_OMS_DSN", raising=False)
+    sink = CanonicalMarketDataPersistenceSink(None, None)
+    with pytest.raises(RuntimeError, match="ClickHouse repository is unavailable"):
+        await sink.initialize()

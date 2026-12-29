@@ -6,7 +6,9 @@ import asyncio
 import hashlib
 import inspect
 import os
+import socket
 import time
+import uuid
 from collections import defaultdict, deque
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -16,7 +18,7 @@ from aitos.data.repository import MarketDataRepository
 from aitos.eventbus.redis_bus import EventBus, Subscription
 from aitos.models.market import OrderBookSnapshot, TradeTick
 
-from .bus import MarketDataBus
+from .bus import MarketDataBus, market_event_to_wire
 from .channels import GROUP_PERSISTENCE
 from .contracts import MarketEvent, MarketEventType
 
@@ -57,6 +59,14 @@ class CanonicalMarketDataPersistenceSink:
     ) -> None:
         self._bus = MarketDataBus(event_bus)
         self._repository = repository
+        self._durable_inbox_repository = None
+        self._owns_durable_inbox_repository = False
+        self._inbox_lease_owner = (
+            f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex}"
+        )
+        self._durable_inbox_required = os.getenv(
+            "AITOS_DURABLE_MARKET_INBOX_REQUIRED", "false"
+        ).strip().lower() in {"1", "true", "yes", "on"}
         self._historical_books = {s.upper() for s in historical_book_symbols}
         self._historical_trades = {s.upper() for s in historical_trade_symbols}
         self._book_interval = max(0.1, book_interval_seconds)
@@ -105,9 +115,28 @@ class CanonicalMarketDataPersistenceSink:
         self._server_latency_task: asyncio.Task | None = None
 
     async def initialize(self) -> None:
-        if self._initialized or self._repository is None:
+        if self._initialized:
+            return
+        if self._repository is None:
+            if self._durable_inbox_required:
+                raise RuntimeError(
+                    "durable market inbox is required but ClickHouse repository is unavailable"
+                )
             self._initialized = True
             return
+        postgres_dsn = os.getenv("AITOS_POSTGRES_OMS_DSN", "").strip()
+        if postgres_dsn:
+            from aitos.data.postgres_repository import PostgresMarketDataRepository
+
+            self._durable_inbox_repository = PostgresMarketDataRepository(
+                postgres_dsn, min_size=1, max_size=3
+            )
+            await self._durable_inbox_repository.initialize({})
+            self._owns_durable_inbox_repository = True
+        elif self._durable_inbox_required:
+            raise RuntimeError(
+                "durable market inbox is required but AITOS_POSTGRES_OMS_DSN is unset"
+            )
         self._subscriptions = []
         for event_type in sorted(
             self._persist_event_types, key=lambda item: item.value
@@ -177,6 +206,13 @@ class CanonicalMarketDataPersistenceSink:
                         completion.cancel()
                 self._shutdown_dropped += 1
                 self._queue.task_done()
+        if (
+            self._owns_durable_inbox_repository
+            and self._durable_inbox_repository is not None
+        ):
+            await self._durable_inbox_repository.shutdown()
+            self._durable_inbox_repository = None
+            self._owns_durable_inbox_repository = False
         self._initialized = False
 
     async def _wait(self, subscription: Subscription) -> None:
@@ -185,8 +221,71 @@ class CanonicalMarketDataPersistenceSink:
         except asyncio.CancelledError:
             pass
 
+    def _is_persistable_event(self, event: MarketEvent) -> bool:
+        """Apply the sink's retention policy before creating durable inbox rows."""
+        if (
+            self._repository is None
+            or event.event_type not in self._persist_event_types
+        ):
+            self._filtered += 1
+            return False
+        if event.event_type is MarketEventType.TRADE:
+            allowed = event.symbol.upper() in self._historical_trades
+        elif event.event_type in {MarketEventType.TICKER, MarketEventType.KLINE}:
+            allowed = event.symbol.upper() in self._historical_trades
+        elif event.event_type in {
+            MarketEventType.BOOK_DELTA,
+            MarketEventType.BOOK_SNAPSHOT,
+        }:
+            allowed = event.symbol.upper() in self._historical_books
+        else:
+            allowed = False
+        if not allowed:
+            self._filtered += 1
+            return False
+        if event.event_type is MarketEventType.BOOK_SNAPSHOT:
+            now = datetime.now(timezone.utc)
+            previous = self._last_book_persist.get(event.symbol)
+            pending = self._pending_book_persist.get(event.symbol)
+            if (
+                previous is not None
+                and (now - previous).total_seconds() < self._book_interval
+            ) or (pending is not None and pending != event.event_id):
+                self._filtered += 1
+                return False
+            # Reserve this symbol before the asynchronous inbox round-trip.
+            self._pending_book_persist[event.symbol] = event.event_id
+        return True
+
     async def _persist_before_ack(self, event: MarketEvent) -> None:
-        """Return to Redis only after the event has reached durable storage."""
+        """Register Redis delivery first; ACK follows ClickHouse and inbox commit."""
+        if not self._is_persistable_event(event):
+            return
+        inbox = self._durable_inbox_repository
+        if inbox is not None:
+            context = dict(event.delivery_context or {})
+            required = {"stream_key", "consumer_group", "entry_id"}
+            if not required.issubset(context):
+                raise RuntimeError(
+                    "Redis delivery identity missing before durable inbox insert"
+                )
+            try:
+                delivery = await inbox.record_market_event_delivery(
+                    stream_key=str(context["stream_key"]),
+                    consumer_group=str(context["consumer_group"]),
+                    entry_id=str(context["entry_id"]),
+                    event_id=str(event.event_id),
+                    payload=market_event_to_wire(event),
+                )
+            except BaseException:
+                self._finalize_book_snapshot(event, persisted=False)
+                raise
+            if delivery.get("status") == "projected":
+                self._finalize_book_snapshot(event, persisted=True)
+                return
+            context["entry_id"] = str(delivery["entry_id"])
+            context["batch_id"] = delivery.get("batch_id")
+            event = replace(event, delivery_context=context)
         completion = await self._enqueue(event)
         if completion is not None:
             from aitos.eventbus.consumer_concurrency import record_persistence_wait
@@ -199,38 +298,7 @@ class CanonicalMarketDataPersistenceSink:
 
     async def _enqueue(self, event: MarketEvent) -> asyncio.Future[None] | None:
         """Admit a historical event and expose its durable-write completion."""
-        if self._repository is None:
-            return
-        if event.event_type not in self._persist_event_types:
-            self._filtered += 1
-            return
-        if event.event_type is MarketEventType.TRADE:
-            if event.symbol.upper() not in self._historical_trades:
-                self._filtered += 1
-                return
-        elif event.event_type is MarketEventType.BOOK_DELTA:
-            if event.symbol.upper() not in self._historical_books:
-                self._filtered += 1
-                return
-        elif event.event_type in {MarketEventType.TICKER, MarketEventType.KLINE}:
-            if event.symbol.upper() not in self._historical_trades:
-                self._filtered += 1
-                return
-        elif event.event_type is MarketEventType.BOOK_SNAPSHOT:
-            if event.symbol.upper() not in self._historical_books:
-                self._filtered += 1
-                return
-            now = datetime.now(timezone.utc)
-            previous = self._last_book_persist.get(event.symbol)
-            pending_event_id = self._pending_book_persist.get(event.symbol)
-            if (
-                previous is not None
-                and (now - previous).total_seconds() < self._book_interval
-            ) or pending_event_id is not None:
-                self._filtered += 1
-                return
-        else:
-            self._filtered += 1
+        if not self._is_persistable_event(event):
             return
         completion: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         try:
@@ -241,6 +309,8 @@ class CanonicalMarketDataPersistenceSink:
                 # but mark it persisted only after the durable batch succeeds.
                 self._pending_book_persist[event.symbol] = event.event_id
         except asyncio.QueueFull:
+            if self._pending_book_persist.get(event.symbol) == event.event_id:
+                self._pending_book_persist.pop(event.symbol, None)
             # Fail the Redis handler so the source entry is retried/DLQ'd, never ACKed.
             self._rejected += 1
             try:
@@ -429,10 +499,10 @@ class CanonicalMarketDataPersistenceSink:
             # Keep lightweight repository doubles and legacy adapters
             # compatible; the production repository accepts the stable key.
             writer_identity = getattr(writer, "__func__", writer)
-            parameters = self._WRITER_PARAM_CACHE.get(id(writer_identity))
+            parameters = self._WRITER_PARAM_CACHE.get(writer_identity)
             if parameters is None:
                 parameters = frozenset(inspect.signature(writer).parameters)
-                self._WRITER_PARAM_CACHE[id(writer_identity)] = parameters
+                self._WRITER_PARAM_CACHE[writer_identity] = parameters
             if idempotency_key and "idempotency_key" in parameters:
                 await writer(payload, idempotency_key=idempotency_key)
             else:
@@ -443,6 +513,117 @@ class CanonicalMarketDataPersistenceSink:
             )
 
     async def _persist_batch(self, events: list[MarketEvent]) -> None:
+        inbox = self._durable_inbox_repository
+        claims: list[dict[str, Any]] = []
+        if inbox is not None:
+            # Freeze exactly the events already coalesced by this writer worker.
+            # One PostgreSQL batch per Redis stream/group keeps DB round-trips bounded.
+            grouped: dict[tuple[str, str, str | None], list[MarketEvent]] = defaultdict(
+                list
+            )
+            for event in events:
+                context = dict(event.delivery_context or {})
+                required = {"stream_key", "consumer_group", "entry_id"}
+                if not required.issubset(context):
+                    raise RuntimeError(
+                        "durable inbox enabled but event has no Redis delivery identity"
+                    )
+                grouped[
+                    (
+                        str(context["stream_key"]),
+                        str(context["consumer_group"]),
+                        str(context["batch_id"]) if context.get("batch_id") else None,
+                    )
+                ].append(event)
+
+            seen_batch_ids: set[str] = set()
+            for (
+                stream_key,
+                consumer_group,
+                existing_batch_id,
+            ), batch_events in grouped.items():
+                batch_id = existing_batch_id
+                if batch_id is None:
+                    entry_ids = list(
+                        dict.fromkeys(
+                            str(dict(event.delivery_context or {})["entry_id"])
+                            for event in batch_events
+                        )
+                    )
+                    frozen = await inbox.create_market_event_batch(
+                        stream_key=stream_key,
+                        consumer_group=consumer_group,
+                        entry_ids=entry_ids,
+                    )
+                    if frozen is None:
+                        raise RuntimeError(
+                            "could not freeze exact Redis entries into a durable batch"
+                        )
+                    batch_id = str(frozen["batch_id"])
+                if batch_id in seen_batch_ids:
+                    continue
+                seen_batch_ids.add(batch_id)
+                lease_owner = self._inbox_lease_owner
+                lease_fence = time.time_ns()
+                claim = await inbox.claim_market_event_batch(
+                    batch_id=batch_id,
+                    lease_owner=lease_owner,
+                    lease_fence=lease_fence,
+                    lease_seconds=120.0,
+                )
+                if claim is None:
+                    # Another consumer may already be projecting this fixed batch.
+                    # Wait for its durable completion or lease expiry; never ACK early.
+                    deadline = time.monotonic() + 125.0
+                    state = await inbox.get_market_event_batch_state(batch_id=batch_id)
+                    while (
+                        claim is None
+                        and state != "projected"
+                        and time.monotonic() < deadline
+                    ):
+                        await asyncio.sleep(0.25)
+                        state = await inbox.get_market_event_batch_state(
+                            batch_id=batch_id
+                        )
+                        if state == "projected":
+                            break
+                        lease_fence = time.time_ns()
+                        claim = await inbox.claim_market_event_batch(
+                            batch_id=batch_id,
+                            lease_owner=lease_owner,
+                            lease_fence=lease_fence,
+                            lease_seconds=120.0,
+                        )
+                    if state == "projected":
+                        continue
+                if claim is None:
+                    raise RuntimeError(
+                        "durable inbox batch lease could not be acquired"
+                    )
+                claims.append(
+                    {
+                        "batch_id": batch_id,
+                        "lease_owner": lease_owner,
+                        "lease_fence": lease_fence,
+                    }
+                )
+        try:
+            await self._persist_batch_without_inbox(events)
+        except BaseException as exc:
+            if inbox is not None:
+                for claim in claims:
+                    try:
+                        await inbox.release_market_event_batch(
+                            **claim, error=f"{type(exc).__name__}: {exc}"
+                        )
+                    except Exception:
+                        pass
+            raise
+        if inbox is not None:
+            for claim in claims:
+                await inbox.complete_market_event_batch(**claim)
+
+    async def _persist_batch_without_inbox(self, events: list[MarketEvent]) -> None:
         if self._repository is None or not events:
             return
         batch_started = time.perf_counter()
@@ -626,7 +807,7 @@ class CanonicalMarketDataPersistenceSink:
             "max_ms": round(ordered[-1], 3),
         }
 
-    _WRITER_PARAM_CACHE: dict[int, frozenset[str]] = {}
+    _WRITER_PARAM_CACHE: dict[Any, frozenset[str]] = {}
 
     def _server_latency_diagnostics_enabled(self) -> bool:
         return os.getenv(
@@ -692,6 +873,10 @@ class CanonicalMarketDataPersistenceSink:
     def snapshot(self) -> dict[str, object]:
         return {
             "initialized": self._initialized,
+            "durable_inbox": {
+                "enabled": self._durable_inbox_repository is not None,
+                "required": self._durable_inbox_required,
+            },
             "queue_depth": self._pending_queue_depth(),
             "queue_capacity": self._queue.maxsize,
             "total_queue_capacity": self._queue.maxsize,

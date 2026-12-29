@@ -7,6 +7,7 @@ import logging
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -688,6 +689,10 @@ class MarketDataBus:
         async def _handle(event: Event) -> Any:
             started = time.perf_counter()
             market_event = market_event_from_wire(event.payload)
+            if event.delivery_context is not None:
+                market_event = replace(
+                    market_event, delivery_context=dict(event.delivery_context)
+                )
             symbol = str(market_event.symbol or "")
             try:
                 from aitos.forensics.data_flow_hooks import note_trace, record_input

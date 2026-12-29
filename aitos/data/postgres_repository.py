@@ -465,7 +465,11 @@ class PostgresMarketDataRepository:
                 VALUES ($1, $2, $3, $4, $5::jsonb)
                 ON CONFLICT DO NOTHING
                 """,
-                stream_key, consumer_group, entry_id, event_id, encoded,
+                stream_key,
+                consumer_group,
+                entry_id,
+                event_id,
+                encoded,
             )
             row = await conn.fetchrow(
                 """
@@ -479,49 +483,88 @@ class PostgresMarketDataRepository:
                 LIMIT 1
                 FOR UPDATE
                 """,
-                stream_key, consumer_group, entry_id, event_id,
+                stream_key,
+                consumer_group,
+                entry_id,
+                event_id,
             )
             if row is None:
                 raise RuntimeError("durable market inbox insert was not observable")
             if row["entry_id"] == entry_id and row["event_id"] != event_id:
                 raise RuntimeError("Redis stream entry ID was reused for another event")
             if row["event_id"] != event_id:
-                raise RuntimeError("Redis delivery identity conflicts with an existing event")
+                raise RuntimeError(
+                    "Redis delivery identity conflicts with an existing event"
+                )
             stored_payload = self._decode_payload(row["payload"])
-            if json.dumps(
-                stored_payload, sort_keys=True, default=str, separators=(",", ":"),
-                allow_nan=False,
-            ) != encoded:
+            if (
+                json.dumps(
+                    stored_payload,
+                    sort_keys=True,
+                    default=str,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                )
+                != encoded
+            ):
                 raise RuntimeError("event_id was reused with a different payload")
             result = dict(row)
             result["duplicate_delivery"] = row["entry_id"] != entry_id
             return result
 
     async def create_market_event_batch(
-        self, *, stream_key: str, consumer_group: str, limit: int = 100
+        self,
+        *,
+        stream_key: str,
+        consumer_group: str,
+        limit: int = 100,
+        entry_ids: list[str] | None = None,
     ) -> dict[str, Any] | None:
         """Atomically freeze batch membership before any projection attempt."""
         self._require_initialized()
         bounded_limit = max(1, min(1000, int(limit)))
         async with self._pool.acquire() as conn, conn.transaction():
-            rows = await conn.fetch(
-                """
-                SELECT entry_id, event_id
-                FROM aitos_market_event_inbox
-                WHERE stream_key = $1 AND consumer_group = $2
-                  AND status = 'pending' AND batch_id IS NULL
-                ORDER BY first_seen_at, entry_id
-                LIMIT $3
-                FOR UPDATE SKIP LOCKED
-                """,
-                stream_key, consumer_group, bounded_limit,
-            )
+            if entry_ids is not None:
+                requested = list(dict.fromkeys(str(item) for item in entry_ids))
+                if not requested or any(not item for item in requested):
+                    raise ValueError("entry_ids must contain non-empty Redis IDs")
+                rows = await conn.fetch(
+                    """
+                    SELECT entry_id, event_id
+                    FROM aitos_market_event_inbox
+                    WHERE stream_key = $1 AND consumer_group = $2
+                      AND status = 'pending' AND batch_id IS NULL
+                      AND entry_id = ANY($3::text[])
+                    ORDER BY array_position($3::text[], entry_id)
+                    FOR UPDATE SKIP LOCKED
+                    """,
+                    stream_key,
+                    consumer_group,
+                    requested,
+                )
+                if len(rows) != len(requested):
+                    return None
+            else:
+                rows = await conn.fetch(
+                    """
+                    SELECT entry_id, event_id
+                    FROM aitos_market_event_inbox
+                    WHERE stream_key = $1 AND consumer_group = $2
+                      AND status = 'pending' AND batch_id IS NULL
+                    ORDER BY first_seen_at, entry_id
+                    LIMIT $3
+                    FOR UPDATE SKIP LOCKED
+                    """,
+                    stream_key,
+                    consumer_group,
+                    bounded_limit,
+                )
             if not rows:
                 return None
             entry_ids = [str(row["entry_id"]) for row in rows]
-            material = "\n".join(
-                [stream_key, consumer_group, *entry_ids]
-            ).encode("utf-8")
+            material = "\n".join([stream_key, consumer_group, *entry_ids]).encode(
+                "utf-8"
+            )
             batch_id = hashlib.sha256(material).hexdigest()
             await conn.execute(
                 """
@@ -530,7 +573,10 @@ class PostgresMarketDataRepository:
                 VALUES ($1, $2, $3, $4)
                 ON CONFLICT (batch_id) DO NOTHING
                 """,
-                batch_id, stream_key, consumer_group, len(rows),
+                batch_id,
+                stream_key,
+                consumer_group,
+                len(rows),
             )
             for ordinal, row in enumerate(rows):
                 entry_id = str(row["entry_id"])
@@ -542,7 +588,11 @@ class PostgresMarketDataRepository:
                     WHERE stream_key = $1 AND consumer_group = $2
                       AND entry_id = $3 AND status = 'pending' AND batch_id IS NULL
                     """,
-                    stream_key, consumer_group, entry_id, batch_id, ordinal,
+                    stream_key,
+                    consumer_group,
+                    entry_id,
+                    batch_id,
+                    ordinal,
                 )
                 await conn.execute(
                     """
@@ -551,7 +601,11 @@ class PostgresMarketDataRepository:
                     VALUES ($1, $2, $3, $4, $5)
                     ON CONFLICT DO NOTHING
                     """,
-                    batch_id, stream_key, consumer_group, entry_id, ordinal,
+                    batch_id,
+                    stream_key,
+                    consumer_group,
+                    entry_id,
+                    ordinal,
                 )
             return {
                 "batch_id": batch_id,
@@ -561,8 +615,22 @@ class PostgresMarketDataRepository:
                 "expected_count": len(rows),
             }
 
+    async def get_market_event_batch_state(self, *, batch_id: str) -> str | None:
+        """Read a batch state so duplicate Redis deliveries can observe completion."""
+        self._require_initialized()
+        async with self._pool.acquire() as conn:
+            value = await conn.fetchval(
+                "SELECT state FROM aitos_market_event_batches WHERE batch_id = $1",
+                batch_id,
+            )
+        return str(value) if value is not None else None
+
     async def claim_market_event_batch(
-        self, *, batch_id: str, lease_owner: str, lease_fence: int,
+        self,
+        *,
+        batch_id: str,
+        lease_owner: str,
+        lease_fence: int,
         lease_seconds: float = 30.0,
     ) -> dict[str, Any] | None:
         """Claim/reclaim a fixed batch; stale fencing generations cannot win."""
@@ -587,7 +655,10 @@ class PostgresMarketDataRepository:
                 RETURNING batch_id, stream_key, consumer_group, expected_count,
                           lease_owner, lease_fence, lease_until, attempts
                 """,
-                batch_id, lease_owner, int(lease_fence), duration,
+                batch_id,
+                lease_owner,
+                int(lease_fence),
+                duration,
             )
             if batch is None:
                 return None
@@ -631,7 +702,9 @@ class PostgresMarketDataRepository:
                   AND lease_until > now()
                 RETURNING expected_count
                 """,
-                batch_id, lease_owner, int(lease_fence),
+                batch_id,
+                lease_owner,
+                int(lease_fence),
             )
             if batch is None:
                 raise RuntimeError("stale or expired market batch fence")
@@ -662,7 +735,10 @@ class PostgresMarketDataRepository:
                 WHERE batch_id = $1 AND state = 'leased'
                   AND lease_owner = $2 AND lease_fence = $3
                 """,
-                batch_id, lease_owner, int(lease_fence), str(error)[:1000],
+                batch_id,
+                lease_owner,
+                int(lease_fence),
+                str(error)[:1000],
             )
         return result.endswith(" 1")
 

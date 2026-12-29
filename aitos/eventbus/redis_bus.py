@@ -1482,6 +1482,16 @@ class EventBus(AITOSModule):
                     failures = 0
                     try:
                         event = self._decode_stream_event(entry[0], entry[1], fields)
+                        # Preserve the exact Redis delivery identity through semantic
+                        # adapters so durable inbox registration precedes handler ACK.
+                        event = replace(
+                            event,
+                            delivery_context={
+                                "stream_key": _stream_id_text(entry[0]),
+                                "consumer_group": _stream_id_text(group),
+                                "entry_id": _stream_id_text(entry[1]),
+                            },
+                        )
                     except Exception as exc:
                         if max_in_flight == 1:
                             fields["_delivery_attempts"] = MAX_DELIVERY_ATTEMPTS - 1

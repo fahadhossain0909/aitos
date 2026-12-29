@@ -75,3 +75,56 @@ async def test_market_bus_forwards_recovery_and_consumer_priority():
             "concurrency_class": "critical",
         },
     )
+
+
+async def test_market_bus_preserves_redis_delivery_context_out_of_band():
+    from aitos.core.contracts import Event
+
+    class FakeEventBus:
+        async def subscribe(self, topic, handler, **kwargs):
+            self.handler = handler
+            self.topic = topic
+            return object()
+
+    source = MarketEvent(
+        event_type=MarketEventType.TRADE,
+        exchange="binance",
+        market="usd_m_futures",
+        symbol="BTCUSDT",
+        event_time=datetime.now(timezone.utc),
+        ingest_time=datetime.now(timezone.utc),
+        source=MarketSource.WEBSOCKET,
+        payload={"symbol": "BTCUSDT", "trade_id": 1, "price": 1, "quantity": 1},
+    )
+    event_bus = FakeEventBus()
+    market_bus = MarketDataBus(event_bus)
+    received = []
+
+    async def handler(item):
+        received.append(item)
+
+    await market_bus.subscribe(
+        MarketEventType.TRADE, handler, group="market-persistence"
+    )
+    context = {
+        "stream_key": "aitos:stream:market.trade",
+        "consumer_group": "market-persistence",
+        "entry_id": "1700000000000-1",
+    }
+    await event_bus.handler(
+        Event(
+            topic=event_bus.topic,
+            payload=market_event_to_wire(source),
+            delivery_context=context,
+        )
+    )
+
+    assert received[0].delivery_context == context
+    assert (
+        "delivery_context"
+        not in Event(
+            topic=event_bus.topic,
+            payload=market_event_to_wire(source),
+            delivery_context=context,
+        ).to_wire()
+    )
