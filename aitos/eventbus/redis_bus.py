@@ -21,7 +21,11 @@ from aitos.core.contracts import (
     ModuleStatus,
 )
 from aitos.core.exceptions import EventSchemaValidationError, ModuleNotInitializedError
-from aitos.core.immutable import freeze_scalar_mapping_sequence, freeze_value
+from aitos.core.immutable import (
+    freeze_scalar_mapping,
+    freeze_scalar_mapping_sequence,
+    freeze_value,
+)
 from aitos.logging_setup import get_logger
 
 logger = get_logger("aitos.eventbus")
@@ -42,6 +46,24 @@ def _freeze_market_data_book_levels(payload: Any) -> Any:
     market_payload = payload.get("payload")
     if type(market_payload) is not dict:
         return payload
+    try:
+        payload["stage_timestamps"] = freeze_scalar_mapping(
+            payload.get("stage_timestamps", {})
+        )
+    except TypeError:
+        pass
+    try:
+        payload["payload"] = freeze_scalar_mapping(market_payload)
+    except TypeError:
+        # Nested market-event shapes (book levels, kline and liquidation
+        # objects) are handled selectively below without freezing arbitrary
+        # mutable structures prematurely.
+        for key, child in tuple(market_payload.items()):
+            if type(child) is dict:
+                try:
+                    market_payload[key] = freeze_scalar_mapping(child)
+                except TypeError:
+                    pass
     for side in ("bids", "asks"):
         levels = market_payload.get(side)
         if type(levels) is list and levels:
