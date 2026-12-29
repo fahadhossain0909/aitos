@@ -130,3 +130,50 @@ async def test_recovery_latency_is_recorded_from_failure_to_first_accepted_event
     assert state["last_recovery_seconds"] >= 0
     assert state["recovery_latency"]["count"] == 1
     assert state["recovery_pending_since_monotonic"] is None
+
+
+@pytest.mark.asyncio
+async def test_core_market_stream_await_skips_unneeded_wait_for(monkeypatch):
+    from types import SimpleNamespace
+
+    import aitos.market_data.runtime as runtime_module
+    from aitos.market_data.contracts import MarketSource
+
+    runtime = CanonicalMarketDataRuntime.__new__(CanonicalMarketDataRuntime)
+    runtime._stream_telemetry = {}
+    runtime._stopped = False
+    runtime.stream_idle_timeout_seconds = 30.0
+    runtime.adapter = SimpleNamespace(venue="binance", market_type="usd_m_futures")
+    runtime._first_canonical_event_seen = False
+
+    class FakeHealth:
+        def record_error(self, *_args):
+            return None
+
+    class FakeGateway:
+        health = FakeHealth()
+
+        def mark_reconnecting(self):
+            return None
+
+        def mark_connected(self):
+            return None
+
+        async def accept_async(self, _event):
+            runtime._stopped = True
+            return True
+
+    runtime.gateway = FakeGateway()
+
+    async def stream_factory():
+        yield SimpleNamespace(source=MarketSource.WEBSOCKET)
+
+    async def forbidden_wait_for(*_args, **_kwargs):
+        raise AssertionError("core market stream must not allocate wait_for tasks")
+
+    monkeypatch.setattr(runtime_module.asyncio, "wait_for", forbidden_wait_for)
+    await runtime._run("trades", stream_factory)
+
+    state = runtime._stream_state("trades")
+    assert state["events"] == 1
+    assert state["accepted"] == 1
