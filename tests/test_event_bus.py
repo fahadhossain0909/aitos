@@ -277,7 +277,7 @@ async def test_consumer_health_exposes_read_handler_and_ack_latency(
 @pytest.mark.asyncio
 async def test_eventbus_decode_pre_freezes_market_book_level_rows(event_bus):
     from aitos.core.immutable import FrozenDict, FrozenList
-    from aitos.market_data.contracts import MarketEventType, MarketSource
+    from aitos.market_data.contracts import MarketSource
     from aitos.market_data.legacy_bridge import book_snapshot_event
     from aitos.market_data.bus import market_event_to_wire
     from aitos.models.market import OrderBookSnapshot
