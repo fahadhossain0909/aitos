@@ -146,6 +146,20 @@ jobs:
             COMMIT="${{ github.sha }}"
             mkdir -p "$APP_DIR"
 
+
+            phase_start "deployment-lock"
+            LOCK_FILE="$HOME/.aitos-deploy.lock"
+            exec 9>"$LOCK_FILE"
+            echo "=== ACQUIRING DEPLOYMENT LOCK: $LOCK_FILE ==="
+            if ! flock -w 30 9; then
+              echo "::error::Deployment lock is busy after 30 seconds: $LOCK_FILE"
+              echo "=== POSSIBLE LOCK HOLDERS ==="
+              ps -eo pid,ppid,etime,user,cmd --sort=etime | grep -E '[a]itos|[f]lock' || true
+              echo "=== LOCK FILE ==="
+              ls -l "$LOCK_FILE" 2>&1 || true
+              exit 75
+            fi
+            echo "=== DEPLOYMENT LOCK ACQUIRED ==="
             # Keep database credentials on the VPS across redeploys. Prefer explicitly
             # supplied secrets, then the durable host secret file, then the prior .env.
             umask 077
@@ -181,20 +195,6 @@ jobs:
             AITOS_POSTGRES_OMS_DSN="${AITOS_POSTGRES_OMS_DSN:-$(python3 -c 'import sys,urllib.parse; print("postgresql://aitos_oms:" + urllib.parse.quote(sys.argv[1], safe="") + "@postgres:5432/aitos_oms")' "$POSTGRES_PASSWORD")}"
             printf 'REDIS_PASSWORD=%s\nCLICKHOUSE_PASSWORD=%s\nNEO4J_PASSWORD=%s\nPOSTGRES_PASSWORD=%s\nCLICKHOUSE_USER=%s\nNEO4J_USER=%s\nAITOS_POSTGRES_OMS_DSN=%s\n' "$REDIS_PASSWORD" "$CLICKHOUSE_PASSWORD" "$NEO4J_PASSWORD" "$POSTGRES_PASSWORD" "$CLICKHOUSE_USER" "$NEO4J_USER" "$AITOS_POSTGRES_OMS_DSN" > "$DB_SECRETS_FILE"
             chmod 600 "$DB_SECRETS_FILE"
-
-            phase_start "deployment-lock"
-            LOCK_FILE="$HOME/.aitos-deploy.lock"
-            exec 9>"$LOCK_FILE"
-            echo "=== ACQUIRING DEPLOYMENT LOCK: $LOCK_FILE ==="
-            if ! flock -w 30 9; then
-              echo "::error::Deployment lock is busy after 30 seconds: $LOCK_FILE"
-              echo "=== POSSIBLE LOCK HOLDERS ==="
-              ps -eo pid,ppid,etime,user,cmd --sort=etime | grep -E '[a]itos|[f]lock' || true
-              echo "=== LOCK FILE ==="
-              ls -l "$LOCK_FILE" 2>&1 || true
-              exit 75
-            fi
-            echo "=== DEPLOYMENT LOCK ACQUIRED ==="
             phase_end
 
             phase_start "docker-pre-cleanup"
