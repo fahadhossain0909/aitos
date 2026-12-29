@@ -360,3 +360,42 @@ def shutdown_scanner_cpu_executor() -> None:
 
 
 atexit.register(shutdown_scanner_cpu_executor)
+
+
+def compute_scanner_liquidity_bundle(
+    depth_events: list[dict[str, Any]],
+    order_book: Any,
+    trades: list[Any],
+    direction: str | None,
+    now_ms: int,
+) -> dict[str, Any]:
+    """Compute deterministic depth, flow and liquidity scores off the event loop.
+
+    Inputs are immutable snapshots captured by the scanner. The worker performs
+    no I/O and returns plain values, preserving the existing scoring functions
+    and their exact order/threshold semantics.
+    """
+    from aitos.intelligence.liquidity import (
+        absorption_proxy_score,
+        adverse_flow_without_progress,
+        depth_event_flow_analysis,
+        depth_imbalance_score,
+        liquidity_intelligence_score,
+        liquidity_quality_score,
+        liquidity_wall_score,
+        sweep_potential_score,
+    )
+
+    depth_analysis = depth_event_flow_analysis(depth_events, now_ms=now_ms)
+    return {
+        "depth_analysis": depth_analysis,
+        "adverse_flow_without_progress": (
+            adverse_flow_without_progress(trades, direction) if direction else False
+        ),
+        "liquidity_quality": liquidity_quality_score(order_book),
+        "depth_imbalance": depth_imbalance_score(order_book),
+        "liquidity_wall": liquidity_wall_score(order_book),
+        "sweep_potential": sweep_potential_score(order_book),
+        "absorption": absorption_proxy_score(order_book, trades),
+        "liquidity_score": liquidity_intelligence_score(order_book, trades),
+    }
