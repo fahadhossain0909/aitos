@@ -21,11 +21,7 @@ from aitos.core.contracts import (
     ModuleStatus,
 )
 from aitos.core.exceptions import EventSchemaValidationError, ModuleNotInitializedError
-from aitos.core.immutable import (
-    freeze_scalar_mapping,
-    freeze_scalar_mapping_sequence,
-    freeze_value,
-)
+from aitos.core.immutable import freeze_scalar_mapping_sequence, freeze_value
 from aitos.logging_setup import get_logger
 
 logger = get_logger("aitos.eventbus")
@@ -34,56 +30,38 @@ EventHandler = Callable[[Event], Awaitable[EventResponse | None]]
 
 
 def _freeze_market_data_book_levels(payload: Any) -> Any:
-    """Pre-freeze common scalar market-data maps before the generic Event freeze.
+    """Pre-freeze scalar order-book rows before the generic Event deep-freeze.
 
     MarketDataBus events carry the canonical MarketEvent wire object inside
     Event.payload. Book snapshots contain hundreds of small price/quantity
-    dictionaries; scalar-only trade/ticker payloads and nested kline/order
-    maps can also use the validated C-level mapping initializer.
+    dictionaries; validating and freezing those rows in one C-level copy
+    avoids recursive FrozenDict construction for every level.
     """
-    if type(payload) is not dict:
+    if type(payload) is not dict or payload.get("event_type") != "book_snapshot":
         return payload
-    try:
-        payload["stage_timestamps"] = freeze_scalar_mapping(
-            payload.get("stage_timestamps", {})
-        )
-    except TypeError:
-        pass
     market_payload = payload.get("payload")
     if type(market_payload) is not dict:
         return payload
-    if payload.get("event_type") == "book_snapshot":
-        for side in ("bids", "asks"):
-            levels = market_payload.get(side)
-            if type(levels) is list and levels:
-                try:
-                    market_payload[side] = freeze_scalar_mapping_sequence(levels)
-                except TypeError:
-                    # Keep alternate/legacy row shapes on the general safe path.
-                    pass
-        depth_event = market_payload.get("depth_event")
-        if type(depth_event) is dict:
-            reductions = depth_event.get("reductions")
-            if type(reductions) is list and reductions:
-                try:
-                    frozen_reductions = freeze_scalar_mapping_sequence(reductions)
-                except TypeError:
-                    pass
-                else:
-                    depth_event = dict(depth_event)
-                    depth_event["reductions"] = frozen_reductions
-                    market_payload["depth_event"] = depth_event
-        return payload
-    try:
-        payload["payload"] = freeze_scalar_mapping(market_payload)
-    except TypeError:
-        # Kline and liquidation envelopes have nested scalar sub-maps.
-        for key, child in tuple(market_payload.items()):
-            if type(child) is dict:
-                try:
-                    market_payload[key] = freeze_scalar_mapping(child)
-                except TypeError:
-                    pass
+    for side in ("bids", "asks"):
+        levels = market_payload.get(side)
+        if type(levels) is list and levels:
+            try:
+                market_payload[side] = freeze_scalar_mapping_sequence(levels)
+            except TypeError:
+                # Keep alternate/legacy row shapes on the general safe path.
+                pass
+    depth_event = market_payload.get("depth_event")
+    if type(depth_event) is dict:
+        reductions = depth_event.get("reductions")
+        if type(reductions) is list and reductions:
+            try:
+                frozen_reductions = freeze_scalar_mapping_sequence(reductions)
+            except TypeError:
+                pass
+            else:
+                depth_event = dict(depth_event)
+                depth_event["reductions"] = frozen_reductions
+                market_payload["depth_event"] = depth_event
     return payload
 
 
