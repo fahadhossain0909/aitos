@@ -157,8 +157,6 @@ def test_book_snapshot_wire_decode_keeps_level_rows_immutable():
     assert restored.payload == source.payload
     assert isinstance(restored.payload["bids"], FrozenList)
     assert isinstance(restored.payload["bids"][0], FrozenDict)
-    assert isinstance(
-        restored.payload["depth_event"]["reductions"][0], FrozenDict
-    )
+    assert isinstance(restored.payload["depth_event"]["reductions"][0], FrozenDict)
     with pytest.raises(TypeError, match="immutable"):
         restored.payload["bids"][0]["price"] = 99.0
