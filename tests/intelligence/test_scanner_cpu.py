@@ -190,6 +190,97 @@ async def test_spawned_cpu_worker_matches_inline_feature_results():
     assert actual == expected
 
 
+
+def test_scanner_liquidity_bundle_matches_inline_calculation():
+    from aitos.intelligence.liquidity import (
+        absorption_proxy_score,
+        adverse_flow_without_progress,
+        depth_event_flow_analysis,
+        depth_imbalance_score,
+        liquidity_intelligence_score,
+        liquidity_quality_score,
+        liquidity_wall_score,
+        sweep_potential_score,
+    )
+    from aitos.intelligence.scanner_cpu import compute_scanner_liquidity_bundle
+    from aitos.models.market import OrderBookSnapshot
+
+    trades = _trades()
+    book = OrderBookSnapshot(
+        symbol="BTCUSDT",
+        bids=tuple((90000.0 - i * 0.1, 1.0 + i * 0.1) for i in range(20)),
+        asks=tuple((90000.1 + i * 0.1, 0.9 + i * 0.1) for i in range(20)),
+        last_update_id=42,
+        timestamp=datetime.now(timezone.utc),
+    )
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    depth_events = [
+        {
+            "event_time_ms": now_ms - index * 10,
+            "ofi_raw": 0.2 - index * 0.01,
+            "ofi_scale": 2.0,
+            "bid_add_qty": 0.1,
+            "bid_reduce_qty": 0.2,
+            "ask_add_qty": 0.3,
+            "ask_reduce_qty": 0.1,
+            "matched_trade_ids": [str(index)],
+            "matched_execution_qty": 0.1,
+            "matched_bid_execution_qty": 0.05,
+            "matched_ask_execution_qty": 0.05,
+            "bid_cancellation_proxy_qty": 0.1,
+            "ask_cancellation_proxy_qty": 0.05,
+            "replenishment_qty": 0.2,
+            "bid_replenishment_qty": 0.1,
+            "ask_replenishment_qty": 0.1,
+            "addition_qty": 0.4,
+        }
+        for index in range(8)
+    ]
+    expected_depth = depth_event_flow_analysis(depth_events, now_ms=now_ms)
+    expected = {
+        "depth_analysis": expected_depth,
+        "adverse_flow_without_progress": adverse_flow_without_progress(
+            trades, "LONG"
+        ),
+        "liquidity_quality": liquidity_quality_score(book),
+        "depth_imbalance": depth_imbalance_score(book),
+        "liquidity_wall": liquidity_wall_score(book),
+        "sweep_potential": sweep_potential_score(book),
+        "absorption": absorption_proxy_score(book, trades),
+        "liquidity_score": liquidity_intelligence_score(book, trades),
+    }
+
+    assert compute_scanner_liquidity_bundle(
+        depth_events, book, trades, "LONG", now_ms
+    ) == expected
+
+
+@pytest.mark.asyncio
+async def test_spawned_worker_matches_inline_scanner_liquidity_bundle():
+    from aitos.intelligence.scanner_cpu import compute_scanner_liquidity_bundle
+    from aitos.models.market import OrderBookSnapshot
+
+    trades = _trades()
+    book = OrderBookSnapshot(
+        symbol="BTCUSDT",
+        bids=tuple((90000.0 - i * 0.1, 1.0 + i * 0.1) for i in range(20)),
+        asks=tuple((90000.1 + i * 0.1, 0.9 + i * 0.1) for i in range(20)),
+        last_update_id=43,
+        timestamp=datetime.now(timezone.utc),
+    )
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    depth_events = [
+        {"event_time_ms": now_ms - i * 10, "ofi_raw": 0.1, "ofi_scale": 1.0}
+        for i in range(8)
+    ]
+    args = (depth_events, book, trades, "SHORT", now_ms)
+
+    expected = compute_scanner_liquidity_bundle(*args)
+    actual = await run_scanner_cpu(compute_scanner_liquidity_bundle, *args)
+
+    assert actual == expected
+
+
 def test_scanner_cpu_executor_matches_bounded_scan_parallelism():
     assert get_scanner_cpu_executor()._max_workers == _SCANNER_CPU_WORKERS
     assert 1 <= _SCANNER_CPU_WORKERS <= 4
