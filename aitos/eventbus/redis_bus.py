@@ -86,6 +86,7 @@ def _freeze_market_data_book_levels(payload: Any) -> Any:
                     pass
     return payload
 
+
 DLQ_STREAM = "stream:dlq"
 MAX_DELIVERY_ATTEMPTS = 5
 POLL_INTERVAL_SECONDS = 0.15
