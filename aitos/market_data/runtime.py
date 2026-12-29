@@ -500,9 +500,16 @@ class CanonicalMarketDataRuntime:
                             if stream_name in ("orderbook", "trades", "klines")
                             else self.stream_idle_timeout_seconds
                         )
-                        event = await asyncio.wait_for(
-                            stream.__anext__(), timeout=timeout
-                        )
+                        if timeout is None:
+                            # Core managed market streams have no idle timeout.
+                            # Avoid creating a wait_for task for every high-rate
+                            # trade/book frame; direct await has identical
+                            # cancellation and StopAsyncIteration semantics.
+                            event = await stream.__anext__()
+                        else:
+                            event = await asyncio.wait_for(
+                                stream.__anext__(), timeout=timeout
+                            )
                     except StopAsyncIteration:
                         failure_kind = "stream_end"
                         break
