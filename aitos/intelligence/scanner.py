@@ -39,7 +39,6 @@ from aitos.intelligence.entry_quality import (
 from aitos.intelligence.footprint_signals import FootprintSignalEngine
 from aitos.intelligence.funding import funding_rate_score
 from aitos.intelligence.htf_cache import HigherTimeframeCandleCache
-from aitos.intelligence.liquidity import entry_liquidity_depth_rejection
 from aitos.intelligence.liquidity_tracker import LiquidityTracker
 from aitos.intelligence.live_auction import live_auction_score
 from aitos.intelligence.live_scanner import LiveMarketSnapshot, LiveScannerCache
