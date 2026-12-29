@@ -70,7 +70,7 @@ if [[ -z "$DISK_UUID" ]]; then
     -e HOST_UID="$HOST_UID" -e HOST_GID="$HOST_GID" \
     alpine:3.20 sh -ec '
       chown "$HOST_UID:$HOST_GID" /data
-      mkdir -p /data/databases/clickhouse /data/databases/neo4j \
+      mkdir -p /data/databases/clickhouse /data/databases/neo4j /data/databases/postgres \
         /data/eventbus/redis/live /data/eventbus/redis/archive \
         /data/research/backtest /data/research/replay \
         /data/artifacts/backups /data/artifacts/snapshots \
@@ -157,7 +157,7 @@ done
 log "Creating canonical AITOS data layout"
 if [[ "$ROOT_DISK_MODE" == "true" ]]; then
   docker run --rm --user 0:0 -v "$DATA_ROOT:/data" alpine:3.20 sh -ec '
-    mkdir -p /data/databases/clickhouse /data/databases/neo4j \
+    mkdir -p /data/databases/clickhouse /data/databases/neo4j /data/databases/postgres \
       /data/eventbus/redis/live /data/eventbus/redis/archive \
       /data/research/backtest /data/research/replay \
       /data/artifacts/backups /data/artifacts/snapshots \
@@ -165,7 +165,7 @@ if [[ "$ROOT_DISK_MODE" == "true" ]]; then
   '
 else
   run_sudo mkdir -p \
-    "$DATA_ROOT/databases/clickhouse" "$DATA_ROOT/databases/neo4j" \
+    "$DATA_ROOT/databases/clickhouse" "$DATA_ROOT/databases/neo4j" "$DATA_ROOT/databases/postgres" \
     "$DATA_ROOT/eventbus" "$DATA_ROOT/eventbus/redis" \
     "$DATA_ROOT/eventbus/redis/live" "$DATA_ROOT/eventbus/redis/archive" \
     "$DATA_ROOT/research/backtest" "$DATA_ROOT/research/replay" \
@@ -173,7 +173,7 @@ else
     "$DATA_ROOT/runtime/models" "$DATA_ROOT/runtime/logs/neo4j" "$DATA_ROOT/runtime/tmp"
 fi
 
-REQUIRED_DATA_DIRS=(databases/clickhouse databases/neo4j eventbus/redis/live eventbus/redis/archive research/backtest research/replay artifacts/backups artifacts/snapshots runtime/models runtime/logs/neo4j runtime/tmp)
+REQUIRED_DATA_DIRS=(databases/clickhouse databases/neo4j databases/postgres eventbus/redis/live eventbus/redis/archive research/backtest research/replay artifacts/backups artifacts/snapshots runtime/models runtime/logs/neo4j runtime/tmp)
 if [[ "$ROOT_DISK_MODE" == "true" ]]; then
   docker run --rm --user 0:0 -v "$DATA_ROOT:/data" alpine:3.20 sh -ec '
     for required in "$@"; do
