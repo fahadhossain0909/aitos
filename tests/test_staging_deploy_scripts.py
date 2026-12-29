@@ -321,7 +321,9 @@ def test_compose_validation_uses_only_ci_placeholder_database_credentials():
 
 
 def test_ci_runs_postgres_compose_first_boot_and_redeploy_smoke():
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
+        encoding="utf-8"
+    )
 
     assert (
         "Verify PostgreSQL Compose initialization and persistent redeploy" in workflow
