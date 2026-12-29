@@ -39,16 +39,7 @@ from aitos.intelligence.entry_quality import (
 from aitos.intelligence.footprint_signals import FootprintSignalEngine
 from aitos.intelligence.funding import funding_rate_score
 from aitos.intelligence.htf_cache import HigherTimeframeCandleCache
-from aitos.intelligence.liquidity import (
-    absorption_proxy_score,
-    adverse_flow_without_progress,
-    depth_event_flow_analysis,
-    depth_imbalance_score,
-    liquidity_intelligence_score,
-    liquidity_quality_score,
-    liquidity_wall_score,
-    sweep_potential_score,
-)
+from aitos.intelligence.liquidity import entry_liquidity_depth_rejection
 from aitos.intelligence.liquidity_tracker import LiquidityTracker
 from aitos.intelligence.live_auction import live_auction_score
 from aitos.intelligence.live_scanner import LiveMarketSnapshot, LiveScannerCache
@@ -66,6 +57,7 @@ from aitos.intelligence.rest_recovery import get_shared_rest_recovery_coordinato
 from aitos.intelligence.rl_policy import NeutralRLScorer, RLPolicyScorer
 from aitos.intelligence.scanner_cpu import (
     compute_scanner_feature_bundle,
+    compute_scanner_liquidity_bundle,
     cpu_allocation_snapshot,
     run_scanner_cpu,
 )
@@ -2149,7 +2141,15 @@ class OpportunityScanner(AITOSModule):
             if live_state is not None and market_source == "websocket_live_state"
             else []
         )
-        depth_analysis = depth_event_flow_analysis(depth_events)
+        liquidity_bundle = await run_scanner_cpu(
+            compute_scanner_liquidity_bundle,
+            depth_events,
+            order_book,
+            trades,
+            direction.value if direction is not None else None,
+            int(time.time() * 1000),
+        )
+        depth_analysis = liquidity_bundle["depth_analysis"]
         ofi_score = (
             depth_analysis["ofi_score"] if depth_analysis["ofi_available"] else 5.0
         )
@@ -2158,9 +2158,7 @@ class OpportunityScanner(AITOSModule):
             if direction == TradeSide.LONG
             else 10.0 - ofi_score if direction == TradeSide.SHORT else 5.0
         )
-        if direction is not None and adverse_flow_without_progress(
-            trades, direction.value
-        ):
+        if direction is not None and liquidity_bundle["adverse_flow_without_progress"]:
             await self._record_funnel(
                 symbol=symbol,
                 side=direction.value,
@@ -2198,12 +2196,12 @@ class OpportunityScanner(AITOSModule):
                 details={"market_source": market_source},
             )
 
-        liquidity_quality = liquidity_quality_score(order_book)
-        depth_imbalance = depth_imbalance_score(order_book)
-        liquidity_wall = liquidity_wall_score(order_book)
-        sweep_potential = sweep_potential_score(order_book)
-        absorption = absorption_proxy_score(order_book, trades)
-        liquidity_score = liquidity_intelligence_score(order_book, trades)
+        liquidity_quality = liquidity_bundle["liquidity_quality"]
+        depth_imbalance = liquidity_bundle["depth_imbalance"]
+        liquidity_wall = liquidity_bundle["liquidity_wall"]
+        sweep_potential = liquidity_bundle["sweep_potential"]
+        absorption = liquidity_bundle["absorption"]
+        liquidity_score = liquidity_bundle["liquidity_score"]
         orderflow_delta = flow_features.delta if flow_features else 0.0
         orderflow_cvd = flow_features.cvd if flow_features else 0.0
         orderflow_buy_ratio = flow_features.buy_ratio if flow_features else 0.5
