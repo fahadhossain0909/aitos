@@ -248,6 +248,25 @@ services:
     mem_limit: "${STORAGE_MAINTENANCE_MEM_LIMIT:-256m}"
     restart: unless-stopped
 
+  postgres:
+    image: postgres:16-alpine
+    container_name: aitos-postgres
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-aitos_oms}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+      POSTGRES_DB: "${POSTGRES_DB:-aitos_oms}"
+    volumes:
+      - "${POSTGRES_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/databases/postgres}:/var/lib/postgresql/data"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s
+    mem_limit: "${POSTGRES_MEM_LIMIT:-1g}"
+    restart: unless-stopped
+    profiles: [live]
+
   aitos-live:
     image: "${AITOS_RUNTIME_IMAGE:-${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}}"
     container_name: aitos-live
@@ -258,7 +277,7 @@ services:
     volumes: ["${MODEL_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/models}:/models"]
     ports: ["127.0.0.1:8091:8091", "127.0.0.1:8093:8093"]
     mem_limit: "${AITOS_TRADING_MEM_LIMIT:-2g}"
-    depends_on: {redis: {condition: service_healthy}, clickhouse-init: {condition: service_completed_successfully}, neo4j: {condition: service_healthy}}
+    depends_on: {redis: {condition: service_healthy}, clickhouse-init: {condition: service_completed_successfully}, neo4j: {condition: service_healthy}, postgres: {condition: service_healthy}}
     healthcheck: {test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8093/health')"], interval: 30s, timeout: 10s, retries: 5, start_period: 30s}
     restart: unless-stopped
     profiles: [live]
