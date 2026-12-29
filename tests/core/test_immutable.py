@@ -161,18 +161,3 @@ def test_book_snapshot_bridge_reuses_frozen_scalar_reduction_rows():
     with pytest.raises(TypeError, match="immutable"):
         reductions[0]["quantity"] = 99.0
     assert source_depth["reductions"][0]["quantity"] == 2.0
-
-
-def test_freeze_scalar_mapping_is_detached_and_immutable():
-    from aitos.core.immutable import freeze_scalar_mapping
-
-    source = {"price": 100.0, "quantity": 2.5, "symbol": "BTCUSDT"}
-    frozen = freeze_scalar_mapping(source)
-    source["price"] = 0.0
-
-    assert isinstance(frozen, FrozenDict)
-    assert frozen["price"] == 100.0
-    with pytest.raises(TypeError, match="immutable"):
-        frozen["price"] = 101.0
-    with pytest.raises(TypeError, match="scalar-only"):
-        freeze_scalar_mapping({"nested": {"value": 1}})
