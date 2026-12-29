@@ -113,6 +113,11 @@ REDIS_PASSWORD="${REDIS_PASSWORD:-$(saved_secret REDIS_PASSWORD)}"
 CLICKHOUSE_PASSWORD="${CLICKHOUSE_PASSWORD:-$(saved_secret CLICKHOUSE_PASSWORD)}"
 NEO4J_PASSWORD="${NEO4J_PASSWORD:-$(saved_secret NEO4J_PASSWORD)}"
 POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(saved_secret POSTGRES_PASSWORD)}"
+# Never silently rotate credentials underneath an already initialized PostgreSQL data directory.
+if [[ -d "$AITOS_DATA_ROOT/databases/postgres" ]] && find "$AITOS_DATA_ROOT/databases/postgres" -mindepth 1 -maxdepth 1 -print -quit | grep -q . && [[ -z "$POSTGRES_PASSWORD" ]]; then
+  echo "::error::PostgreSQL data already exists but its persisted password is missing; restore $SECRETS_FILE before deploying."
+  exit 1
+fi
 REDIS_PASSWORD="${REDIS_PASSWORD:-$(openssl rand -hex 32)}"
 CLICKHOUSE_PASSWORD="${CLICKHOUSE_PASSWORD:-$(openssl rand -hex 32)}"
 NEO4J_PASSWORD="${NEO4J_PASSWORD:-$(openssl rand -hex 32)}"
