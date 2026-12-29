@@ -124,17 +124,6 @@ def freeze_value(value: Any) -> Any:
     return value
 
 
-def freeze_scalar_mapping(value: Mapping[str, Any]) -> FrozenDict:
-    """Build a detached immutable scalar-only mapping without recursive dispatch."""
-    if type(value) is not dict or any(
-        not _is_scalar_type(type(item)) for item in value.values()
-    ):
-        raise TypeError("mapping values must be scalar-only")
-    result = dict.__new__(FrozenDict)
-    dict.__init__(result, value)
-    return result
-
-
 def freeze_scalar_mapping_sequence(values) -> FrozenList:
     """Build frozen scalar-only dict rows without recursive dispatch.
 
