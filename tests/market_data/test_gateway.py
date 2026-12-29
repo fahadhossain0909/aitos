@@ -703,3 +703,40 @@ async def test_full_protected_queue_drops_without_linear_scan(monkeypatch):
         gateway.queue.get_nowait().sequence,
         gateway.queue.get_nowait().sequence,
     ] == [0, 1]
+
+
+@pytest.mark.asyncio
+async def test_gateway_nonempty_drain_skips_wait_for_for_queue_get(monkeypatch):
+    class BatchPublisher:
+        async def publish(self, _event):
+            raise AssertionError("batch publisher should be used")
+
+        async def publish_many(self, _events):
+            return None
+
+    publisher = BatchPublisher()
+    gateway = MarketDataGateway(
+        "binance",
+        "usd_m_futures",
+        publisher.publish,
+        GatewayConfig(
+            queue_capacity=8,
+            publish_batch_size=8,
+            publish_batch_window_seconds=0.0,
+        ),
+    )
+    gateway.begin_connect()
+    gateway.mark_connected()
+    assert gateway.accept(_event(MarketSource.WEBSOCKET, sequence=1))
+    assert gateway.accept(_event(MarketSource.WEBSOCKET, sequence=2))
+
+    waited = []
+
+    async def tracked_wait_for(awaitable, timeout):
+        waited.append(awaitable.cr_code.co_name)
+        return await awaitable
+
+    monkeypatch.setattr(asyncio, "wait_for", tracked_wait_for)
+    assert await gateway.drain_once() is True
+
+    assert waited == ["publish_many"]
