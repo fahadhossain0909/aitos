@@ -47,6 +47,7 @@ _TRADE_ID_PATTERNS = (
 )
 _EVENT_TIME_RE = re.compile(r'"T"\s*:\s*(\d+(?:\.\d+)?)')
 _EVENT_TIME_FALLBACK_RE = re.compile(r'"E"\s*:\s*(\d+(?:\.\d+)?)')
+_EVENT_TYPE_RE = re.compile(r'"e"\s*:\s*"([^"]+)"')
 
 
 def _numeric(value: Any) -> float | None:
@@ -163,7 +164,24 @@ class _WSReceiveProxy:
             # json.loads() just to extract a few forensic fields.
             stream_match = _STREAM_RE.search(message_text)
             symbol_match = _SYMBOL_RE.search(message_text)
-            event_time_match = _EVENT_TIME_RE.search(message_text)
+            event_type_match = _EVENT_TYPE_RE.search(message_text)
+            stream = stream_match.group(1) if stream_match is not None else ""
+            event_type = (
+                event_type_match.group(1) if event_type_match is not None else ""
+            )
+            # Binance mark-price T is the next funding timestamp and kline T is
+            # the candle close time. Neither is the event's source timestamp;
+            # both streams must use E. Trade/depth streams continue to prefer T.
+            uses_event_time = (
+                "@markPrice" in stream
+                or "@kline_" in stream
+                or event_type in {"markPriceUpdate", "kline"}
+            )
+            event_time_match = (
+                _EVENT_TIME_FALLBACK_RE.search(message_text)
+                if uses_event_time
+                else _EVENT_TIME_RE.search(message_text)
+            )
             # Some Binance payloads contain a zero-valued transaction time (T)
             # while the event time (E) is valid. Prefer a positive T, otherwise
             # fall back to a positive E; zero is a sentinel, not Unix epoch.
