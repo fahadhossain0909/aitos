@@ -160,6 +160,10 @@ jobs:
             NEO4J_PASSWORD="${NEO4J_PASSWORD:-$(previous_env_value NEO4J_PASSWORD)}"
             POSTGRES_PASSWORD="$(saved_db_secret POSTGRES_PASSWORD)"
             POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(previous_env_value POSTGRES_PASSWORD)}"
+            if [[ -d "$AITOS_DATA_ROOT/databases/postgres" ]] && find "$AITOS_DATA_ROOT/databases/postgres" -mindepth 1 -maxdepth 1 -print -quit | grep -q . && [[ -z "$POSTGRES_PASSWORD" ]]; then
+              echo "::error::PostgreSQL data exists but its password is missing from the host secret file and previous .env; restore the credential before deploying."
+              exit 1
+            fi
             REDIS_PASSWORD="${REDIS_PASSWORD:-$(openssl rand -hex 32)}"
             CLICKHOUSE_PASSWORD="${CLICKHOUSE_PASSWORD:-$(openssl rand -hex 32)}"
             NEO4J_PASSWORD="${NEO4J_PASSWORD:-$(openssl rand -hex 32)}"
