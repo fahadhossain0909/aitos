@@ -293,9 +293,7 @@ async def test_eventbus_decode_pre_freezes_market_book_level_rows(event_bus):
             "first_update_id": 10,
             "final_update_id": 11,
             "previous_update_id": 9,
-            "reductions": [
-                {"side": "bid", "price": 60_000.0, "quantity": 1.0}
-            ],
+            "reductions": [{"side": "bid", "price": 60_000.0, "quantity": 1.0}],
         },
     )
     market_event = book_snapshot_event(book, source=MarketSource.WEBSOCKET)
