@@ -68,6 +68,18 @@ def book_snapshot_event(
     stage_timestamps: dict[str, float] | None = None,
 ) -> MarketEvent:
     received = _received()
+    depth_event = book.depth_event
+    if isinstance(depth_event, dict):
+        reductions = depth_event.get("reductions")
+        if type(reductions) is list and reductions:
+            try:
+                frozen_reductions = freeze_scalar_mapping_sequence(reductions)
+            except TypeError:
+                # Unknown reduction payloads retain the general deep-freeze path.
+                pass
+            else:
+                depth_event = dict(depth_event)
+                depth_event["reductions"] = frozen_reductions
     return MarketEvent(
         event_type=MarketEventType.BOOK_SNAPSHOT,
         exchange="binance",
@@ -82,11 +94,7 @@ def book_snapshot_event(
                 {"price": p, "quantity": q} for p, q in book.asks
             ),
             "last_update_id": book.last_update_id,
-            **(
-                {"depth_event": book.depth_event}
-                if book.depth_event is not None
-                else {}
-            ),
+            **({"depth_event": depth_event} if depth_event is not None else {}),
         },
         source=source,
         ingest_time=received,
