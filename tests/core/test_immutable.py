@@ -114,3 +114,21 @@ def test_immutable_canonical_event_round_trips_through_existing_wire_format():
     legacy_wire.pop("stage_timestamps")
     legacy_restored = market_event_from_wire(legacy_wire)
     assert legacy_restored.stage_timestamps == {}
+
+
+def test_freeze_value_copies_scalar_only_market_depth_levels():
+    source = {
+        "bids": [{"price": "60000.0", "quantity": "1.25"}],
+        "asks": [["60001.0", "2.5"]],
+    }
+
+    frozen = freeze_value(source)
+    source["bids"][0]["price"] = "0"
+    source["asks"][0][0] = "0"
+
+    assert frozen["bids"][0]["price"] == "60000.0"
+    assert frozen["asks"][0][0] == "60001.0"
+    with pytest.raises(TypeError, match="immutable"):
+        frozen["bids"][0]["price"] = "1"
+    with pytest.raises(TypeError, match="immutable"):
+        frozen["asks"][0][0] = "1"
