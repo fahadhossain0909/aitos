@@ -34,17 +34,14 @@ EventHandler = Callable[[Event], Awaitable[EventResponse | None]]
 
 
 def _freeze_market_data_book_levels(payload: Any) -> Any:
-    """Pre-freeze scalar order-book rows before the generic Event deep-freeze.
+    """Pre-freeze common scalar market-data maps before the generic Event freeze.
 
     MarketDataBus events carry the canonical MarketEvent wire object inside
     Event.payload. Book snapshots contain hundreds of small price/quantity
-    dictionaries; validating and freezing those rows in one C-level copy
-    avoids recursive FrozenDict construction for every level.
+    dictionaries; scalar-only trade/ticker payloads and nested kline/order
+    maps can also use the validated C-level mapping initializer.
     """
-    if type(payload) is not dict or payload.get("event_type") != "book_snapshot":
-        return payload
-    market_payload = payload.get("payload")
-    if type(market_payload) is not dict:
+    if type(payload) is not dict:
         return payload
     try:
         payload["stage_timestamps"] = freeze_scalar_mapping(
@@ -52,40 +49,42 @@ def _freeze_market_data_book_levels(payload: Any) -> Any:
         )
     except TypeError:
         pass
+    market_payload = payload.get("payload")
+    if type(market_payload) is not dict:
+        return payload
+    if payload.get("event_type") == "book_snapshot":
+        for side in ("bids", "asks"):
+            levels = market_payload.get(side)
+            if type(levels) is list and levels:
+                try:
+                    market_payload[side] = freeze_scalar_mapping_sequence(levels)
+                except TypeError:
+                    # Keep alternate/legacy row shapes on the general safe path.
+                    pass
+        depth_event = market_payload.get("depth_event")
+        if type(depth_event) is dict:
+            reductions = depth_event.get("reductions")
+            if type(reductions) is list and reductions:
+                try:
+                    frozen_reductions = freeze_scalar_mapping_sequence(reductions)
+                except TypeError:
+                    pass
+                else:
+                    depth_event = dict(depth_event)
+                    depth_event["reductions"] = frozen_reductions
+                    market_payload["depth_event"] = depth_event
+        return payload
     try:
         payload["payload"] = freeze_scalar_mapping(market_payload)
     except TypeError:
-        # Nested market-event shapes (book levels, kline and liquidation
-        # objects) are handled selectively below without freezing arbitrary
-        # mutable structures prematurely.
+        # Kline and liquidation envelopes have nested scalar sub-maps.
         for key, child in tuple(market_payload.items()):
             if type(child) is dict:
                 try:
                     market_payload[key] = freeze_scalar_mapping(child)
                 except TypeError:
                     pass
-    for side in ("bids", "asks"):
-        levels = market_payload.get(side)
-        if type(levels) is list and levels:
-            try:
-                market_payload[side] = freeze_scalar_mapping_sequence(levels)
-            except TypeError:
-                # Keep alternate/legacy row shapes on the general safe path.
-                pass
-    depth_event = market_payload.get("depth_event")
-    if type(depth_event) is dict:
-        reductions = depth_event.get("reductions")
-        if type(reductions) is list and reductions:
-            try:
-                frozen_reductions = freeze_scalar_mapping_sequence(reductions)
-            except TypeError:
-                pass
-            else:
-                depth_event = dict(depth_event)
-                depth_event["reductions"] = frozen_reductions
-                market_payload["depth_event"] = depth_event
     return payload
-
 
 DLQ_STREAM = "stream:dlq"
 MAX_DELIVERY_ATTEMPTS = 5
