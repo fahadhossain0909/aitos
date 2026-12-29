@@ -306,7 +306,9 @@ def test_postgres_data_directory_is_part_of_durable_storage_bootstrap():
 
 
 def test_compose_validation_uses_only_ci_placeholder_database_credentials():
-    ci_workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    ci_workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
+        encoding="utf-8"
+    )
     market_workflow = (
         ROOT / ".github" / "workflows" / "market-data-contract-audit.yml"
     ).read_text(encoding="utf-8")
@@ -321,8 +323,10 @@ def test_compose_validation_uses_only_ci_placeholder_database_credentials():
 def test_ci_runs_postgres_compose_first_boot_and_redeploy_smoke():
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
-    assert "Verify PostgreSQL Compose initialization and persistent redeploy" in workflow
-    assert 'docker compose --profile live up -d postgres' in workflow
-    assert 'docker compose --profile live restart postgres' in workflow
-    assert "PGPASSWORD=\"$POSTGRES_PASSWORD\"" in workflow
+    assert (
+        "Verify PostgreSQL Compose initialization and persistent redeploy" in workflow
+    )
+    assert "docker compose --profile live up -d postgres" in workflow
+    assert "docker compose --profile live restart postgres" in workflow
+    assert 'PGPASSWORD="$POSTGRES_PASSWORD"' in workflow
     assert "POSTGRES_DATA_DIR=/tmp/aitos-ci-postgres-" in workflow
