@@ -193,10 +193,12 @@ async def test_postgres_market_and_journal_round_trip():
 
         # A database created by a newer application build must fail closed.
         async with journal._pool.acquire() as conn:
-            await conn.execute("""
+            await conn.execute(
+                """
                 INSERT INTO aitos_schema_migrations (version, name, checksum)
                 VALUES (999, 'future_migration', repeat('0', 64))
-                """)
+                """
+            )
         future_probe = PostgresJournalRepository(dsn)
         try:
             with pytest.raises(RuntimeError, match="newer than this AITOS build"):
