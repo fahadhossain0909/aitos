@@ -114,3 +114,19 @@ def test_immutable_canonical_event_round_trips_through_existing_wire_format():
     legacy_wire.pop("stage_timestamps")
     legacy_restored = market_event_from_wire(legacy_wire)
     assert legacy_restored.stage_timestamps == {}
+
+
+def test_freeze_scalar_mapping_sequence_is_deeply_immutable_and_detached():
+    from aitos.core.immutable import freeze_scalar_mapping_sequence
+
+    source = {"price": 100.0, "quantity": 2.5}
+    levels = freeze_scalar_mapping_sequence([source])
+    source["price"] = 0.0
+
+    assert isinstance(levels, FrozenList)
+    assert isinstance(levels[0], FrozenDict)
+    assert levels[0]["price"] == 100.0
+    with pytest.raises(TypeError, match="immutable"):
+        levels[0]["price"] = 101.0
+    with pytest.raises(TypeError, match="scalar-only"):
+        freeze_scalar_mapping_sequence([{"price": {"nested": 1}}])
