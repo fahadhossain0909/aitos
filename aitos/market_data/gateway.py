@@ -405,11 +405,17 @@ class MarketDataGateway:
             self._record_drain_stage("queue_get", queue_started)
         else:
             try:
-                first = await asyncio.wait_for(self.queue.get(), timeout=0.01)
-            except asyncio.TimeoutError:
-                return False
-            except asyncio.CancelledError:
-                raise
+                # The hot path normally has queued market data already. Avoid
+                # allocating a wait_for task for every non-empty drain; retain
+                # the bounded wait only when the queue is actually empty.
+                first = self.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                try:
+                    first = await asyncio.wait_for(self.queue.get(), timeout=0.01)
+                except asyncio.TimeoutError:
+                    return False
+                except asyncio.CancelledError:
+                    raise
             events.append(first)
             self._record_event_queue_wait(first)
             self._record_drain_stage("queue_get", queue_started)
