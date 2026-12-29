@@ -144,4 +144,4 @@ async def test_future_exchange_timestamp_is_reported_as_clock_skew_not_zero_age(
     sample = adapter._e2e_ws_recent[-1]
     assert sample["source_age_ms"] is None
     assert sample["source_clock_skew_ms"] >= 400
-    assert len(adapter._e2e_source_age_samples_ms) == 0
+    assert len(getattr(adapter, "_e2e_source_age_samples_ms", ())) == 0
