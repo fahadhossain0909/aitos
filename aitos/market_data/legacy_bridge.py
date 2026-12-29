@@ -10,6 +10,7 @@ from aitos.models.market import Kline
 from aitos.models.market import OrderBookSnapshot as LegacyBook
 from aitos.models.market import TradeTick
 
+from aitos.core.immutable import freeze_scalar_mapping_sequence
 from .contracts import MarketEvent, MarketEventType, MarketSource
 
 
@@ -74,8 +75,12 @@ def book_snapshot_event(
         symbol=book.symbol,
         event_time=book.timestamp,
         payload={
-            "bids": [{"price": p, "quantity": q} for p, q in book.bids],
-            "asks": [{"price": p, "quantity": q} for p, q in book.asks],
+            "bids": freeze_scalar_mapping_sequence(
+                {"price": p, "quantity": q} for p, q in book.bids
+            ),
+            "asks": freeze_scalar_mapping_sequence(
+                {"price": p, "quantity": q} for p, q in book.asks
+            ),
             "last_update_id": book.last_update_id,
             **(
                 {"depth_event": book.depth_event}
