@@ -122,3 +122,24 @@ def freeze_value(value: Any) -> Any:
     if isinstance(value, bytearray):
         return bytes(value)
     return value
+
+
+def freeze_scalar_mapping_sequence(values) -> FrozenList:
+    """Build frozen scalar-only dict rows without recursive dispatch.
+
+    This is for trusted, locally constructed market levels (price/quantity
+    pairs). The helper validates every row before using C-level dict/list
+    initializers; arbitrary mappings must continue through freeze_value.
+    """
+    frozen_rows: list[FrozenDict] = []
+    for value in values:
+        if type(value) is not dict or any(
+            not _is_scalar_type(type(item)) for item in value.values()
+        ):
+            raise TypeError("market level rows must be scalar-only dictionaries")
+        row = dict.__new__(FrozenDict)
+        dict.__init__(row, value)
+        frozen_rows.append(row)
+    result = list.__new__(FrozenList)
+    list.__init__(result, frozen_rows)
+    return result
