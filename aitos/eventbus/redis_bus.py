@@ -64,6 +64,7 @@ def _freeze_market_data_book_levels(payload: Any) -> Any:
                 market_payload["depth_event"] = depth_event
     return payload
 
+
 DLQ_STREAM = "stream:dlq"
 MAX_DELIVERY_ATTEMPTS = 5
 POLL_INTERVAL_SECONDS = 0.15
