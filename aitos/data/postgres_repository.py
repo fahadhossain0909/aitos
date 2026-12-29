@@ -615,6 +615,51 @@ class PostgresMarketDataRepository:
                 "expected_count": len(rows),
             }
 
+    async def list_pending_market_event_streams(
+        self, *, min_age_seconds: float = 30.0, limit: int = 100
+    ) -> list[dict[str, str]]:
+        """List streams with old unbatched inbox rows for independent recovery."""
+        self._require_initialized()
+        age = max(1.0, min(3600.0, float(min_age_seconds)))
+        bounded_limit = max(1, min(1000, int(limit)))
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT DISTINCT stream_key, consumer_group
+                FROM aitos_market_event_inbox
+                WHERE status = 'pending' AND batch_id IS NULL
+                  AND first_seen_at <= now() - ($1 * interval '1 second')
+                ORDER BY stream_key, consumer_group
+                LIMIT $2
+                """,
+                age,
+                bounded_limit,
+            )
+        return [dict(row) for row in rows]
+
+    async def list_recoverable_market_event_batches(
+        self, *, min_age_seconds: float = 30.0, limit: int = 50
+    ) -> list[dict[str, str]]:
+        """List pending or lease-expired batches left by interrupted projectors."""
+        self._require_initialized()
+        age = max(1.0, min(3600.0, float(min_age_seconds)))
+        bounded_limit = max(1, min(500, int(limit)))
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT batch_id, stream_key, consumer_group
+                FROM aitos_market_event_batches
+                WHERE (state = 'pending' AND updated_at <=
+                       now() - ($1 * interval '1 second'))
+                   OR (state = 'leased' AND lease_until < now())
+                ORDER BY updated_at, batch_id
+                LIMIT $2
+                """,
+                age,
+                bounded_limit,
+            )
+        return [dict(row) for row in rows]
+
     async def get_market_event_batch_state(self, *, batch_id: str) -> str | None:
         """Read a batch state so duplicate Redis deliveries can observe completion."""
         self._require_initialized()
@@ -630,34 +675,28 @@ class PostgresMarketDataRepository:
         *,
         batch_id: str,
         lease_owner: str,
-        lease_fence: int,
         lease_seconds: float = 30.0,
     ) -> dict[str, Any] | None:
-        """Claim/reclaim a fixed batch; stale fencing generations cannot win."""
+        """Claim a fixed batch with a PostgreSQL-allocated fencing generation."""
         self._require_initialized()
-        if not lease_owner.strip() or int(lease_fence) <= 0:
-            raise ValueError("a non-empty owner and positive fence are required")
+        if not lease_owner.strip():
+            raise ValueError("a non-empty lease owner is required")
         duration = max(1.0, min(300.0, float(lease_seconds)))
         async with self._pool.acquire() as conn, conn.transaction():
             batch = await conn.fetchrow(
                 """
                 UPDATE aitos_market_event_batches
-                SET state = 'leased', lease_owner = $2, lease_fence = $3,
-                    lease_until = now() + ($4 * interval '1 second'),
+                SET state = 'leased', lease_owner = $2, lease_fence = lease_fence + 1,
+                    lease_until = now() + ($3 * interval '1 second'),
                     attempts = attempts + 1, updated_at = now(), last_error = NULL
                 WHERE batch_id = $1
                   AND state IN ('pending','leased')
-                  AND lease_fence <= $3
-                  AND (
-                    state = 'pending' OR lease_until < now()
-                    OR (lease_owner = $2 AND lease_fence = $3)
-                  )
+                  AND (state = 'pending' OR lease_until < now())
                 RETURNING batch_id, stream_key, consumer_group, expected_count,
                           lease_owner, lease_fence, lease_until, attempts
                 """,
                 batch_id,
                 lease_owner,
-                int(lease_fence),
                 duration,
             )
             if batch is None:
@@ -685,6 +724,35 @@ class PostgresMarketDataRepository:
                     for item in items
                 ],
             }
+
+    async def renew_market_event_batch_lease(
+        self,
+        *,
+        batch_id: str,
+        lease_owner: str,
+        lease_fence: int,
+        lease_seconds: float = 120.0,
+    ) -> bool:
+        """Extend a live lease without allowing an expired/stale owner to revive it."""
+        self._require_initialized()
+        duration = max(1.0, min(300.0, float(lease_seconds)))
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                UPDATE aitos_market_event_batches
+                SET lease_until = now() + ($4 * interval '1 second'),
+                    updated_at = now()
+                WHERE batch_id = $1 AND state = 'leased'
+                  AND lease_owner = $2 AND lease_fence = $3
+                  AND lease_until > now()
+                RETURNING lease_until
+                """,
+                batch_id,
+                lease_owner,
+                int(lease_fence),
+                duration,
+            )
+        return row is not None
 
     async def complete_market_event_batch(
         self, *, batch_id: str, lease_owner: str, lease_fence: int

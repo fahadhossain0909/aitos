@@ -1,9 +1,13 @@
 import asyncio
+import os
+import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
 
+from aitos.data.postgres_repository import PostgresMarketDataRepository
+from aitos.market_data.bus import market_event_to_wire
 from aitos.market_data.contracts import MarketEvent, MarketEventType, MarketSource
 from aitos.market_data.persistence_sink import CanonicalMarketDataPersistenceSink
 
@@ -714,7 +718,20 @@ async def test_durable_inbox_precedes_projection_and_completion_precedes_ack():
 
         async def claim_market_event_batch(self, **kwargs):
             calls.append("batch_claim")
-            return {"batch_id": kwargs["batch_id"]}
+            return {
+                "batch_id": kwargs["batch_id"],
+                "lease_fence": 1,
+                "stream_key": "aitos:stream:market.trade",
+                "consumer_group": "market-persistence",
+                "expected_count": 1,
+                "items": [
+                    {
+                        "entry_id": "1700000000000-1",
+                        "event_id": source_event.event_id,
+                        "payload": market_event_to_wire(source_event),
+                    }
+                ],
+            }
 
         async def complete_market_event_batch(self, **kwargs):
             calls.append("inbox_projected")
@@ -724,6 +741,7 @@ async def test_durable_inbox_precedes_projection_and_completion_precedes_ack():
             calls.append("inbox_released")
             return True
 
+    source_event = trade_event(202)
     repo = OrderedRepository()
     sink = make_sink(repo)
     sink._durable_inbox_repository = FakeInbox()
@@ -731,7 +749,7 @@ async def test_durable_inbox_precedes_projection_and_completion_precedes_ack():
     worker = asyncio.create_task(sink._worker(0))
     try:
         source_event = replace(
-            trade_event(202),
+            source_event,
             delivery_context={
                 "stream_key": "aitos:stream:market.trade",
                 "consumer_group": "market-persistence",
@@ -784,3 +802,333 @@ async def test_required_durable_inbox_fails_closed_without_market_repository(
     sink = CanonicalMarketDataPersistenceSink(None, None)
     with pytest.raises(RuntimeError, match="ClickHouse repository is unavailable"):
         await sink.initialize()
+
+
+@pytest.mark.asyncio
+async def test_durable_inbox_recovery_projects_stored_payload_and_completes():
+    calls = []
+    source_event = trade_event(901)
+
+    class OrderedRepository(FakeRepository):
+        async def save_market_events_versioned(self, events):
+            calls.append("clickhouse")
+            assert events[0].delivery_context["batch_id"] == "recovery-batch"
+            await super().save_market_events_versioned(events)
+
+    class FakeInbox:
+        async def claim_market_event_batch(self, **kwargs):
+            calls.append("claim")
+            return {
+                "batch_id": kwargs["batch_id"],
+                "lease_fence": 1,
+                "stream_key": "stream:market.trade",
+                "consumer_group": "market-persistence",
+                "expected_count": 1,
+                "items": [
+                    {
+                        "entry_id": "1700000000000-9",
+                        "event_id": source_event.event_id,
+                        "payload": market_event_to_wire(source_event),
+                    }
+                ],
+            }
+
+        async def complete_market_event_batch(self, **kwargs):
+            calls.append("complete")
+            return 1
+
+        async def release_market_event_batch(self, **kwargs):
+            calls.append("release")
+            return True
+
+    sink = make_sink(OrderedRepository())
+    sink._durable_inbox_repository = FakeInbox()
+    assert await sink._project_durable_inbox_batch("recovery-batch") is True
+    assert calls == ["claim", "clickhouse", "complete"]
+    assert sink._durable_inbox_recovery_batches == 1
+    assert sink._durable_inbox_recovery_events == 1
+
+
+@pytest.mark.asyncio
+async def test_inbox_row_is_not_ackable_when_queue_admission_returns_none(monkeypatch):
+    class Inbox:
+        async def record_market_event_delivery(self, **kwargs):
+            return {
+                "status": "pending",
+                "entry_id": kwargs["entry_id"],
+                "batch_id": None,
+            }
+
+    sink = make_sink(FakeRepository())
+    sink._durable_inbox_repository = Inbox()
+
+    async def rejected_enqueue(event, *, prevalidated=False):
+        assert prevalidated is True
+        return None
+
+    monkeypatch.setattr(sink, "_enqueue", rejected_enqueue)
+    event = replace(
+        trade_event(902),
+        delivery_context={
+            "stream_key": "stream:market.trade",
+            "consumer_group": "market-persistence",
+            "entry_id": "1700000000000-10",
+        },
+    )
+    with pytest.raises(RuntimeError, match="not admitted"):
+        await sink._persist_before_ack(event)
+
+
+@pytest.mark.asyncio
+async def test_redelivery_projects_full_frozen_batch_not_only_redelivered_member():
+    first = trade_event(910)
+    sibling = trade_event(911)
+    projected = []
+    completed = []
+
+    class RecordingRepository(FakeRepository):
+        async def save_market_events_versioned(self, events, *, idempotency_key=None):
+            projected.extend(events)
+            self.last_idempotency_key = idempotency_key
+
+    class FrozenBatchInbox:
+        async def claim_market_event_batch(self, **kwargs):
+            return {
+                "batch_id": "frozen-batch",
+                "lease_fence": 1,
+                "stream_key": "stream:market.trade",
+                "consumer_group": "market-persistence",
+                "expected_count": 2,
+                "items": [
+                    {
+                        "entry_id": f"1700000000000-{i}",
+                        "event_id": item.event_id,
+                        "payload": market_event_to_wire(item),
+                    }
+                    for i, item in enumerate((first, sibling), start=1)
+                ],
+            }
+
+        async def complete_market_event_batch(self, **kwargs):
+            completed.append(kwargs)
+            return 2
+
+        async def release_market_event_batch(self, **kwargs):
+            raise AssertionError("successful projection must not release the batch")
+
+    repo = RecordingRepository()
+    sink = make_sink(repo)
+    sink._durable_inbox_repository = FrozenBatchInbox()
+    redelivered = replace(
+        first,
+        delivery_context={
+            "stream_key": "stream:market.trade",
+            "consumer_group": "market-persistence",
+            "entry_id": "1700000000000-1",
+            "batch_id": "frozen-batch",
+        },
+    )
+
+    await sink._persist_batch([redelivered])
+
+    assert [item.event_id for item in projected] == [first.event_id, sibling.event_id]
+    assert len(completed) == 1
+    assert completed[0]["batch_id"] == "frozen-batch"
+
+
+@pytest.mark.asyncio
+async def test_clickhouse_retry_uses_same_idempotency_key_after_pg_completion_failure():
+    source_event = trade_event(920)
+    write_keys = []
+    attempts = 0
+
+    class RecordingRepository(FakeRepository):
+        async def save_market_events_versioned(self, events, *, idempotency_key=None):
+            write_keys.append(idempotency_key)
+
+    class RetriableInbox:
+        async def claim_market_event_batch(self, **kwargs):
+            return {
+                "batch_id": "retry-batch",
+                "lease_fence": 1,
+                "stream_key": "stream:market.trade",
+                "consumer_group": "market-persistence",
+                "expected_count": 1,
+                "items": [
+                    {
+                        "entry_id": "1700000000000-20",
+                        "event_id": source_event.event_id,
+                        "payload": market_event_to_wire(source_event),
+                    }
+                ],
+            }
+
+        async def complete_market_event_batch(self, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ConnectionError("PostgreSQL completion temporarily unavailable")
+            return 1
+
+        async def release_market_event_batch(self, **kwargs):
+            return True
+
+    sink = make_sink(RecordingRepository())
+    sink._durable_inbox_repository = RetriableInbox()
+    redelivered = replace(
+        source_event,
+        delivery_context={
+            "stream_key": "stream:market.trade",
+            "consumer_group": "market-persistence",
+            "entry_id": "1700000000000-20",
+            "batch_id": "retry-batch",
+        },
+    )
+
+    with pytest.raises(ConnectionError, match="temporarily unavailable"):
+        await sink._persist_batch([redelivered])
+    await sink._persist_batch([redelivered])
+
+    assert len(write_keys) == 2
+    assert write_keys[0] == write_keys[1]
+
+
+@pytest.mark.asyncio
+async def test_recovery_loop_freezes_and_projects_orphaned_inbox_rows(monkeypatch):
+    dsn = os.getenv("AITOS_TEST_POSTGRES_URL")
+    if not dsn:
+        pytest.skip("AITOS_TEST_POSTGRES_URL is not configured")
+
+    token = uuid.uuid4().hex
+    stream_key = f"stream:market.trade.recovery-{token}"
+    group = f"market-persistence-recovery-{token}"
+    entry_id = "1700000000000-100"
+    source_event = trade_event(930)
+    inbox = PostgresMarketDataRepository(dsn)
+    await inbox.initialize({})
+    repo = FakeRepository()
+    sink = make_sink(repo)
+    sink._durable_inbox_repository = inbox
+    monkeypatch.setenv("AITOS_DURABLE_INBOX_RECOVERY_INTERVAL_SECONDS", "0.02")
+    monkeypatch.setenv("AITOS_DURABLE_INBOX_RECOVERY_MIN_AGE_SECONDS", "0.01")
+
+    try:
+        await inbox.record_market_event_delivery(
+            stream_key=stream_key,
+            consumer_group=group,
+            entry_id=entry_id,
+            event_id=source_event.event_id,
+            payload=market_event_to_wire(source_event),
+        )
+        async with inbox._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE aitos_market_event_inbox SET first_seen_at = now() - interval '2 seconds' "
+                "WHERE stream_key = $1 AND consumer_group = $2 AND entry_id = $3",
+                stream_key,
+                group,
+                entry_id,
+            )
+
+        recovery = asyncio.create_task(sink._durable_inbox_recovery_loop())
+        try:
+            for _ in range(100):
+                delivery = await inbox.record_market_event_delivery(
+                    stream_key=stream_key,
+                    consumer_group=group,
+                    entry_id=entry_id,
+                    event_id=source_event.event_id,
+                    payload=market_event_to_wire(source_event),
+                )
+                if delivery["status"] == "projected":
+                    break
+                await asyncio.sleep(0.02)
+            assert delivery["status"] == "projected"
+            assert [item.event_id for item in repo.versioned_events] == [
+                source_event.event_id
+            ]
+            assert sink._durable_inbox_recovery_batches == 1
+            assert sink._durable_inbox_recovery_events == 1
+            assert sink._durable_inbox_recovery_errors == 0
+        finally:
+            recovery.cancel()
+            await asyncio.gather(recovery, return_exceptions=True)
+    finally:
+        await inbox.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_recovery_loop_takes_over_expired_lease_and_projects_batch(monkeypatch):
+    dsn = os.getenv("AITOS_TEST_POSTGRES_URL")
+    if not dsn:
+        pytest.skip("AITOS_TEST_POSTGRES_URL is not configured")
+
+    token = uuid.uuid4().hex
+    stream_key = f"stream:market.trade.expired-{token}"
+    group = f"market-persistence-expired-{token}"
+    entry_id = "1700000000000-101"
+    source_event = trade_event(931)
+    inbox = PostgresMarketDataRepository(dsn)
+    await inbox.initialize({})
+    repo = FakeRepository()
+    sink = make_sink(repo)
+    sink._durable_inbox_repository = inbox
+    monkeypatch.setenv("AITOS_DURABLE_INBOX_RECOVERY_INTERVAL_SECONDS", "0.02")
+    monkeypatch.setenv("AITOS_DURABLE_INBOX_RECOVERY_MIN_AGE_SECONDS", "0.01")
+
+    try:
+        await inbox.record_market_event_delivery(
+            stream_key=stream_key,
+            consumer_group=group,
+            entry_id=entry_id,
+            event_id=source_event.event_id,
+            payload=market_event_to_wire(source_event),
+        )
+        batch = await inbox.create_market_event_batch(
+            stream_key=stream_key, consumer_group=group, entry_ids=[entry_id]
+        )
+        assert batch is not None
+        abandoned = await inbox.claim_market_event_batch(
+            batch_id=batch["batch_id"],
+            lease_owner="crashed-worker",
+            lease_seconds=30,
+        )
+        assert abandoned is not None
+        old_fence = int(abandoned["lease_fence"])
+        async with inbox._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE aitos_market_event_batches SET lease_until = now() - interval '1 second' "
+                "WHERE batch_id = $1",
+                batch["batch_id"],
+            )
+
+        recovery = asyncio.create_task(sink._durable_inbox_recovery_loop())
+        try:
+            for _ in range(100):
+                delivery = await inbox.record_market_event_delivery(
+                    stream_key=stream_key,
+                    consumer_group=group,
+                    entry_id=entry_id,
+                    event_id=source_event.event_id,
+                    payload=market_event_to_wire(source_event),
+                )
+                if delivery["status"] == "projected":
+                    break
+                await asyncio.sleep(0.02)
+            assert delivery["status"] == "projected"
+            assert [item.event_id for item in repo.versioned_events] == [
+                source_event.event_id
+            ]
+            async with inbox._pool.acquire() as conn:
+                final_batch = await conn.fetchrow(
+                    "SELECT state, lease_fence FROM aitos_market_event_batches WHERE batch_id = $1",
+                    batch["batch_id"],
+                )
+            assert final_batch["state"] == "projected"
+            assert int(final_batch["lease_fence"]) > old_fence
+            assert sink._durable_inbox_recovery_batches == 1
+            assert sink._durable_inbox_recovery_errors == 0
+        finally:
+            recovery.cancel()
+            await asyncio.gather(recovery, return_exceptions=True)
+    finally:
+        await inbox.shutdown()

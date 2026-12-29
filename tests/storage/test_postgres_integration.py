@@ -193,12 +193,10 @@ async def test_postgres_market_and_journal_round_trip():
 
         # A database created by a newer application build must fail closed.
         async with journal._pool.acquire() as conn:
-            await conn.execute(
-                """
+            await conn.execute("""
                 INSERT INTO aitos_schema_migrations (version, name, checksum)
                 VALUES (999, 'future_migration', repeat('0', 64))
-                """
-            )
+                """)
         future_probe = PostgresJournalRepository(dsn)
         try:
             with pytest.raises(RuntimeError, match="newer than this AITOS build"):
@@ -270,6 +268,17 @@ async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeov
         )
         assert retry["entry_id"] == "1-0"
         assert retry["status"] == "pending"
+        async with restarted._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE aitos_market_event_inbox SET first_seen_at = now() - interval '2 seconds' "
+                "WHERE stream_key = $1 AND consumer_group = $2 AND entry_id = '1-0'",
+                stream_key,
+                group,
+            )
+        pending_streams = await restarted.list_pending_market_event_streams(
+            min_age_seconds=1
+        )
+        assert {item["stream_key"] for item in pending_streams} == {stream_key}
 
         # A duplicate publication with a new Redis ID resolves to the same
         # durable event identity; it must not create a second inbox row.
@@ -288,14 +297,37 @@ async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeov
         )
         assert batch is not None
         assert batch["entry_ids"] == ["1-0"]
+        async with restarted._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE aitos_market_event_batches SET updated_at = now() - interval '2 seconds' "
+                "WHERE batch_id = $1",
+                batch["batch_id"],
+            )
+        recoverable_batches = await restarted.list_recoverable_market_event_batches(
+            min_age_seconds=1
+        )
+        assert batch["batch_id"] in {item["batch_id"] for item in recoverable_batches}
         first_claim = await market.claim_market_event_batch(
             batch_id=batch["batch_id"],
             lease_owner="worker-a",
-            lease_fence=1,
             lease_seconds=30,
         )
         assert first_claim is not None
+        assert first_claim["lease_fence"] > 0
+        first_fence = first_claim["lease_fence"]
         assert first_claim["items"][0]["event_id"] == "event-1"
+        assert await market.renew_market_event_batch_lease(
+            batch_id=batch["batch_id"],
+            lease_owner="worker-a",
+            lease_fence=first_fence,
+            lease_seconds=30,
+        )
+        assert not await restarted.renew_market_event_batch_lease(
+            batch_id=batch["batch_id"],
+            lease_owner="wrong-owner",
+            lease_fence=first_fence,
+            lease_seconds=30,
+        )
 
         # Simulate lease expiry and a process takeover with a higher Redis fence.
         async with restarted._pool.acquire() as conn:
@@ -304,17 +336,21 @@ async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeov
                 "WHERE batch_id = $1",
                 batch["batch_id"],
             )
+        assert not await market.renew_market_event_batch_lease(
+            batch_id=batch["batch_id"],
+            lease_owner="worker-a",
+            lease_fence=first_fence,
+            lease_seconds=30,
+        )
         takeovers = await asyncio.gather(
             restarted.claim_market_event_batch(
                 batch_id=batch["batch_id"],
                 lease_owner="worker-b",
-                lease_fence=2,
                 lease_seconds=30,
             ),
             market.claim_market_event_batch(
                 batch_id=batch["batch_id"],
                 lease_owner="worker-c",
-                lease_fence=3,
                 lease_seconds=30,
             ),
         )
@@ -324,6 +360,7 @@ async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeov
         assert len(second_claim["items"]) == 1
         winning_owner = second_claim["lease_owner"]
         winning_fence = second_claim["lease_fence"]
+        assert winning_fence > first_fence
 
         # The expired owner cannot commit projection completion after takeover.
         with pytest.raises(RuntimeError, match="stale or expired"):

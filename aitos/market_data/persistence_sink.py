@@ -18,7 +18,11 @@ from aitos.data.repository import MarketDataRepository
 from aitos.eventbus.redis_bus import EventBus, Subscription
 from aitos.models.market import OrderBookSnapshot, TradeTick
 
-from .bus import MarketDataBus, market_event_to_wire
+from .bus import (
+    MarketDataBus,
+    market_event_from_wire,
+    market_event_to_wire,
+)
 from .channels import GROUP_PERSISTENCE
 from .contracts import MarketEvent, MarketEventType
 
@@ -101,6 +105,12 @@ class CanonicalMarketDataPersistenceSink:
         self._shutdown_dropped = 0
         self._subscriptions: list[Subscription] = []
         self._workers: list[asyncio.Task] = []
+        self._durable_inbox_recovery_task: asyncio.Task | None = None
+        self._durable_inbox_recovery_batches = 0
+        self._durable_inbox_recovery_events = 0
+        self._durable_inbox_recovery_errors = 0
+        self._durable_inbox_recovery_last_error: str | None = None
+        self._durable_inbox_recovery_last_success: float | None = None
         self._last_book_persist: dict[str, datetime] = {}
         self._pending_book_persist: dict[str, str] = {}
         self._processed = 0
@@ -165,9 +175,20 @@ class CanonicalMarketDataPersistenceSink:
                 self._server_latency_diagnostics_loop(),
                 name="clickhouse-server-latency-diagnostics",
             )
+        if self._durable_inbox_repository is not None:
+            self._durable_inbox_recovery_task = asyncio.create_task(
+                self._durable_inbox_recovery_loop(),
+                name="durable-market-inbox-recovery",
+            )
         self._initialized = True
 
     async def shutdown(self) -> None:
+        if self._durable_inbox_recovery_task is not None:
+            self._durable_inbox_recovery_task.cancel()
+            await asyncio.gather(
+                self._durable_inbox_recovery_task, return_exceptions=True
+            )
+            self._durable_inbox_recovery_task = None
         if self._server_latency_task is not None:
             self._server_latency_task.cancel()
             await asyncio.gather(self._server_latency_task, return_exceptions=True)
@@ -286,7 +307,11 @@ class CanonicalMarketDataPersistenceSink:
             context["entry_id"] = str(delivery["entry_id"])
             context["batch_id"] = delivery.get("batch_id")
             event = replace(event, delivery_context=context)
-        completion = await self._enqueue(event)
+        completion = await self._enqueue(event, prevalidated=True)
+        if inbox is not None and completion is None:
+            raise RuntimeError(
+                "durable inbox delivery was not admitted to the persistence queue"
+            )
         if completion is not None:
             from aitos.eventbus.consumer_concurrency import record_persistence_wait
 
@@ -296,9 +321,11 @@ class CanonicalMarketDataPersistenceSink:
             finally:
                 record_persistence_wait(time.perf_counter() - wait_started)
 
-    async def _enqueue(self, event: MarketEvent) -> asyncio.Future[None] | None:
+    async def _enqueue(
+        self, event: MarketEvent, *, prevalidated: bool = False
+    ) -> asyncio.Future[None] | None:
         """Admit a historical event and expose its durable-write completion."""
-        if not self._is_persistable_event(event):
+        if not prevalidated and not self._is_persistable_event(event):
             return
         completion: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         try:
@@ -564,13 +591,12 @@ class CanonicalMarketDataPersistenceSink:
                     continue
                 seen_batch_ids.add(batch_id)
                 lease_owner = self._inbox_lease_owner
-                lease_fence = time.time_ns()
                 claim = await inbox.claim_market_event_batch(
                     batch_id=batch_id,
                     lease_owner=lease_owner,
-                    lease_fence=lease_fence,
                     lease_seconds=120.0,
                 )
+                lease_fence = int(claim["lease_fence"]) if claim is not None else None
                 if claim is None:
                     # Another consumer may already be projecting this fixed batch.
                     # Wait for its durable completion or lease expiry; never ACK early.
@@ -587,12 +613,13 @@ class CanonicalMarketDataPersistenceSink:
                         )
                         if state == "projected":
                             break
-                        lease_fence = time.time_ns()
                         claim = await inbox.claim_market_event_batch(
                             batch_id=batch_id,
                             lease_owner=lease_owner,
-                            lease_fence=lease_fence,
                             lease_seconds=120.0,
+                        )
+                        lease_fence = (
+                            int(claim["lease_fence"]) if claim is not None else None
                         )
                     if state == "projected":
                         continue
@@ -600,28 +627,65 @@ class CanonicalMarketDataPersistenceSink:
                     raise RuntimeError(
                         "durable inbox batch lease could not be acquired"
                     )
+                # The frozen PostgreSQL membership is authoritative. A redelivered
+                # event may reference a batch containing siblings that are not in
+                # this process's in-memory queue; always project every stored item.
+                claimed_events: list[MarketEvent] = []
+                for item in claim["items"]:
+                    stored_event = market_event_from_wire(item["payload"])
+                    delivery_context = dict(stored_event.delivery_context or {})
+                    delivery_context.update(
+                        {
+                            "stream_key": stream_key,
+                            "consumer_group": consumer_group,
+                            "entry_id": str(item["entry_id"]),
+                            "batch_id": batch_id,
+                        }
+                    )
+                    claimed_events.append(
+                        replace(stored_event, delivery_context=delivery_context)
+                    )
                 claims.append(
                     {
                         "batch_id": batch_id,
                         "lease_owner": lease_owner,
-                        "lease_fence": lease_fence,
+                        "lease_fence": int(claim["lease_fence"]),
+                        "expected_count": int(claim["expected_count"]),
+                        "events": claimed_events,
+                        "completed": False,
                     }
                 )
         try:
-            await self._persist_batch_without_inbox(events)
+            if inbox is None:
+                await self._persist_batch_without_inbox(events)
+            else:
+                # A ClickHouse idempotency token represents exactly one immutable
+                # PostgreSQL batch. Never merge separate batches into one insert:
+                # recovery must be able to replay each batch with the same token.
+                for claim in claims:
+                    await self._project_claimed_market_event_batch(
+                        batch_id=claim["batch_id"],
+                        lease_owner=claim["lease_owner"],
+                        lease_fence=claim["lease_fence"],
+                        expected_count=int(claim["expected_count"]),
+                        events=claim["events"],
+                    )
+                    claim["completed"] = True
         except BaseException as exc:
             if inbox is not None:
                 for claim in claims:
+                    if claim["completed"]:
+                        continue
                     try:
                         await inbox.release_market_event_batch(
-                            **claim, error=f"{type(exc).__name__}: {exc}"
+                            batch_id=claim["batch_id"],
+                            lease_owner=claim["lease_owner"],
+                            lease_fence=claim["lease_fence"],
+                            error=f"{type(exc).__name__}: {exc}",
                         )
                     except Exception:
                         pass
             raise
-        if inbox is not None:
-            for claim in claims:
-                await inbox.complete_market_event_batch(**claim)
 
     async def _persist_batch_without_inbox(self, events: list[MarketEvent]) -> None:
         if self._repository is None or not events:
@@ -822,6 +886,169 @@ class CanonicalMarketDataPersistenceSink:
             return default
         return value if value > 0 and value < float("inf") else default
 
+    async def _project_claimed_market_event_batch(
+        self,
+        *,
+        batch_id: str,
+        lease_owner: str,
+        lease_fence: int,
+        expected_count: int,
+        events: list[MarketEvent],
+    ) -> int:
+        """Project one immutable batch while renewing its fenced lease."""
+        inbox = self._durable_inbox_repository
+        if inbox is None:
+            raise RuntimeError("durable inbox repository is unavailable")
+        lease_seconds = 120.0
+        renew = getattr(inbox, "renew_market_event_batch_lease", None)
+        stop_heartbeat = asyncio.Event()
+        lease_lost = False
+
+        async def heartbeat() -> None:
+            nonlocal lease_lost
+            if not callable(renew):
+                return
+            while True:
+                try:
+                    await asyncio.wait_for(
+                        stop_heartbeat.wait(), timeout=lease_seconds / 3.0
+                    )
+                    return
+                except asyncio.TimeoutError:
+                    try:
+                        renewed = await renew(
+                            batch_id=batch_id,
+                            lease_owner=lease_owner,
+                            lease_fence=lease_fence,
+                            lease_seconds=lease_seconds,
+                        )
+                    except Exception:
+                        lease_lost = True
+                        return
+                    if not renewed:
+                        lease_lost = True
+                        return
+
+        heartbeat_task = asyncio.create_task(
+            heartbeat(), name=f"durable-inbox-lease-{batch_id[:12]}"
+        )
+        try:
+            await self._persist_batch_without_inbox(events)
+            if lease_lost:
+                raise RuntimeError("durable inbox batch lease renewal was lost")
+            completed = await inbox.complete_market_event_batch(
+                batch_id=batch_id,
+                lease_owner=lease_owner,
+                lease_fence=lease_fence,
+            )
+            if int(completed) != int(expected_count):
+                raise RuntimeError("durable inbox projection completion count mismatch")
+            return int(completed)
+        finally:
+            stop_heartbeat.set()
+            heartbeat_task.cancel()
+            await asyncio.gather(heartbeat_task, return_exceptions=True)
+
+    async def _durable_inbox_recovery_loop(self) -> None:
+        """Recover old inbox rows and expired batches independently of Redis ACKs."""
+        interval = self._positive_env_float(
+            "AITOS_DURABLE_INBOX_RECOVERY_INTERVAL_SECONDS", 5.0
+        )
+        min_age = self._positive_env_float(
+            "AITOS_DURABLE_INBOX_RECOVERY_MIN_AGE_SECONDS", 30.0
+        )
+        while True:
+            progressed = False
+            try:
+                inbox = self._durable_inbox_repository
+                if inbox is None:
+                    return
+                recoverable = await inbox.list_recoverable_market_event_batches(
+                    min_age_seconds=min_age, limit=50
+                )
+                for batch in recoverable:
+                    progressed = (
+                        await self._project_durable_inbox_batch(str(batch["batch_id"]))
+                    ) or progressed
+                streams = await inbox.list_pending_market_event_streams(
+                    min_age_seconds=min_age, limit=100
+                )
+                for stream in streams:
+                    frozen = await inbox.create_market_event_batch(
+                        stream_key=str(stream["stream_key"]),
+                        consumer_group=str(stream["consumer_group"]),
+                        limit=self._batch_size,
+                    )
+                    if frozen is not None:
+                        progressed = (
+                            await self._project_durable_inbox_batch(
+                                str(frozen["batch_id"])
+                            )
+                        ) or progressed
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._durable_inbox_recovery_errors += 1
+                self._durable_inbox_recovery_last_error = (
+                    f"{type(exc).__name__}: {str(exc)[:300]}"
+                )
+            if progressed:
+                await asyncio.sleep(0.1)
+            else:
+                await asyncio.sleep(interval)
+
+    async def _project_durable_inbox_batch(self, batch_id: str) -> bool:
+        """Claim, project, and complete one persisted batch using its fixed payloads."""
+        inbox = self._durable_inbox_repository
+        if inbox is None:
+            return False
+        lease_owner = self._inbox_lease_owner
+        claim = await inbox.claim_market_event_batch(
+            batch_id=batch_id,
+            lease_owner=lease_owner,
+            lease_seconds=120.0,
+        )
+        if claim is None:
+            return False
+        lease_fence = int(claim["lease_fence"])
+        events: list[MarketEvent] = []
+        for item in claim["items"]:
+            event = market_event_from_wire(item["payload"])
+            event = replace(
+                event,
+                delivery_context={
+                    "stream_key": str(claim["stream_key"]),
+                    "consumer_group": str(claim["consumer_group"]),
+                    "entry_id": str(item["entry_id"]),
+                    "batch_id": batch_id,
+                },
+            )
+            events.append(event)
+        try:
+            completed = await self._project_claimed_market_event_batch(
+                batch_id=batch_id,
+                lease_owner=lease_owner,
+                lease_fence=lease_fence,
+                expected_count=int(claim["expected_count"]),
+                events=events,
+            )
+        except BaseException as exc:
+            try:
+                await inbox.release_market_event_batch(
+                    batch_id=batch_id,
+                    lease_owner=lease_owner,
+                    lease_fence=lease_fence,
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+            except Exception:
+                pass
+            raise
+        self._durable_inbox_recovery_batches += 1
+        self._durable_inbox_recovery_events += completed
+        self._durable_inbox_recovery_last_error = None
+        self._durable_inbox_recovery_last_success = time.time()
+        return True
+
     async def _server_latency_diagnostics_loop(self) -> None:
         initial_delay = self._positive_env_float(
             "AITOS_CLICKHOUSE_SERVER_LATENCY_DIAGNOSTICS_INITIAL_DELAY_SECONDS", 5.0
@@ -876,6 +1103,15 @@ class CanonicalMarketDataPersistenceSink:
             "durable_inbox": {
                 "enabled": self._durable_inbox_repository is not None,
                 "required": self._durable_inbox_required,
+                "recovery_running": (
+                    self._durable_inbox_recovery_task is not None
+                    and not self._durable_inbox_recovery_task.done()
+                ),
+                "recovery_batches": self._durable_inbox_recovery_batches,
+                "recovery_events": self._durable_inbox_recovery_events,
+                "recovery_errors": self._durable_inbox_recovery_errors,
+                "recovery_last_error": self._durable_inbox_recovery_last_error,
+                "recovery_last_success": self._durable_inbox_recovery_last_success,
             },
             "queue_depth": self._pending_queue_depth(),
             "queue_capacity": self._queue.maxsize,
