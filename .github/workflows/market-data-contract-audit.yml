@@ -317,6 +317,7 @@ jobs:
       - name: Validate Compose
         run: |
           cp .env.example .env
+          printf '\nREDIS_PASSWORD=ci-only-not-used\nCLICKHOUSE_PASSWORD=ci-only-not-used\nNEO4J_PASSWORD=ci-only-not-used\nPOSTGRES_PASSWORD=ci-only-not-used\n' >> .env
           docker compose config >/dev/null
       - name: Validate runtime audit script syntax
         run: bash -n scripts/market_data_contract_audit.sh scripts/paper_runtime_audit.sh
