@@ -22,16 +22,13 @@ class FrozenDict(dict):
     def __init__(self, value: Mapping | None = None, **kwargs: Any) -> None:
         source = dict(value or {})
         source.update(kwargs)
-        # Inline the scalar check: market payloads are mostly flat scalar
-        # maps, and calling freeze_value per key (which then runs ABC
-        # isinstance checks) dominated ticker/book normalization CPU.
-        items: list[tuple[Any, Any]] = []
+        # Copy once, then replace only nested containers with frozen
+        # equivalents. This avoids allocating an intermediate list of pairs
+        # for the high-frequency market-event payload path.
+        dict.__init__(self, source)
         for key, item in source.items():
-            if _is_scalar_type(type(item)):
-                items.append((key, item))
-            else:
-                items.append((key, freeze_value(item)))
-        dict.__init__(self, items)
+            if type(item) not in _SCALAR_TYPES:
+                dict.__setitem__(self, key, freeze_value(item))
 
     @staticmethod
     def _immutable(*args: Any, **kwargs: Any) -> None:
@@ -61,13 +58,10 @@ class FrozenList(list):
     """A recursively frozen list that preserves list equality and JSON shape."""
 
     def __init__(self, values=()) -> None:
-        items: list[Any] = []
-        for item in values:
-            if _is_scalar_type(type(item)):
-                items.append(item)
-            else:
-                items.append(freeze_value(item))
-        list.__init__(self, items)
+        list.__init__(self, values)
+        for index, item in enumerate(self):
+            if type(item) not in _SCALAR_TYPES:
+                list.__setitem__(self, index, freeze_value(item))
 
     @staticmethod
     def _immutable(*args: Any, **kwargs: Any) -> None:
@@ -134,7 +128,7 @@ def freeze_scalar_mapping_sequence(values) -> FrozenList:
     frozen_rows: list[FrozenDict] = []
     for value in values:
         if type(value) is not dict or any(
-            not _is_scalar_type(type(item)) for item in value.values()
+            type(item) not in _SCALAR_TYPES for item in value.values()
         ):
             raise TypeError("market level rows must be scalar-only dictionaries")
         row = dict.__new__(FrozenDict)
