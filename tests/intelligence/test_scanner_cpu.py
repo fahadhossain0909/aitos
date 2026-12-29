@@ -239,9 +239,7 @@ def test_scanner_liquidity_bundle_matches_inline_calculation():
     expected_depth = depth_event_flow_analysis(depth_events, now_ms=now_ms)
     expected = {
         "depth_analysis": expected_depth,
-        "adverse_flow_without_progress": adverse_flow_without_progress(
-            trades, "LONG"
-        ),
+        "adverse_flow_without_progress": adverse_flow_without_progress(trades, "LONG"),
         "liquidity_quality": liquidity_quality_score(book),
         "depth_imbalance": depth_imbalance_score(book),
         "liquidity_wall": liquidity_wall_score(book),
@@ -250,9 +248,10 @@ def test_scanner_liquidity_bundle_matches_inline_calculation():
         "liquidity_score": liquidity_intelligence_score(book, trades),
     }
 
-    assert compute_scanner_liquidity_bundle(
-        depth_events, book, trades, "LONG", now_ms
-    ) == expected
+    assert (
+        compute_scanner_liquidity_bundle(depth_events, book, trades, "LONG", now_ms)
+        == expected
+    )
 
 
 @pytest.mark.asyncio
