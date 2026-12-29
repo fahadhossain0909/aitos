@@ -259,3 +259,30 @@ def test_staging_credentials_are_generated_once_and_postgres_dsn_is_wired():
     assert 'postgres: {condition: service_healthy}' in compose
     assert 'POSTGRES_PASSWORD=' in env_example
     assert 'AITOS_POSTGRES_OMS_DSN=' in env_example
+
+
+def test_production_cd_persists_generated_database_credentials_without_required_github_db_secrets():
+    workflow = (ROOT / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8")
+
+    assert "saved_db_secret REDIS_PASSWORD" in workflow
+    assert "saved_db_secret CLICKHOUSE_PASSWORD" in workflow
+    assert "saved_db_secret NEO4J_PASSWORD" in workflow
+    assert "saved_db_secret POSTGRES_PASSWORD" in workflow
+    assert "openssl rand -hex 32" in workflow
+    assert "chmod 600 \"$DB_SECRETS_FILE\"" in workflow
+    assert "AITOS_POSTGRES_OMS_DSN=$AITOS_POSTGRES_OMS_DSN" in workflow
+    assert "PostgreSQL data exists but its password is missing" in workflow
+    assert "for name in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY AITOS_DATA_DISK_UUID" in workflow
+
+
+def test_database_compose_has_no_insecure_password_fallbacks():
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
+
+    assert "changeme" not in compose
+    assert 'CLICKHOUSE_PASSWORD:?CLICKHOUSE_PASSWORD is required' in compose
+    assert 'NEO4J_PASSWORD:?NEO4J_PASSWORD is required' in compose
+    assert "REDIS_PASSWORD=" in env_example
+    assert "CLICKHOUSE_PASSWORD=" in env_example
+    assert "NEO4J_PASSWORD=" in env_example
+    assert "POSTGRES_PASSWORD=" in env_example
