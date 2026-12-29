@@ -21,12 +21,48 @@ from aitos.core.contracts import (
     ModuleStatus,
 )
 from aitos.core.exceptions import EventSchemaValidationError, ModuleNotInitializedError
-from aitos.core.immutable import freeze_value
+from aitos.core.immutable import freeze_scalar_mapping_sequence, freeze_value
 from aitos.logging_setup import get_logger
 
 logger = get_logger("aitos.eventbus")
 
 EventHandler = Callable[[Event], Awaitable[EventResponse | None]]
+
+
+def _freeze_market_data_book_levels(payload: Any) -> Any:
+    """Pre-freeze scalar order-book rows before the generic Event deep-freeze.
+
+    MarketDataBus events carry the canonical MarketEvent wire object inside
+    Event.payload. Book snapshots contain hundreds of small price/quantity
+    dictionaries; validating and freezing those rows in one C-level copy
+    avoids recursive FrozenDict construction for every level.
+    """
+    if type(payload) is not dict or payload.get("event_type") != "book_snapshot":
+        return payload
+    market_payload = payload.get("payload")
+    if type(market_payload) is not dict:
+        return payload
+    for side in ("bids", "asks"):
+        levels = market_payload.get(side)
+        if type(levels) is list and levels:
+            try:
+                market_payload[side] = freeze_scalar_mapping_sequence(levels)
+            except TypeError:
+                # Keep alternate/legacy row shapes on the general safe path.
+                pass
+    depth_event = market_payload.get("depth_event")
+    if type(depth_event) is dict:
+        reductions = depth_event.get("reductions")
+        if type(reductions) is list and reductions:
+            try:
+                frozen_reductions = freeze_scalar_mapping_sequence(reductions)
+            except TypeError:
+                pass
+            else:
+                depth_event = dict(depth_event)
+                depth_event["reductions"] = frozen_reductions
+                market_payload["depth_event"] = depth_event
+    return payload
 
 DLQ_STREAM = "stream:dlq"
 MAX_DELIVERY_ATTEMPTS = 5
@@ -1376,7 +1412,8 @@ class EventBus(AITOSModule):
 
         decode_started = time.perf_counter()
         event = Event.from_wire(fields)
-        event = replace(event, payload=freeze_value(event.payload))
+        event_payload = _freeze_market_data_book_levels(event.payload)
+        event = replace(event, payload=freeze_value(event_payload))
         self._decoded_event_decode_samples_ms.append(
             (time.perf_counter() - decode_started) * 1000.0
         )
