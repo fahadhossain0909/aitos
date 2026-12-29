@@ -190,7 +190,6 @@ async def test_spawned_cpu_worker_matches_inline_feature_results():
     assert actual == expected
 
 
-
 def test_scanner_liquidity_bundle_matches_inline_calculation():
     from aitos.intelligence.liquidity import (
         absorption_proxy_score,
