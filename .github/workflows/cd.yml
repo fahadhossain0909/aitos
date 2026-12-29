@@ -63,7 +63,7 @@ jobs:
           AITOS_DATA_DISK_UUID: ${{ secrets.AITOS_DATA_DISK_UUID }}
         run: |
           set -euo pipefail
-          for name in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY REDIS_PASSWORD CLICKHOUSE_PASSWORD NEO4J_PASSWORD AITOS_DATA_DISK_UUID; do
+          for name in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY AITOS_DATA_DISK_UUID; do
             test -n "${!name:-}" || { echo "::error::Missing secret: $name"; exit 1; }
           done
       - name: Prepare SSH key
@@ -145,6 +145,38 @@ jobs:
             REPO="${{ github.repository }}"
             COMMIT="${{ github.sha }}"
             mkdir -p "$APP_DIR"
+
+            # Keep database credentials on the VPS across redeploys. Prefer explicitly
+            # supplied secrets, then the durable host secret file, then the prior .env.
+            umask 077
+            DB_SECRETS_FILE="$HOME/.aitos-db-secrets"
+            saved_db_secret() { test -f "$DB_SECRETS_FILE" && sed -n "s/^$1=//p" "$DB_SECRETS_FILE" | tail -n 1 || true; }
+            previous_env_value() { test -f "$APP_DIR/.env" && sed -n "s/^$1=//p" "$APP_DIR/.env" | tail -n 1 || true; }
+            REDIS_PASSWORD="${REDIS_PASSWORD:-$(saved_db_secret REDIS_PASSWORD)}"
+            REDIS_PASSWORD="${REDIS_PASSWORD:-$(previous_env_value REDIS_PASSWORD)}"
+            CLICKHOUSE_PASSWORD="${CLICKHOUSE_PASSWORD:-$(saved_db_secret CLICKHOUSE_PASSWORD)}"
+            CLICKHOUSE_PASSWORD="${CLICKHOUSE_PASSWORD:-$(previous_env_value CLICKHOUSE_PASSWORD)}"
+            NEO4J_PASSWORD="${NEO4J_PASSWORD:-$(saved_db_secret NEO4J_PASSWORD)}"
+            NEO4J_PASSWORD="${NEO4J_PASSWORD:-$(previous_env_value NEO4J_PASSWORD)}"
+            POSTGRES_PASSWORD="$(saved_db_secret POSTGRES_PASSWORD)"
+            POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(previous_env_value POSTGRES_PASSWORD)}"
+            REDIS_PASSWORD="${REDIS_PASSWORD:-$(openssl rand -hex 32)}"
+            CLICKHOUSE_PASSWORD="${CLICKHOUSE_PASSWORD:-$(openssl rand -hex 32)}"
+            NEO4J_PASSWORD="${NEO4J_PASSWORD:-$(openssl rand -hex 32)}"
+            POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(openssl rand -hex 32)}"
+            CLICKHOUSE_USER="${CLICKHOUSE_USER:-$(saved_db_secret CLICKHOUSE_USER)}"
+            CLICKHOUSE_USER="${CLICKHOUSE_USER:-$(previous_env_value CLICKHOUSE_USER)}"
+            CLICKHOUSE_USER="${CLICKHOUSE_USER:-default}"
+            NEO4J_USER="${NEO4J_USER:-$(saved_db_secret NEO4J_USER)}"
+            NEO4J_USER="${NEO4J_USER:-$(previous_env_value NEO4J_USER)}"
+            NEO4J_USER="${NEO4J_USER:-neo4j}"
+            POSTGRES_USER=aitos_oms
+            POSTGRES_DB=aitos_oms
+            AITOS_POSTGRES_OMS_DSN="$(saved_db_secret AITOS_POSTGRES_OMS_DSN)"
+            AITOS_POSTGRES_OMS_DSN="${AITOS_POSTGRES_OMS_DSN:-$(previous_env_value AITOS_POSTGRES_OMS_DSN)}"
+            AITOS_POSTGRES_OMS_DSN="${AITOS_POSTGRES_OMS_DSN:-$(python3 -c 'import sys,urllib.parse; print("postgresql://aitos_oms:" + urllib.parse.quote(sys.argv[1], safe="") + "@postgres:5432/aitos_oms")' "$POSTGRES_PASSWORD")}"
+            printf 'REDIS_PASSWORD=%s\nCLICKHOUSE_PASSWORD=%s\nNEO4J_PASSWORD=%s\nPOSTGRES_PASSWORD=%s\nCLICKHOUSE_USER=%s\nNEO4J_USER=%s\nAITOS_POSTGRES_OMS_DSN=%s\n' "$REDIS_PASSWORD" "$CLICKHOUSE_PASSWORD" "$NEO4J_PASSWORD" "$POSTGRES_PASSWORD" "$CLICKHOUSE_USER" "$NEO4J_USER" "$AITOS_POSTGRES_OMS_DSN" > "$DB_SECRETS_FILE"
+            chmod 600 "$DB_SECRETS_FILE"
 
             phase_start "deployment-lock"
             LOCK_FILE="$HOME/.aitos-deploy.lock"
@@ -235,6 +267,11 @@ jobs:
             CLICKHOUSE_PORT=8123
             CLICKHOUSE_USER=$CLICKHOUSE_USER
             CLICKHOUSE_PASSWORD=$CLICKHOUSE_PASSWORD
+            POSTGRES_USER=$POSTGRES_USER
+            POSTGRES_PASSWORD=$POSTGRES_PASSWORD
+            POSTGRES_DB=$POSTGRES_DB
+            POSTGRES_DATA_DIR=$AITOS_DATA_ROOT/databases/postgres
+            AITOS_POSTGRES_OMS_DSN=$AITOS_POSTGRES_OMS_DSN
             CLICKHOUSE_DATABASE=aitos
             CLICKHOUSE_DB=aitos
             CLICKHOUSE_DATA_DIR=$AITOS_DATA_ROOT/databases/clickhouse
