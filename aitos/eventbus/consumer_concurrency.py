@@ -7,6 +7,7 @@ import fnmatch
 import os
 import time
 from contextvars import ContextVar
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
 
@@ -44,6 +45,10 @@ def record_persistence_wait(seconds: float) -> None:
 
 
 DEFAULT_CONSUMER_CONCURRENCY = 8
+
+
+def _redis_identity_text(value: Any) -> str:
+    return value.decode() if isinstance(value, (bytes, bytearray)) else str(value)
 
 
 def _bounded_read_count(batch_size: int, max_in_flight: int) -> int:
@@ -243,6 +248,18 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                 await assert_current_consumer_fence()
                 await failure_handler(stream_key, group, entry_id, dict(fields), exc)
                 return
+
+            # This is the active bounded-concurrency consumer path. Attach the
+            # Redis PEL identity here, after shared decoding and before any
+            # telemetry/semantic handler wrappers can observe the Event.
+            event = replace(
+                event,
+                delivery_context={
+                    "stream_key": _redis_identity_text(stream_key),
+                    "consumer_group": _redis_identity_text(group),
+                    "entry_id": _redis_identity_text(entry_id),
+                },
+            )
 
             handler_started = time.perf_counter()
             response = None

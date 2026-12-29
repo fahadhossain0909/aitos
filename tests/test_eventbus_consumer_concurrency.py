@@ -352,3 +352,32 @@ async def test_ordered_concurrency_loop_uses_shared_decode_cache():
     assert seen[1].payload["nested"]["levels"] == [1, 2]
     assert bus._decoded_event_cache_hits == 1
     assert bus._decoded_event_cache_misses == 1
+
+
+@pytest.mark.asyncio
+async def test_process_message_preserves_exact_redis_delivery_identity(fake_redis):
+    install_eventbus_consumer_concurrency(EventBus)
+    bus = EventBus(redis_client=fake_redis)
+    source = Event(
+        topic="market.trade.DELIVERY-CONTEXT",
+        payload={"symbol": "BTCUSDT", "trade_id": 991},
+    )
+    received = []
+
+    async def handler(event: Event) -> None:
+        received.append(event)
+
+    await bus._process_message(
+        b"stream:market.trade.DELIVERY-CONTEXT",
+        b"1700000000000-7",
+        source.to_wire(),
+        b"market-persistence",
+        handler,
+    )
+
+    assert received[0].delivery_context == {
+        "stream_key": "stream:market.trade.DELIVERY-CONTEXT",
+        "consumer_group": "market-persistence",
+        "entry_id": "1700000000000-7",
+    }
+    await bus.shutdown()
