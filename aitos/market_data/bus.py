@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from aitos.core.contracts import Event
+from aitos.core.immutable import freeze_scalar_mapping_sequence
 from aitos.eventbus.contracts import EventBusProtocol, SubscriptionProtocol
 
 from .channels import (
@@ -102,6 +103,33 @@ def market_event_to_wire(event: MarketEvent) -> dict[str, Any]:
 
 
 def market_event_from_wire(payload: dict[str, Any]) -> MarketEvent:
+    event_type = MarketEventType(payload["event_type"])
+    event_payload = dict(payload.get("payload") or {})
+    if event_type is MarketEventType.BOOK_SNAPSHOT:
+        # The wire decoder receives mutable JSON lists. Freeze the known
+        # scalar-only price/quantity rows in one validated pass before the
+        # general MarketEvent deep-freeze walks the rest of the payload.
+        for side in ("bids", "asks"):
+            levels = event_payload.get(side)
+            if type(levels) is list and levels:
+                try:
+                    event_payload[side] = freeze_scalar_mapping_sequence(levels)
+                except TypeError:
+                    # Preserve compatibility with legacy/alternate level shapes.
+                    pass
+        depth_event = event_payload.get("depth_event")
+        if type(depth_event) is dict:
+            reductions = depth_event.get("reductions")
+            if type(reductions) is list and reductions:
+                try:
+                    frozen_reductions = freeze_scalar_mapping_sequence(reductions)
+                except TypeError:
+                    pass
+                else:
+                    depth_event = dict(depth_event)
+                    depth_event["reductions"] = frozen_reductions
+                    event_payload["depth_event"] = depth_event
+
     event_time_raw = payload.get("event_time") or payload.get("source_ts")
     ingest_time_raw = payload.get("ingest_time") or payload.get("received_ts")
     if event_time_raw is None or ingest_time_raw is None:
@@ -111,7 +139,7 @@ def market_event_from_wire(payload: dict[str, Any]) -> MarketEvent:
     event_time = _datetime_from_wire(event_time_raw)
     ingest_time = _datetime_from_wire(ingest_time_raw)
     return MarketEvent(
-        event_type=MarketEventType(payload["event_type"]),
+        event_type=event_type,
         exchange=str(payload["exchange"]),
         venue=str(payload.get("venue") or payload["exchange"]),
         market=str(payload["market"]),
@@ -119,7 +147,7 @@ def market_event_from_wire(payload: dict[str, Any]) -> MarketEvent:
         symbol=str(payload["symbol"]),
         instrument_id=str(payload.get("instrument_id") or payload["symbol"]),
         event_time=event_time,
-        payload=dict(payload.get("payload") or {}),
+        payload=event_payload,
         source=MarketSource(payload["source"]),
         ingest_time=ingest_time,
         event_id=str(payload["event_id"]),
