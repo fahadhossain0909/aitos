@@ -164,8 +164,23 @@ class _WSReceiveProxy:
             stream_match = _STREAM_RE.search(message_text)
             symbol_match = _SYMBOL_RE.search(message_text)
             event_time_match = _EVENT_TIME_RE.search(message_text)
-            if event_time_match is None:
-                event_time_match = _EVENT_TIME_FALLBACK_RE.search(message_text)
+            # Some Binance payloads contain a zero-valued transaction time (T)
+            # while the event time (E) is valid. Prefer a positive T, otherwise
+            # fall back to a positive E; zero is a sentinel, not Unix epoch.
+            event_number_candidate = (
+                _numeric(event_time_match.group(1))
+                if event_time_match is not None
+                else None
+            )
+            if event_number_candidate is None or event_number_candidate <= 0:
+                fallback_match = _EVENT_TIME_FALLBACK_RE.search(message_text)
+                fallback_number = (
+                    _numeric(fallback_match.group(1))
+                    if fallback_match is not None
+                    else None
+                )
+                if fallback_number is not None and fallback_number > 0:
+                    event_time_match = fallback_match
             event_id_match = None
             for pattern in _TRADE_ID_PATTERNS:
                 event_id_match = pattern.search(message_text)
@@ -184,16 +199,25 @@ class _WSReceiveProxy:
                 trace_id = f"md:{symbol}:{event_id_match.group(1)}"
 
         source_age_ms = None
+        source_clock_skew_ms = None
         event_number = _numeric(event_ms)
-        if event_number is not None:
-            source_age_ms = max(0.0, received_at_ms - event_number)
-            stats["source_age_total_ms"] += source_age_ms
-            stats["source_age_max_ms"] = max(stats["source_age_max_ms"], source_age_ms)
-            samples = getattr(self._adapter, "_e2e_source_age_samples_ms", None)
-            if samples is None:
-                samples = deque(maxlen=512)
-                self._adapter._e2e_source_age_samples_ms = samples
-            samples.append(source_age_ms)
+        if event_number is not None and event_number > 0:
+            signed_age_ms = received_at_ms - event_number
+            if signed_age_ms >= 0:
+                source_age_ms = signed_age_ms
+                stats["source_age_total_ms"] += source_age_ms
+                stats["source_age_max_ms"] = max(
+                    stats["source_age_max_ms"], source_age_ms
+                )
+                samples = getattr(self._adapter, "_e2e_source_age_samples_ms", None)
+                if samples is None:
+                    samples = deque(maxlen=512)
+                    self._adapter._e2e_source_age_samples_ms = samples
+                samples.append(source_age_ms)
+            else:
+                # Do not clamp future exchange timestamps to zero: expose clock
+                # skew separately and keep invalid ages out of latency percentiles.
+                source_clock_skew_ms = -signed_age_ms
         wait_samples = getattr(self._adapter, "_e2e_receive_wait_samples_ms", None)
         if wait_samples is None:
             wait_samples = deque(maxlen=512)
@@ -207,6 +231,11 @@ class _WSReceiveProxy:
             "received_at_ms": round(received_at_ms, 3),
             "source_age_ms": (
                 round(source_age_ms, 3) if source_age_ms is not None else None
+            ),
+            "source_clock_skew_ms": (
+                round(source_clock_skew_ms, 3)
+                if source_clock_skew_ms is not None
+                else None
             ),
             "receive_wait_ms": round(wait_ms, 3),
             "bytes": size,
