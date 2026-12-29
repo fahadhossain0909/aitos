@@ -303,3 +303,16 @@ def test_postgres_data_directory_is_part_of_durable_storage_bootstrap():
     assert "POSTGRES_DATA_DIR=$AITOS_DATA_ROOT/databases/postgres" in deploy
     assert "POSTGRES_DATA_DIR=$AITOS_DATA_ROOT/databases/postgres" in workflow
     assert "databases/postgres" in workflow
+
+
+def test_compose_validation_uses_only_ci_placeholder_database_credentials():
+    ci_workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    market_workflow = (
+        ROOT / ".github" / "workflows" / "market-data-contract-audit.yml"
+    ).read_text(encoding="utf-8")
+
+    for workflow in (ci_workflow, market_workflow):
+        assert "REDIS_PASSWORD=ci-only-not-used" in workflow
+        assert "CLICKHOUSE_PASSWORD=ci-only-not-used" in workflow
+        assert "NEO4J_PASSWORD=ci-only-not-used" in workflow
+        assert "POSTGRES_PASSWORD=ci-only-not-used" in workflow
