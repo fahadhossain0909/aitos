@@ -279,6 +279,7 @@ jobs:
             CLICKHOUSE_DATABASE=aitos
             CLICKHOUSE_DB=aitos
             CLICKHOUSE_DATA_DIR=$AITOS_DATA_ROOT/databases/clickhouse
+            POSTGRES_DATA_DIR=$AITOS_DATA_ROOT/databases/postgres
             NEO4J_URI=bolt://neo4j:7687
             NEO4J_USER=$NEO4J_USER
             NEO4J_PASSWORD=$NEO4J_PASSWORD
@@ -323,7 +324,139 @@ jobs:
             phase_start "canonical-path-assertions"
             grep -q '^REDIS_DATA_DIR=/mnt/aitos-data/eventbus/redis$' .env
             grep -q '^CLICKHOUSE_DATA_DIR=/mnt/aitos-data/databases/clickhouse$' .env
-            grep -q '^NEO4J_DATA_DIR=/mnt/aitos-data/databases/neo4j$' .env
+            grep -q '^NEO4J_DATA_DIR=/mnt/aitos-data/databases/neo4j
+            grep -q '^NEO4J_LOG_DIR=/mnt/aitos-data/runtime/logs/neo4j$' .env
+            grep -q '^BACKTEST_DATA_DIR=/mnt/aitos-data/research/backtest$' .env
+            ! grep -q 'OTHERS_DATA_DIR\|\.storage/others' .env
+            phase_end
+
+            phase_start "ghcr-auth"
+            printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
+            phase_end
+
+            phase_start "docker-validation-and-pull"
+            docker compose config --format json > /tmp/aitos-compose.json
+            AITOS_REQUIRE_DIGEST_IMAGES=true python3 scripts/validate_compose_policy.py /tmp/aitos-compose.json
+            docker compose pull
+            docker logout ghcr.io >/dev/null 2>&1 || true
+            phase_end
+
+            phase_start "compose-recreate"
+            timeout 120s docker compose down --remove-orphans --timeout 30 || true
+            docker compose up -d --remove-orphans --force-recreate
+            phase_end
+
+            phase_start "health-gate"
+            deadline=$((SECONDS + 300))
+            while [ "$SECONDS" -lt "$deadline" ]; do
+              redis_state=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' aitos-redis 2>/dev/null || true)
+              clickhouse_state=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' aitos-clickhouse 2>/dev/null || true)
+              neo4j_state=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' aitos-neo4j 2>/dev/null || true)
+              echo "health redis=$redis_state clickhouse=$clickhouse_state neo4j=$neo4j_state elapsed=$((SECONDS - PHASE_STARTED_AT))s"
+              if [ "$redis_state" = healthy ] && [ "$clickhouse_state" = healthy ] && [ "$neo4j_state" = healthy ]; then break; fi
+              sleep 10
+            done
+            [ "$(docker inspect --format '{{.State.Health.Status}}' aitos-redis)" = healthy ]
+            [ "$(docker inspect --format '{{.State.Health.Status}}' aitos-clickhouse)" = healthy ]
+            [ "$(docker inspect --format '{{.State.Health.Status}}' aitos-neo4j)" = healthy ]
+            ! docker compose ps --all --format '{{.Name}} {{.State}}' | grep -E 'unhealthy|Restarting|Exited'
+            phase_end
+
+            phase_start "storage-gate"
+            df -h "$AITOS_DATA_ROOT"
+            for required in \
+              databases/clickhouse \
+              databases/neo4j \
+              databases/postgres \
+              eventbus/redis/live \
+              eventbus/redis/archive \
+              research/backtest \
+              research/replay \
+              artifacts/backups \
+              artifacts/snapshots \
+              runtime/models \
+              runtime/logs/neo4j \
+              runtime/tmp; do
+              sudo test -d "$AITOS_DATA_ROOT/$required" || {
+                echo "::error::Missing required directory: $AITOS_DATA_ROOT/$required"
+                sudo ls -ld "$AITOS_DATA_ROOT" "$AITOS_DATA_ROOT/$(dirname "$required")" "$AITOS_DATA_ROOT/$required" 2>&1 || true
+                exit 1
+              }
+            done
+            phase_end
+
+            echo "=== DEPLOYMENT SUCCESS: $COMMIT ==="
+            docker system df
+      - name: Remove SSH key
+        if: always()
+        run: rm -f /tmp/deploy_key
+ .env
+            grep -q '^POSTGRES_DATA_DIR=/mnt/aitos-data/databases/postgres
+            grep -q '^NEO4J_LOG_DIR=/mnt/aitos-data/runtime/logs/neo4j$' .env
+            grep -q '^BACKTEST_DATA_DIR=/mnt/aitos-data/research/backtest$' .env
+            ! grep -q 'OTHERS_DATA_DIR\|\.storage/others' .env
+            phase_end
+
+            phase_start "ghcr-auth"
+            printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
+            phase_end
+
+            phase_start "docker-validation-and-pull"
+            docker compose config --format json > /tmp/aitos-compose.json
+            AITOS_REQUIRE_DIGEST_IMAGES=true python3 scripts/validate_compose_policy.py /tmp/aitos-compose.json
+            docker compose pull
+            docker logout ghcr.io >/dev/null 2>&1 || true
+            phase_end
+
+            phase_start "compose-recreate"
+            timeout 120s docker compose down --remove-orphans --timeout 30 || true
+            docker compose up -d --remove-orphans --force-recreate
+            phase_end
+
+            phase_start "health-gate"
+            deadline=$((SECONDS + 300))
+            while [ "$SECONDS" -lt "$deadline" ]; do
+              redis_state=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' aitos-redis 2>/dev/null || true)
+              clickhouse_state=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' aitos-clickhouse 2>/dev/null || true)
+              neo4j_state=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' aitos-neo4j 2>/dev/null || true)
+              echo "health redis=$redis_state clickhouse=$clickhouse_state neo4j=$neo4j_state elapsed=$((SECONDS - PHASE_STARTED_AT))s"
+              if [ "$redis_state" = healthy ] && [ "$clickhouse_state" = healthy ] && [ "$neo4j_state" = healthy ]; then break; fi
+              sleep 10
+            done
+            [ "$(docker inspect --format '{{.State.Health.Status}}' aitos-redis)" = healthy ]
+            [ "$(docker inspect --format '{{.State.Health.Status}}' aitos-clickhouse)" = healthy ]
+            [ "$(docker inspect --format '{{.State.Health.Status}}' aitos-neo4j)" = healthy ]
+            ! docker compose ps --all --format '{{.Name}} {{.State}}' | grep -E 'unhealthy|Restarting|Exited'
+            phase_end
+
+            phase_start "storage-gate"
+            df -h "$AITOS_DATA_ROOT"
+            for required in \
+              databases/clickhouse \
+              databases/neo4j \
+              eventbus/redis/live \
+              eventbus/redis/archive \
+              research/backtest \
+              research/replay \
+              artifacts/backups \
+              artifacts/snapshots \
+              runtime/models \
+              runtime/logs/neo4j \
+              runtime/tmp; do
+              sudo test -d "$AITOS_DATA_ROOT/$required" || {
+                echo "::error::Missing required directory: $AITOS_DATA_ROOT/$required"
+                sudo ls -ld "$AITOS_DATA_ROOT" "$AITOS_DATA_ROOT/$(dirname "$required")" "$AITOS_DATA_ROOT/$required" 2>&1 || true
+                exit 1
+              }
+            done
+            phase_end
+
+            echo "=== DEPLOYMENT SUCCESS: $COMMIT ==="
+            docker system df
+      - name: Remove SSH key
+        if: always()
+        run: rm -f /tmp/deploy_key
+ .env
             grep -q '^NEO4J_LOG_DIR=/mnt/aitos-data/runtime/logs/neo4j$' .env
             grep -q '^BACKTEST_DATA_DIR=/mnt/aitos-data/research/backtest$' .env
             ! grep -q 'OTHERS_DATA_DIR\|\.storage/others' .env
