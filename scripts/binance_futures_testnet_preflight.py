@@ -23,8 +23,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from aitos.execution.binance_executor import (  # noqa: E402
-    BinanceFuturesOrderExecutor,
     TESTNET_URL,
+    BinanceFuturesOrderExecutor,
 )
 
 
