@@ -272,3 +272,45 @@ async def test_consumer_health_exposes_read_handler_and_ack_latency(
     assert consumer["read_latency"]["count"] >= 1
     assert consumer["ack_latency"]["count"] >= 1
     assert consumer["batch_size"]["count"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_eventbus_decode_pre_freezes_market_book_level_rows(event_bus):
+    from aitos.core.immutable import FrozenDict, FrozenList
+    from aitos.market_data.contracts import MarketEventType, MarketSource
+    from aitos.market_data.legacy_bridge import book_snapshot_event
+    from aitos.market_data.bus import market_event_to_wire
+    from aitos.models.market import OrderBookSnapshot
+
+    book = OrderBookSnapshot(
+        symbol="BTCUSDT",
+        bids=tuple((60_000.0 - index, 1.0 + index) for index in range(100)),
+        asks=tuple((60_001.0 + index, 1.0 + index) for index in range(100)),
+        last_update_id=123,
+        timestamp=datetime.now(timezone.utc),
+        depth_event={
+            "event_time_ms": 1_800_000_000_000,
+            "first_update_id": 10,
+            "final_update_id": 11,
+            "previous_update_id": 9,
+            "reductions": [
+                {"side": "bid", "price": 60_000.0, "quantity": 1.0}
+            ],
+        },
+    )
+    market_event = book_snapshot_event(book, source=MarketSource.WEBSOCKET)
+    envelope = Event(
+        topic="market.book.snapshot",
+        payload=market_event_to_wire(market_event),
+        source_module="test",
+    )
+    decoded = event_bus._decode_stream_event(
+        "stream:market.book.snapshot", "1234567890-0", envelope.to_wire()
+    )
+
+    assert decoded.payload["payload"]["bids"] == market_event.payload["bids"]
+    assert isinstance(decoded.payload["payload"]["bids"], FrozenList)
+    assert isinstance(decoded.payload["payload"]["bids"][0], FrozenDict)
+    assert isinstance(
+        decoded.payload["payload"]["depth_event"]["reductions"][0], FrozenDict
+    )
