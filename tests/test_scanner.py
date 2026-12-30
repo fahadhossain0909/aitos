@@ -1282,3 +1282,34 @@ async def test_timed_scanner_context_enforces_bounded_timeout():
         )
     stage = registry.snapshot_stage("scanner_bounded_context_test")
     assert stage.error_count >= 1
+
+
+@pytest.mark.asyncio
+async def test_scanner_health_does_not_block_on_slow_diagnostic_queries(monkeypatch):
+    import asyncio
+    import time
+
+    from aitos.core.contracts import ModuleStatus
+
+    scanner = OpportunityScanner(
+        event_bus=None,
+        exchange=FakeScannerExchange(),
+        symbols=[],
+        reference_symbol="",
+    )
+    scanner._initialized = True
+    release = asyncio.Event()
+
+    def slow_snapshots():
+        # Simulate a multi-second SQLite aggregation in the thread executor.
+        time.sleep(3.0)
+        return {"directional_funnel": {"events_retained": 1}}
+
+    monkeypatch.setattr(scanner, "_expensive_health_snapshots", slow_snapshots)
+    started = time.perf_counter()
+    try:
+        health = await asyncio.wait_for(scanner.health_check(), timeout=2.0)
+        assert health.status == ModuleStatus.HEALTHY
+        assert time.perf_counter() - started < 1.7
+    finally:
+        await scanner.shutdown()

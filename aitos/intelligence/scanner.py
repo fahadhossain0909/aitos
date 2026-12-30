@@ -876,24 +876,41 @@ class OpportunityScanner(AITOSModule):
             "ranking_hysteresis": self._ranking_hysteresis.snapshot(),
         }
 
-    async def _cached_expensive_health_snapshots(self) -> dict[str, Any]:
-        # SQLite reads/aggregations and markout lineage joins can take seconds
-        # once the decision ledger grows. Never run them on the market-data
-        # event loop: refresh a single cached snapshot in the default bounded
-        # executor, and serialize concurrent refresh requests behind one lock.
-        ttl = 15.0
+    async def _refresh_expensive_health_snapshots(self) -> dict[str, Any]:
+        """Refresh SQLite/aggregation diagnostics off the event loop (single-flight)."""
         lock = getattr(self, "_expensive_health_cache_lock", None)
         if lock is None:
             lock = asyncio.Lock()
             self._expensive_health_cache_lock = lock
         async with lock:
-            now = time.monotonic()
-            cached = getattr(self, "_expensive_health_cache", None)
-            if cached is not None and now - cached[0] < ttl:
-                return cached[1]
             value = await asyncio.to_thread(self._expensive_health_snapshots)
             self._expensive_health_cache = (time.monotonic(), value)
             return value
+
+    async def _cached_expensive_health_snapshots(self) -> dict[str, Any]:
+        # SQLite reads/aggregations and markout lineage joins can exceed the
+        # health server's 2s module-sample timeout once the ledger grows.
+        # Never block health_check on them: keep one bounded background refresh
+        # task and serve the last good snapshot until it completes. A slow
+        # diagnostic query must never falsely mark the scanner UNHEALTHY.
+        ttl = 15.0
+        now = time.monotonic()
+        cached = getattr(self, "_expensive_health_cache", None)
+        if cached is not None and now - cached[0] < ttl:
+            return cached[1]
+        task = getattr(self, "_expensive_health_refresh_task", None)
+        if task is None or task.done():
+            task = asyncio.create_task(
+                self._refresh_expensive_health_snapshots(),
+                name="aitos-scanner-health-diagnostics",
+            )
+            self._expensive_health_refresh_task = task
+        if cached is not None:
+            return cached[1]
+        try:
+            return await asyncio.wait_for(asyncio.shield(task), timeout=1.2)
+        except Exception:
+            return {}
 
     async def health_check(self) -> HealthStatus:
         now = datetime.now(timezone.utc)
@@ -1011,6 +1028,10 @@ class OpportunityScanner(AITOSModule):
         )
 
     async def shutdown(self, grace_period_seconds: float = 30.0) -> None:
+        refresh_task = getattr(self, "_expensive_health_refresh_task", None)
+        if refresh_task is not None and not refresh_task.done():
+            refresh_task.cancel()
+            await asyncio.gather(refresh_task, return_exceptions=True)
         await self._live_cache.shutdown(grace_period_seconds=grace_period_seconds)
         financial_ml_subscription = self._financial_ml_subscription
         if financial_ml_subscription is not None:
