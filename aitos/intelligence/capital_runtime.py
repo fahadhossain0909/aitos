@@ -140,6 +140,62 @@ def _capital_reason(decision: Any) -> str:
     return "capital_objective: opportunity not allocated"
 
 
+def _capital_gate_diagnostics(
+    *,
+    gateway: CapitalGateway,
+    opportunity: Opportunity,
+    decision: Any,
+    fee_bps: float,
+    slippage_bps: float,
+    funding_bps: float,
+) -> dict[str, Any]:
+    """Expose the full economic inputs behind each capital decision.
+
+    Without predicted loss probability, gross return, expected loss and the
+    probability provenance, a `loss_probability_above_limit` rejection cannot
+    be distinguished from a calibration or configuration defect. These fields
+    are observational only; they never alter gate behavior.
+    """
+    consensus = opportunity.agent_consensus
+    try:
+        estimate = gateway.estimate_opportunity(
+            opportunity,
+            fee_bps=fee_bps,
+            slippage_bps=slippage_bps,
+            funding_bps=funding_bps,
+        )
+    except (TypeError, ValueError, ArithmeticError):
+        estimate = None
+    return {
+        "expected_net_edge_pct": decision.expected_net_edge_pct,
+        "total_cost_pct": decision.total_cost_pct,
+        "composite_score": decision.composite_score,
+        "growth_score": decision.growth_score,
+        "protection_score": decision.protection_score,
+        "rejection_reasons": list(decision.rejection_reasons),
+        "predicted_loss_probability": (
+            estimate.loss_probability if estimate is not None else None
+        ),
+        "expected_gross_return_pct": (
+            estimate.expected_gross_return_pct if estimate is not None else None
+        ),
+        "expected_loss_pct": (
+            estimate.expected_loss_pct if estimate is not None else None
+        ),
+        "fee_bps": fee_bps,
+        "slippage_bps": estimate.slippage_bps if estimate is not None else None,
+        "funding_bps": funding_bps,
+        "loss_probability_source": (
+            "consensus"
+            if consensus.get("loss_probability") is not None
+            else "1_minus_confidence"
+        ),
+        "calibration_samples": getattr(gateway.calibrator, "samples", 0),
+        "candidate_id": consensus.get("candidate_id"),
+        "opportunity_id": opportunity.opportunity_id,
+    }
+
+
 def _portfolio_consensus(portfolio: Any, opportunity: Opportunity) -> dict[str, Any]:
     """Normalize portfolio state for the final capital boundary."""
     consensus = dict(opportunity.agent_consensus)
@@ -393,12 +449,15 @@ def install_capital_guard() -> None:
             execution_costs = dict(
                 protected_opportunity.agent_consensus.get("execution_costs") or {}
             )
+            fee_bps = float(execution_costs.get("fee_bps", 10.0))
+            slippage_bps = float(execution_costs.get("slippage_bps", 5.0))
+            funding_bps = float(execution_costs.get("funding_bps", 0.0))
             decision, allocation = gateway.authorize_opportunity(
                 equity,
                 protected_opportunity,
-                fee_bps=float(execution_costs.get("fee_bps", 10.0)),
-                slippage_bps=float(execution_costs.get("slippage_bps", 5.0)),
-                funding_bps=float(execution_costs.get("funding_bps", 0.0)),
+                fee_bps=fee_bps,
+                slippage_bps=slippage_bps,
+                funding_bps=funding_bps,
             )
         except (TypeError, ValueError, ArithmeticError) as exc:
             reason = f"capital_objective: {exc}"
@@ -411,6 +470,14 @@ def install_capital_guard() -> None:
             )
             return _rejected_trade(protected_opportunity, reason)
 
+        gate_diagnostics = _capital_gate_diagnostics(
+            gateway=gateway,
+            opportunity=protected_opportunity,
+            decision=decision,
+            fee_bps=fee_bps,
+            slippage_bps=slippage_bps,
+            funding_bps=funding_bps,
+        )
         if not decision.eligible or allocation is None:
             reason = _capital_reason(decision)
             await record_gate(
@@ -419,10 +486,7 @@ def install_capital_guard() -> None:
                 stage="capital_gate",
                 accepted=False,
                 reason=reason,
-                details={
-                    "expected_net_edge_pct": decision.expected_net_edge_pct,
-                    "total_cost_pct": decision.total_cost_pct,
-                },
+                details=gate_diagnostics,
             )
             return _rejected_trade(protected_opportunity, reason)
         await record_gate(
@@ -431,11 +495,7 @@ def install_capital_guard() -> None:
             stage="capital_gate",
             accepted=True,
             reason="capital_authorized",
-            details={
-                "expected_net_edge_pct": decision.expected_net_edge_pct,
-                "total_cost_pct": decision.total_cost_pct,
-                "risk_budget_usd": allocation.risk_budget_usd,
-            },
+            details={**gate_diagnostics, "risk_budget_usd": allocation.risk_budget_usd},
         )
 
         consensus = dict(protected_opportunity.agent_consensus)

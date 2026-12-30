@@ -646,3 +646,42 @@ def test_gateway_snapshot_rejects_unknown_or_non_positive_position_risk():
         )
         with pytest.raises(ValueError, match="open position risk projection"):
             gateway._snapshot(10_000.0, estimate)
+
+
+@pytest.mark.asyncio
+async def test_capital_gate_records_full_economic_diagnostics(event_bus, risk_engine):
+    """Every capital decision exposes probability provenance and economic inputs."""
+    import json
+
+    from aitos.intelligence.capital_runtime import install_capital_guard
+
+    install_capital_guard()
+    lifecycle = TradeLifecycle(event_bus=event_bus, risk_engine=risk_engine)
+    await lifecycle.initialize({})
+    try:
+        await lifecycle.submit_opportunity(make_opportunity(), make_portfolio())
+        events = lifecycle._aitos_directional_funnel._conn.execute(
+            "SELECT accepted, details_json FROM directional_funnel_events "
+            "WHERE stage='capital_gate' ORDER BY event_id DESC LIMIT 1"
+        ).fetchone()
+        assert events is not None
+        accepted, details_json = events
+        assert accepted == 1
+        details = json.loads(details_json)
+        for key in (
+            "predicted_loss_probability",
+            "expected_gross_return_pct",
+            "expected_loss_pct",
+            "loss_probability_source",
+            "calibration_samples",
+            "fee_bps",
+            "slippage_bps",
+            "funding_bps",
+            "composite_score",
+            "expected_net_edge_pct",
+            "total_cost_pct",
+            "candidate_id",
+        ):
+            assert key in details
+    finally:
+        await lifecycle.shutdown()
