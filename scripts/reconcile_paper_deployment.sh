@@ -52,7 +52,7 @@ log "target commit $HEAD_SHA (tag $TARGET_TAG)"
 verify_expected_pr_head() {
   if command -v gh >/dev/null 2>&1; then
     local pr_head
-    pr_head="$(gh pr view 285 --repo fahadhossain0909/aitos --json headRefOid -t '{{.headRefOid}}' 2>/dev/null || true)"
+    pr_head="$(gh api repos/fahadhossain0909/aitos/pulls/285 --jq '.head.sha' 2>/dev/null || true)"
     if [[ -n "$pr_head" && "$pr_head" != "$HEAD_SHA" ]]; then
       die "GitHub PR #285 head $pr_head != checkout HEAD $HEAD_SHA"
     fi
