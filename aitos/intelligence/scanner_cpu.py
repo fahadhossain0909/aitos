@@ -277,10 +277,19 @@ def get_scanner_cpu_executor() -> ProcessPoolExecutor:
 async def run_scanner_cpu(function, *args):
     """Submit bounded CPU work and expose semaphore wait vs executor round-trip.
 
-    Executor round-trip includes serialization, executor queue wait, worker
-    compute and result serialization; it is deliberately not mislabeled as
-    pure compute time. Metrics are observational and must never affect results.
+    Small, deterministic scanner feature kernels run inline when measured IPC
+    exceeds their compute cost; heavier payloads and generic CPU kernels use
+    the bounded spawned worker pool. Metrics are observational and must never
+    affect results.
     """
+    if _should_run_inline(function, args):
+        started = time.perf_counter()
+        result = function(*args)
+        _record_cpu_timing(
+            "scanner_cpu_inline_compute", (time.perf_counter() - started) * 1000.0
+        )
+        return result
+
     slot = _cpu_slot_for_loop()
     slot_wait_started = time.perf_counter()
     await slot.acquire()
@@ -399,3 +408,37 @@ def compute_scanner_liquidity_bundle(
         "absorption": absorption_proxy_score(order_book, trades),
         "liquidity_score": liquidity_intelligence_score(order_book, trades),
     }
+
+
+# Measured production evidence (2026-12-30 staging paper): worker compute for
+# the scanner feature bundle is p50 ~3.7ms / p95 ~15.7ms while process-pool
+# serialization + scheduling (executor overhead) is p50 ~34ms / p95 ~955ms.
+# Offloading these small, pure snapshots to a spawned process is net negative
+# and starves the shared worker pool. Run bounded snapshots inline and keep
+# the process pool for genuinely larger payloads or generic CPU kernels.
+_INLINE_KERNELS = frozenset(
+    {
+        compute_scanner_market_features,
+        compute_amt_footprint_features,
+        compute_scanner_feature_bundle,
+        compute_scanner_liquidity_bundle,
+    }
+)
+_INLINE_MAX_ITEMS = 2000
+
+
+def _inline_item_count(args: tuple[Any, ...]) -> int:
+    """Estimate serialized input size without traversing nested feature objects."""
+    count = 0
+    for arg in args:
+        if isinstance(arg, (list, tuple, set)):
+            count += len(arg)
+        elif hasattr(arg, "bids") and hasattr(arg, "asks"):
+            count += len(getattr(arg, "bids", ())) + len(getattr(arg, "asks", ()))
+    return count
+
+
+def _should_run_inline(function: Any, args: tuple[Any, ...]) -> bool:
+    if os.getenv("AITOS_SCANNER_FORCE_PROCESS_POOL", "") == "1":
+        return False
+    return function in _INLINE_KERNELS and _inline_item_count(args) <= _INLINE_MAX_ITEMS

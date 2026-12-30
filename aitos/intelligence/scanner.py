@@ -190,12 +190,20 @@ async def _timed_scanner_context(
     symbol: str,
     cache: AsyncTTLCache[str, Any],
     fetch: Any,
+    *,
+    timeout_seconds: float | None = None,
 ) -> Any:
     """Measure cache wait/fetch and retain cache-hit provenance in trace data."""
     started = time.perf_counter()
     _set_active_scan_stage(stage)
     try:
-        value, cache_status = await cache.get_or_fetch_with_status(symbol, fetch)
+        pending = cache.get_or_fetch_with_status(symbol, fetch)
+        if timeout_seconds is not None:
+            value, cache_status = await asyncio.wait_for(
+                pending, timeout=timeout_seconds
+            )
+        else:
+            value, cache_status = await pending
     except asyncio.CancelledError:
         _record_scanner_stage(
             stage,
@@ -1616,14 +1624,37 @@ class OpportunityScanner(AITOSModule):
             )
             return tuple(candles)
 
-        klines = list(
-            await _timed_scanner_context(
+        # Completed candles, funding and open interest are independent REST
+        # context. Fetch them concurrently instead of serializing ~250ms of
+        # network latency per call; per-symbol TTL caches still coalesce misses
+        # and keep each snapshot deterministic for this symbol.
+        context_timeout = min(
+            2.5, max(0.5, float(self._tuning.analysis.timeout_seconds) * 0.5)
+        )
+        klines_raw, funding, oi_current = await asyncio.gather(
+            _timed_scanner_context(
                 "scanner_kline_context",
                 symbol,
                 self._klines_cache,
                 fetch_completed_candle_context,
-            )
+                timeout_seconds=context_timeout,
+            ),
+            _timed_scanner_context(
+                "scanner_funding_context",
+                symbol,
+                self._funding_cache,
+                lambda: self._exchange.fetch_funding_rate(symbol),
+                timeout_seconds=context_timeout,
+            ),
+            _timed_scanner_context(
+                "scanner_open_interest_context",
+                symbol,
+                self._open_interest_cache,
+                lambda: self._exchange.fetch_open_interest(symbol),
+                timeout_seconds=context_timeout,
+            ),
         )
+        klines = list(klines_raw)
         # REST may return the currently-forming candle. Structural signals
         # must be evaluated only on completed bars, irrespective of source.
         klines = [k for k in klines if getattr(k, "is_closed", True)]
@@ -1831,21 +1862,6 @@ class OpportunityScanner(AITOSModule):
                 market_source = "rest_fallback"
         market_snapshot_version = (
             live_snapshot_version if market_source == "websocket_live_state" else None
-        )
-        # Per-symbol TTL caches coalesce concurrent scans and remove repeated REST I/O.
-        funding, oi_current = await asyncio.gather(
-            _timed_scanner_context(
-                "scanner_funding_context",
-                symbol,
-                self._funding_cache,
-                lambda: self._exchange.fetch_funding_rate(symbol),
-            ),
-            _timed_scanner_context(
-                "scanner_open_interest_context",
-                symbol,
-                self._open_interest_cache,
-                lambda: self._exchange.fetch_open_interest(symbol),
-            ),
         )
         oi_previous = self._last_oi.get(symbol)
         tick_size = self._footprint_tick_size(symbol)

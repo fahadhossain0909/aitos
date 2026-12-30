@@ -308,12 +308,29 @@ async def test_event_loop_lag_probe_detects_synchronous_scan_stall():
 
 
 @pytest.mark.asyncio
-async def test_cpu_executor_stage_timings_are_observable():
+async def test_cpu_executor_stage_timings_are_observable(monkeypatch):
+    """Executor telemetry is retained when process offload is explicitly forced.
+
+    Small deterministic feature kernels now run inline by default because
+    production profiling measured p95 IPC overhead (~955ms) far above p95
+    worker compute (~15.7ms). Forcing the process pool preserves the original
+    executor observability contract for heavy/generic workloads.
+    """
     from aitos.forensics.data_flow_registry import get_data_flow_registry
 
     registry = get_data_flow_registry()
     registry.reset()
     args = (_klines(), _trades(), 500)
+
+    await run_scanner_cpu(compute_scanner_market_features, *args)
+    inline = registry.snapshot_stage("scanner_cpu_inline_compute")
+    assert inline.output_count >= 1
+    assert inline.latency_sample_count >= 1
+    assert inline.latency_p50_ms is not None
+    assert registry.snapshot_stage("scanner_cpu_executor_roundtrip").output_count == 0
+
+    registry.reset()
+    monkeypatch.setenv("AITOS_SCANNER_FORCE_PROCESS_POOL", "1")
     await run_scanner_cpu(compute_scanner_market_features, *args)
 
     slot_wait = registry.snapshot_stage("scanner_cpu_slot_wait")
@@ -597,3 +614,26 @@ async def test_scanner_feature_cache_matches_reference_bundle(monkeypatch):
     assert actual == expected
     assert cached == expected
     assert scanner._scan_runtime_snapshot()["feature_bundle_cache"]["hits"] == 1
+
+
+def test_small_feature_kernels_run_inline_while_heavy_inputs_offload(monkeypatch):
+    import aitos.intelligence.scanner_cpu as scanner_cpu
+
+    monkeypatch.delenv("AITOS_SCANNER_FORCE_PROCESS_POOL", raising=False)
+    args = (_klines(), _trades(), 500)
+    assert scanner_cpu._should_run_inline(
+        compute_scanner_feature_bundle, (*args, None, None, 0.1, 0.7, 60, 0.6, 0.0)
+    )
+    assert scanner_cpu._should_run_inline(
+        scanner_cpu.compute_scanner_liquidity_bundle,
+        ([], None, _trades(), "LONG", 1_700_000_000_000),
+    )
+    # Generic or deliberately heavy CPU kernels stay in the bounded worker pool.
+    assert not scanner_cpu._should_run_inline(scanner_cpu._execute_timed, args)
+    assert not scanner_cpu._should_run_inline(
+        compute_scanner_feature_bundle,
+        (*args, None, None, 0.1, 0.7, 60, 0.6, 0.0)
+        + (list(range(scanner_cpu._INLINE_MAX_ITEMS)),),
+    )
+    monkeypatch.setenv("AITOS_SCANNER_FORCE_PROCESS_POOL", "1")
+    assert not scanner_cpu._should_run_inline(compute_scanner_market_features, args)

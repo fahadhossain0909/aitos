@@ -64,7 +64,10 @@ class ScannerTuning(BaseModel):
     htf_alignment_balance_threshold: float = Field(default=0.25, gt=0, le=1)
     htf_allow_neutral: bool = True
     htf_request_budget_per_minute: int = Field(default=360, ge=6, le=1200)
-    htf_fetch_concurrency: int = Field(default=4, ge=1, le=16)
+    # REQUIRED_TIMEFRAMES has 6 independent frames; matching that cardinality
+    # avoids a second ~250ms REST round-trip on cold/expired HTF refreshes
+    # while the sliding-window request budget still bounds total request rate.
+    htf_fetch_concurrency: int = Field(default=6, ge=1, le=16)
     htf_freshness_grace_seconds: float = Field(default=15.0, ge=0, le=300)
 
 

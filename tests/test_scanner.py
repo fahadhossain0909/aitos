@@ -1198,3 +1198,83 @@ def test_liquidity_depth_gate_exact_threshold_and_reason_replay():
     )
     assert above_cancel_limit is not None
     assert above_cancel_limit[0] == "directional_cancel_pressure_too_high"
+
+
+@pytest.mark.asyncio
+async def test_scan_symbol_fetches_independent_context_in_parallel(event_bus):
+    import asyncio
+    import time
+
+    exchange = FakeScannerExchange()
+    original_klines = exchange.fetch_klines
+    original_funding = exchange.fetch_funding_rate
+    original_oi = exchange.fetch_open_interest
+
+    async def delayed_klines(symbol, timeframe, limit=500):
+        await asyncio.sleep(0.25)
+        return await original_klines(symbol, timeframe, limit=limit)
+
+    async def delayed_funding(symbol):
+        await asyncio.sleep(0.25)
+        return await original_funding(symbol)
+
+    async def delayed_oi(symbol):
+        await asyncio.sleep(0.25)
+        return await original_oi(symbol)
+
+    exchange.fetch_klines = delayed_klines
+    exchange.fetch_funding_rate = delayed_funding
+    exchange.fetch_open_interest = delayed_oi
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=exchange,
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+    )
+    await scanner.initialize({})
+    try:
+        from aitos.forensics.data_flow_registry import get_data_flow_registry
+
+        registry = get_data_flow_registry()
+        registry.reset()
+        started = time.perf_counter()
+        await scanner.scan_symbol("BTCUSDT")
+        elapsed = time.perf_counter() - started
+        # Three 250ms context calls serialized would take >=750ms before MTF;
+        # with parallel context and 6-way HTF fetch the whole scan stays <1s.
+        assert elapsed < 1.0
+        for stage in (
+            "scanner_kline_context",
+            "scanner_funding_context",
+            "scanner_open_interest_context",
+        ):
+            assert (registry.snapshot_stage(stage).latency_p95_ms or 9999) < 400
+    finally:
+        await scanner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_timed_scanner_context_enforces_bounded_timeout():
+    import asyncio
+
+    from aitos.intelligence.async_ttl_cache import AsyncTTLCache
+    from aitos.intelligence.scanner import _timed_scanner_context
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+
+    registry = get_data_flow_registry()
+    registry.reset()
+    cache: AsyncTTLCache[str, str] = AsyncTTLCache(ttl_seconds=10.0)
+
+    async def hang():
+        await asyncio.sleep(5)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await _timed_scanner_context(
+            "scanner_bounded_context_test",
+            "BTCUSDT",
+            cache,
+            hang,
+            timeout_seconds=0.05,
+        )
+    stage = registry.snapshot_stage("scanner_bounded_context_test")
+    assert stage.error_count >= 1

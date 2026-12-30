@@ -164,13 +164,30 @@ class UniverseMarketContext:
             await self._flush_pending()
 
     async def on_ticker_snapshot_batch(self, items: list[dict[str, Any]]) -> None:
-        """Normalize a complete all-market frame off-loop, then apply it atomically."""
-        if self._executor is None:
-            rows = await asyncio.to_thread(_normalize_ticker_snapshot_batch, items)
+        """Normalize a complete all-market frame, then apply it atomically.
+
+        A typical 600-symbol frame normalizes in ~3ms; shipping it to a spawned
+        process costs more in pickle IPC than the work itself and contends with
+        scanner CPU workers. Keep small frames inline and offload only unusual
+        oversized frames to a plain thread (never the scanner worker pool).
+        """
+        started = time.perf_counter()
+        if len(items) <= 2000:
+            rows = _normalize_ticker_snapshot_batch(items)
+            path = "inline"
         else:
-            rows = await asyncio.get_running_loop().run_in_executor(
-                self._executor, _normalize_ticker_snapshot_batch, items
+            rows = await asyncio.to_thread(_normalize_ticker_snapshot_batch, items)
+            path = "thread"
+        try:
+            from aitos.forensics.data_flow_hooks import record_output
+
+            record_output(
+                "universe_ticker_normalization",
+                latency_ms=(time.perf_counter() - started) * 1000.0,
             )
+        except Exception:
+            pass
+        self.metrics["normalization_path"] = path
         self._apply_ticker_rows(rows)
         if self._flush_task is None:
             await self._flush_pending()
