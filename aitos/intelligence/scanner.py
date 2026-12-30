@@ -617,6 +617,8 @@ class OpportunityScanner(AITOSModule):
         self._scan_exception_count = 0
         self._scan_completed_count = 0
         self._scan_batch_count = 0
+        # Bounded per-symbol diagnostics for timeout recovery and attribution.
+        self._scan_symbol_diagnostics: deque[dict[str, Any]] = deque(maxlen=64)
         self._kline_lookback, self._trade_lookback = kline_lookback, trade_lookback
         self._footprint_tick_sizes = footprint_tick_sizes or {}
         self._live_state_stale_seconds = max(0.5, live_state_stale_seconds)
@@ -839,6 +841,7 @@ class OpportunityScanner(AITOSModule):
             "batch_execution": self._scan_latency_summary(
                 self._scan_batch_latency_samples_ms
             ),
+            "last_symbol_diagnostics": list(self._scan_symbol_diagnostics),
             "feature_bundle_cache": {
                 "entries": len(self._feature_bundle_cache),
                 "hits": self._feature_bundle_cache_hits,
@@ -3661,8 +3664,15 @@ class OpportunityScanner(AITOSModule):
                                 timeout=cfg.timeout_seconds,
                             )
                             self._scan_completed_count += 1
-                            self._scan_symbol_latency_samples_ms.append(
-                                (time.perf_counter() - scan_started) * 1000.0
+                            latency_ms = (time.perf_counter() - scan_started) * 1000.0
+                            self._scan_symbol_latency_samples_ms.append(latency_ms)
+                            self._scan_symbol_diagnostics.append(
+                                {
+                                    "symbol": symbol,
+                                    "status": "completed",
+                                    "latency_ms": round(latency_ms, 3),
+                                    "candidate": result is not None,
+                                }
                             )
                             return result
                         except Exception as exc:
@@ -3701,6 +3711,22 @@ class OpportunityScanner(AITOSModule):
                                     "last_completed_stage"
                                 ),
                             }
+                            self._scan_symbol_diagnostics.append(
+                                {
+                                    "symbol": symbol,
+                                    "status": (
+                                        "timeout" if is_timeout else "exception"
+                                    ),
+                                    "latency_ms": round(elapsed_ms, 3),
+                                    "timeout_stage": failure_details["timeout_stage"],
+                                    "timeout_stage_elapsed_ms": failure_details[
+                                        "timeout_stage_elapsed_ms"
+                                    ],
+                                    "last_completed_stage": failure_details[
+                                        "last_completed_stage"
+                                    ],
+                                }
+                            )
                             for rejected_side in ("LONG", "SHORT"):
                                 await self._record_funnel(
                                     symbol=symbol,

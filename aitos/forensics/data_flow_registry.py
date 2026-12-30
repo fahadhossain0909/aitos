@@ -336,35 +336,70 @@ class DataFlowRegistry:
         self, stage: str | PipelineStage, symbol: str = ""
     ) -> StageSnapshot:
         with self._lock:
-            b = self._bucket(stage, symbol)
-            samples = list(b.latencies_ms)
-            in_rate = self._rate(b.window_inputs)
-            out_rate = self._rate(b.window_outputs)
-            pressure = in_rate > out_rate * 1.05 and (
-                (b.oldest_event_age_ms or 0) > 50 or b.queue_depth > 0
-            )
-            return StageSnapshot(
-                stage=_stage_name(stage),
-                input_count=b.input_count,
-                output_count=b.output_count,
-                error_count=b.error_count,
-                drop_count=b.drop_count,
-                queue_depth=b.queue_depth,
-                oldest_event_age_ms=b.oldest_event_age_ms,
-                source_age_ms=b.source_age_ms,
-                latency_p50_ms=_percentile(samples, 50),
-                latency_p95_ms=_percentile(samples, 95),
-                latency_p99_ms=_percentile(samples, 99),
-                latency_max_ms=max(samples) if samples else None,
-                latency_sample_count=len(samples),
-                input_rate=round(in_rate, 3),
-                output_rate=round(out_rate, 3),
-                issues=dict(b.issues),
-                pressure=pressure,
-            )
+            return self._snapshot_locked(_stage_name(stage), symbol)
 
     def pipeline_snapshot(self, symbol: str = "") -> list[StageSnapshot]:
         return [self.snapshot_stage(stage, symbol) for stage in PIPELINE_ORDER]
+
+    def custom_stage_snapshots(
+        self, *, exclude: set[str] | None = None, limit: int = 80
+    ) -> list[StageSnapshot]:
+        """Return bounded aggregate diagnostics for non-pipeline instrumented stages.
+
+        Scanner sub-stages and CPU worker stages are recorded under their own
+        names. Exposing them (bounded and read-only) makes timeout attribution
+        and event-loop profiling observable without a debugger attach.
+        """
+        excluded = set(exclude or ())
+        with self._lock:
+            names = sorted(
+                {
+                    stage
+                    for stage, sym in self._buckets
+                    if not sym and stage not in excluded
+                }
+            )
+            ranked = sorted(
+                names,
+                key=lambda name: (
+                    len(self._buckets[(name, "")].latencies_ms),
+                    self._buckets[(name, "")].input_count,
+                ),
+                reverse=True,
+            )
+            return [
+                self._snapshot_locked(name, "")
+                for name in ranked[: max(0, min(limit, len(ranked)))]
+            ]
+
+    def _snapshot_locked(self, stage: str, symbol: str) -> StageSnapshot:
+        """Build a StageSnapshot while the registry lock is already held."""
+        b = self._bucket(stage, symbol)
+        samples = list(b.latencies_ms)
+        in_rate = self._rate(b.window_inputs)
+        out_rate = self._rate(b.window_outputs)
+        pressure = in_rate > out_rate * 1.05 and (
+            (b.oldest_event_age_ms or 0) > 50 or b.queue_depth > 0
+        )
+        return StageSnapshot(
+            stage=_stage_name(stage),
+            input_count=b.input_count,
+            output_count=b.output_count,
+            error_count=b.error_count,
+            drop_count=b.drop_count,
+            queue_depth=b.queue_depth,
+            oldest_event_age_ms=b.oldest_event_age_ms,
+            source_age_ms=b.source_age_ms,
+            latency_p50_ms=_percentile(samples, 50),
+            latency_p95_ms=_percentile(samples, 95),
+            latency_p99_ms=_percentile(samples, 99),
+            latency_max_ms=max(samples) if samples else None,
+            latency_sample_count=len(samples),
+            input_rate=round(in_rate, 3),
+            output_rate=round(out_rate, 3),
+            issues=dict(b.issues),
+            pressure=pressure,
+        )
 
     def recent_traces(
         self, limit: int = 50, symbol: str | None = None
