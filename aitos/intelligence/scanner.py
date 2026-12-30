@@ -1850,7 +1850,6 @@ class OpportunityScanner(AITOSModule):
         oi_previous = self._last_oi.get(symbol)
         tick_size = self._footprint_tick_size(symbol)
         feature_started = time.perf_counter()
-        _set_active_scan_stage("scanner_cpu_feature_bundle")
         (
             atr,
             vol_percentile,
@@ -1860,14 +1859,22 @@ class OpportunityScanner(AITOSModule):
             candle_cvd,
             amt_context,
             footprint_signals,
-        ) = await self._compute_feature_bundle(
+        ) = await _timed_scanner_await(
+            "scanner_cpu_feature_bundle",
             symbol,
-            klines,
-            trades,
-            order_book,
-            tick_size,
-            (live_order_flow_features if live_trade_fresh and live_trades else None),
-            market_source,
+            self._compute_feature_bundle(
+                symbol,
+                klines,
+                trades,
+                order_book,
+                tick_size,
+                (
+                    live_order_flow_features
+                    if live_trade_fresh and live_trades
+                    else None
+                ),
+                market_source,
+            ),
         )
         if amt_context is not None:
             self._last_amt_profile[symbol] = amt_context.profile
@@ -2031,17 +2038,21 @@ class OpportunityScanner(AITOSModule):
                     lookback=self._tuning.scanner.htf_lookback,
                     freshness_grace_seconds=self._tuning.scanner.htf_freshness_grace_seconds,
                 )
-                mtf_result = await mtf.analyze(
-                    self._exchange,
+                mtf_result = await _timed_scanner_await(
+                    "scanner_multi_timeframe_analysis",
                     symbol,
-                    direction,
-                    klines,
-                    flow_score=flow_score,
-                    structure_bias=market_structure.bias,
-                    allow_neutral=self._tuning.scanner.htf_allow_neutral,
-                    neutral_min_score=self._tuning.scanner.htf_neutral_min_ltf_score,
-                    countertrend_min_score=self._tuning.scanner.htf_countertrend_min_ltf_score,
-                    alignment_balance_threshold=self._tuning.scanner.htf_alignment_balance_threshold,
+                    mtf.analyze(
+                        self._exchange,
+                        symbol,
+                        direction,
+                        klines,
+                        flow_score=flow_score,
+                        structure_bias=market_structure.bias,
+                        allow_neutral=self._tuning.scanner.htf_allow_neutral,
+                        neutral_min_score=self._tuning.scanner.htf_neutral_min_ltf_score,
+                        countertrend_min_score=self._tuning.scanner.htf_countertrend_min_ltf_score,
+                        alignment_balance_threshold=self._tuning.scanner.htf_alignment_balance_threshold,
+                    ),
                 )
                 amd_mtf_candles = {
                     snapshot.timeframe: tuple(snapshot.candles)
@@ -2143,13 +2154,17 @@ class OpportunityScanner(AITOSModule):
             if live_state is not None and market_source == "websocket_live_state"
             else []
         )
-        liquidity_bundle = await run_scanner_cpu(
-            compute_scanner_liquidity_bundle,
-            depth_events,
-            order_book,
-            trades,
-            direction.value if direction is not None else None,
-            int(time.time() * 1000),
+        liquidity_bundle = await _timed_scanner_await(
+            "scanner_depth_and_liquidity_analysis",
+            symbol,
+            run_scanner_cpu(
+                compute_scanner_liquidity_bundle,
+                depth_events,
+                order_book,
+                trades,
+                direction.value if direction is not None else None,
+                int(time.time() * 1000),
+            ),
         )
         depth_analysis = liquidity_bundle["depth_analysis"]
         ofi_score = (

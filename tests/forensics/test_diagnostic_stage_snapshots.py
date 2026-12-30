@@ -24,7 +24,9 @@ def test_custom_stage_snapshots_expose_scanner_stage_latencies() -> None:
     assert "scanner_cpu_feature_bundle" in diagnostics
     assert "scanner_cpu_executor_roundtrip" in diagnostics
     assert diagnostics["scanner_cpu_executor_roundtrip"]["latency_ms"]["p95"] == 88.0
-    assert all(item["stage"] not in pipeline_names for item in report["diagnostic_stages"])
+    assert all(
+        item["stage"] not in pipeline_names for item in report["diagnostic_stages"]
+    )
     assert len(report["stages"]) == len(PIPELINE_ORDER)
 
 
