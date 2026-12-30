@@ -937,7 +937,7 @@ class OpportunityScanner(AITOSModule):
                     symbol
                     for symbol, state in live_states.items()
                     if state.order_book is not None
-                    and not state.awaiting_book_recovery
+                    and not getattr(state, "awaiting_book_recovery", False)
                     and (
                         now - (state.last_book_source_at or state.last_book_at)
                     ).total_seconds()
@@ -948,7 +948,7 @@ class OpportunityScanner(AITOSModule):
                     for symbol, state in live_states.items()
                     if state.order_book is not None
                     and (
-                        state.awaiting_book_recovery
+                        getattr(state, "awaiting_book_recovery", False)
                         or (
                             now - (state.last_book_source_at or state.last_book_at)
                         ).total_seconds()
@@ -968,7 +968,7 @@ class OpportunityScanner(AITOSModule):
                 "book_sequence_gaps_by_symbol": {
                     symbol: int(state.book_sequence_gaps)
                     for symbol, state in live_states.items()
-                    if state.book_sequence_gaps
+                    if getattr(state, "book_sequence_gaps", 0)
                 },
                 "live_book_age_ms_by_symbol": {
                     symbol: round(
@@ -1357,7 +1357,7 @@ class OpportunityScanner(AITOSModule):
         book_fresh = (
             book_source_at is not None
             and state.order_book is not None
-            and not state.awaiting_book_recovery
+            and not getattr(state, "awaiting_book_recovery", False)
             and (now - book_source_at).total_seconds() <= self._live_state_stale_seconds
         )
         return (
