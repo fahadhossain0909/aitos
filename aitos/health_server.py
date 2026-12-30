@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import deque
 import logging
 import threading
 import time
@@ -84,6 +85,7 @@ class HealthServer:
         # Prometheus scrapes repeat the same expensive percentile sorts.
         # Serve a short-lived copy instead of rebuilding on every request.
         self._metrics_cache: dict[bool, tuple[float, str]] = {}
+        self._event_loop_lag_samples_ms: deque[float] = deque(maxlen=2048)
 
     def set_rate_limiter(self, rate_limiter) -> None:
         """Attach the exchange rate limiter for health/metrics reporting."""
@@ -539,14 +541,56 @@ class HealthServer:
         self._health_refresh_task = asyncio.create_task(
             self._health_refresh_loop(), name="aitos-health-refresh"
         )
+        self._event_loop_lag_task = asyncio.create_task(
+            self._event_loop_lag_loop(), name="aitos-event-loop-lag-sampler"
+        )
         await asyncio.sleep(0)
 
     async def _on_app_cleanup(self, app: web.Application) -> None:
-        task = self._health_refresh_task
-        self._health_refresh_task = None
-        if task is not None:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        for attr in ("_health_refresh_task", "_event_loop_lag_task"):
+            task = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def _event_loop_lag_loop(self) -> None:
+        """Sample main-loop scheduling delay at 50ms intervals (bounded memory)."""
+        loop = asyncio.get_running_loop()
+        interval = 0.05
+        deadline = loop.time() + interval
+        while True:
+            await asyncio.sleep(max(0.0, deadline - loop.time()))
+            now = loop.time()
+            self._event_loop_lag_samples_ms.append(max(0.0, (now - deadline) * 1000.0))
+            deadline = now + interval
+
+    def _event_loop_lag_summary(self) -> dict[str, float | int | None]:
+        samples = sorted(self._event_loop_lag_samples_ms)
+        if not samples:
+            return {
+                "count": 0,
+                "p50_ms": None,
+                "p95_ms": None,
+                "p99_ms": None,
+                "max_ms": None,
+            }
+
+        def percentile(fraction: float) -> float:
+            return round(
+                samples[
+                    min(len(samples) - 1, int((len(samples) - 1) * fraction + 0.5))
+                ],
+                3,
+            )
+
+        return {
+            "count": len(samples),
+            "p50_ms": percentile(0.50),
+            "p95_ms": percentile(0.95),
+            "p99_ms": percentile(0.99),
+            "max_ms": round(samples[-1], 3),
+        }
 
     async def _health_refresh_loop(self) -> None:
         while True:
@@ -775,9 +819,8 @@ class HealthServer:
             ),
         }
 
-    @staticmethod
     def _readiness_summary(
-        results: list[dict[str, Any]], *, startup_ready: bool
+        self, results: list[dict[str, Any]], *, startup_ready: bool
     ) -> dict[str, Any]:
         """Compact, dependency-aware operational view for probes and dashboards."""
         by_id = {
@@ -825,6 +868,7 @@ class HealthServer:
                 "neo4j": by_id.get("knowledge-graph-writer", {}).get("status"),
             },
             "event_loop_max_lag_ms": event_loop.get("max_lag_ms"),
+            "event_loop_lag_ms": self._event_loop_lag_summary(),
             "redis_consumer_read_p95_ms": (consumer.get("read_latency") or {}).get(
                 "p95"
             ),
@@ -935,6 +979,17 @@ class HealthServer:
                 "# HELP aitos_health_snapshot_stale Whether the health snapshot is stale",
                 "# TYPE aitos_health_snapshot_stale gauge",
                 f"aitos_health_snapshot_stale {1 if age > HEALTH_SNAPSHOT_MAX_AGE_SECONDS else 0}",
+            ]
+        )
+        lag = self._event_loop_lag_summary()
+        lines.extend(
+            [
+                "# HELP aitos_event_loop_lag_p95_ms Main asyncio loop p95 scheduling lag",
+                "# TYPE aitos_event_loop_lag_p95_ms gauge",
+                f"aitos_event_loop_lag_p95_ms {lag['p95_ms'] if lag['p95_ms'] is not None else -1}",
+                "# HELP aitos_event_loop_lag_max_ms Main asyncio loop max scheduling lag",
+                "# TYPE aitos_event_loop_lag_max_ms gauge",
+                f"aitos_event_loop_lag_max_ms {lag['max_ms'] if lag['max_ms'] is not None else -1}",
             ]
         )
         if include_data_flow:
