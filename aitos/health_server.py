@@ -180,6 +180,8 @@ class HealthServer:
         app.router.add_get("/live", self._handle_liveness)
         app.router.add_get("/health", self._handle_health)
         app.router.add_get("/ready", self._handle_health)
+        app.router.add_get("/health/live", self._handle_liveness)
+        app.router.add_get("/health/ready", self._handle_health)
         app.router.add_get("/metrics", self._handle_metrics)
         app.router.add_get("/data-flow", self._handle_data_flow)
         app.router.add_get("/data-flow/{symbol}", self._handle_data_flow_symbol)
@@ -216,9 +218,9 @@ class HealthServer:
                     payload = {"status": "alive"}
                     body = json.dumps(payload).encode("utf-8")
                     content_type = "application/json"
-                elif path in {"/health", "/ready"}:
+                elif path in {"/health", "/ready", "/health/ready"}:
                     status, payload = owner._health_probe_payload(
-                        strict_readiness=path == "/ready",
+                        strict_readiness=path in {"/ready", "/health/ready"},
                         compact_market_data="compact=market-data" in query,
                     )
                     body = json.dumps(payload, default=str).encode("utf-8")
@@ -768,6 +770,93 @@ class HealthServer:
             "snapshot_age_seconds": round(age, 3) if age != float("inf") else None,
             "snapshot_stale": stale,
             "startup_ready": startup_ready,
+            "readiness_summary": self._readiness_summary(
+                all_results, startup_ready=startup_ready
+            ),
+        }
+
+    @staticmethod
+    def _readiness_summary(
+        results: list[dict[str, Any]], *, startup_ready: bool
+    ) -> dict[str, Any]:
+        """Compact, dependency-aware operational view for probes and dashboards."""
+        by_id = {
+            str(item.get("module_id")): item
+            for item in results
+            if isinstance(item, dict)
+        }
+        details_of = lambda name: by_id.get(name, {}).get("details") or {}
+
+        def gate_stats(stage: str) -> dict[str, Any] | None:
+            funnel = details_of("opportunity-scanner").get("directional_funnel") or {}
+            return (funnel.get("stages") or {}).get(stage)
+
+        event_bus = details_of("event-bus")
+        canonical = details_of("data-ingestion-service").get(
+            "canonical_market_data", {}
+        )
+        scanner = details_of("opportunity-scanner")
+        lifecycle = details_of("trade-lifecycle")
+        consumer = event_bus.get("consumer") or {}
+        event_loop = (event_bus.get("market_data_e2e") or {}).get("event_loop") or {}
+        transport = canonical.get("transport") or {}
+        health = canonical.get("health") or {}
+        scan_runtime = scanner.get("scan_runtime") or {}
+        return {
+            "startup_ready": bool(startup_ready),
+            "unhealthy_modules": [
+                item["module_id"]
+                for item in results
+                if item.get("status") == ModuleStatus.UNHEALTHY.value
+            ],
+            "degraded_modules": [
+                item["module_id"]
+                for item in results
+                if item.get("status") == ModuleStatus.DEGRADED.value
+            ],
+            "dependencies": {
+                "postgres": by_id.get("decision-journal-repository", {}).get("status"),
+                "redis": (
+                    "healthy"
+                    if (event_bus.get("redis_persistence") or {}).get("error") is False
+                    else "degraded"
+                ),
+                "clickhouse": by_id.get("market-os-persistence", {}).get("status"),
+                "neo4j": by_id.get("knowledge-graph-writer", {}).get("status"),
+            },
+            "event_loop_max_lag_ms": event_loop.get("max_lag_ms"),
+            "redis_consumer_read_p95_ms": (consumer.get("read_latency") or {}).get(
+                "p95"
+            ),
+            "redis_publish_total_p95_ms": (
+                (event_bus.get("publisher") or {}).get("total_latency") or {}
+            ).get("p95"),
+            "websocket_connected": bool(transport.get("connected")),
+            "websocket_degraded": bool(health.get("degraded")),
+            "websocket_stale_event_ratio_60s": health.get("stale_event_ratio_60s"),
+            "live_book_symbols": scanner.get("live_book_symbols") or [],
+            "fresh_live_book_symbols": scanner.get("fresh_live_book_symbols") or [],
+            "stale_live_book_symbols": scanner.get("stale_live_book_symbols") or [],
+            "missing_live_book_symbols_count": scanner.get(
+                "missing_live_book_symbols_count"
+            ),
+            "scanner_symbol_p95_ms": (scan_runtime.get("symbol_execution") or {}).get(
+                "p95_ms"
+            ),
+            "scanner_timeouts": scan_runtime.get("timeouts"),
+            "capital_gate": gate_stats("capital_gate"),
+            "risk_gate": gate_stats("risk_gate"),
+            "execution_queue": {
+                "funnel_queue_depth": (
+                    (scanner.get("background_work") or {})
+                    .get("funnel_persistence", {})
+                    .get("queue_depth")
+                ),
+                "unresolved_execution": lifecycle.get("unresolved_execution"),
+                "execution_faults": lifecycle.get("execution_faults"),
+                "open_trades": lifecycle.get("open_trades"),
+                "closed_trades": lifecycle.get("closed_trades"),
+            },
         }
 
     async def _handle_liveness(self, _request: web.Request) -> web.Response:
@@ -776,7 +865,7 @@ class HealthServer:
 
     async def _handle_health(self, request: web.Request) -> web.Response:
         status_code, payload = self._health_probe_payload(
-            strict_readiness=request.path == "/ready",
+            strict_readiness=request.path in {"/ready", "/health/ready"},
             compact_market_data=request.query.get("compact") == "market-data",
         )
         logger.debug(

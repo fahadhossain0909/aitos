@@ -933,6 +933,43 @@ class OpportunityScanner(AITOSModule):
                     for symbol, state in live_states.items()
                     if state.order_book is not None
                 ],
+                "fresh_live_book_symbols": [
+                    symbol
+                    for symbol, state in live_states.items()
+                    if state.order_book is not None
+                    and not state.awaiting_book_recovery
+                    and (
+                        now - (state.last_book_source_at or state.last_book_at)
+                    ).total_seconds()
+                    <= self._live_state_stale_seconds
+                ],
+                "stale_live_book_symbols": [
+                    symbol
+                    for symbol, state in live_states.items()
+                    if state.order_book is not None
+                    and (
+                        state.awaiting_book_recovery
+                        or (
+                            now - (state.last_book_source_at or state.last_book_at)
+                        ).total_seconds()
+                        > self._live_state_stale_seconds
+                    )
+                ],
+                "missing_live_book_symbols_count": max(
+                    0,
+                    len(self._symbols)
+                    - sum(
+                        1
+                        for symbol in self._symbols
+                        if live_states.get(symbol.upper()) is not None
+                        and live_states[symbol.upper()].order_book is not None
+                    ),
+                ),
+                "book_sequence_gaps_by_symbol": {
+                    symbol: int(state.book_sequence_gaps)
+                    for symbol, state in live_states.items()
+                    if state.book_sequence_gaps
+                },
                 "live_book_age_ms_by_symbol": {
                     symbol: round(
                         max(
@@ -1320,6 +1357,7 @@ class OpportunityScanner(AITOSModule):
         book_fresh = (
             book_source_at is not None
             and state.order_book is not None
+            and not state.awaiting_book_recovery
             and (now - book_source_at).total_seconds() <= self._live_state_stale_seconds
         )
         return (

@@ -78,6 +78,8 @@ class LiveMarketSnapshot:
     last_trade_event_id: str | None
     last_book_event_id: str | None
     depth_event_history: tuple[Any, ...]
+    awaiting_book_recovery: bool = False
+    book_sequence_gaps: int = 0
 
 
 @dataclass
@@ -98,6 +100,8 @@ class LiveSymbolCache:
     liquidity_events: deque = field(default_factory=lambda: deque(maxlen=200))
     depth_event_history: deque = field(default_factory=lambda: deque(maxlen=200))
     depth_history_gap_at_ms: int | None = None
+    awaiting_book_recovery: bool = False
+    book_sequence_gaps: int = 0
     trade_depth_matcher: TradeDepthMatcher = field(default_factory=TradeDepthMatcher)
     order_flow: OrderFlowEngine = field(default_factory=OrderFlowEngine)
     stale_trade_rejections: int = 0
@@ -205,6 +209,8 @@ class LiveScannerCache:
             depth_event_history=tuple(
                 freeze_value(event) for event in state.depth_event_history
             ),
+            awaiting_book_recovery=bool(state.awaiting_book_recovery),
+            book_sequence_gaps=int(state.book_sequence_gaps),
         )
 
     def _source_age_seconds(
@@ -218,6 +224,8 @@ class LiveScannerCache:
     def is_book_fresh(self, symbol: str, max_age_seconds: float) -> bool:
         state = self._state.get(symbol.upper())
         if state is None or state.order_book is None:
+            return False
+        if state.awaiting_book_recovery:
             return False
         age = self._source_age_seconds(state.last_book_source_at or state.last_book_at)
         return age is not None and age <= max_age_seconds
@@ -543,9 +551,13 @@ class LiveScannerCache:
         )
         await assert_current_consumer_fence()
         if depth_sequence_gap:
+            state.book_sequence_gaps += 1
+            state.awaiting_book_recovery = True
             state.depth_event_history.clear()
             state.trade_depth_matcher.reset()
             state.depth_history_gap_at_ms = int(book.timestamp.timestamp() * 1000)
+        else:
+            state.awaiting_book_recovery = False
         state.order_book = book
         if book.depth_event:
             event_payload = dict(book.depth_event)
@@ -741,9 +753,13 @@ class LiveScannerCache:
         )
         await assert_current_consumer_fence()
         if depth_sequence_gap:
+            state.book_sequence_gaps += 1
+            state.awaiting_book_recovery = True
             state.depth_event_history.clear()
             state.trade_depth_matcher.reset()
             state.depth_history_gap_at_ms = int(book.timestamp.timestamp() * 1000)
+        else:
+            state.awaiting_book_recovery = False
         state.order_book = book
         if book.depth_event:
             event_payload = dict(book.depth_event)
