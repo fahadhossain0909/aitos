@@ -85,7 +85,23 @@ fi
 log "target image $TARGET_TAG id=$TARGET_ID digest=$TARGET_DIGEST"
 
 # ---------------------------------------------------------------------------
-# 3. Compare running container state (idempotency gate)
+# 3. Preflight: all authoritative infrastructure must be healthy before deploy
+# ---------------------------------------------------------------------------
+for dependency in \
+  aitos-paper-run-postgres \
+  aitos-paper-run-redis \
+  aitos-paper-run-clickhouse \
+  aitos-paper-run-neo4j; do
+  docker inspect "$dependency" >/dev/null 2>&1 || die "dependency container missing: $dependency"
+  dep_status="$(docker inspect "$dependency" --format '{{.State.Running}}:{{.State.Health.Status}}')"
+  if [[ "$dep_status" != "true:healthy" ]]; then
+    die "dependency $dependency is not healthy ($dep_status); refusing incomplete deployment"
+  fi
+done
+log "infrastructure health preflight passed"
+
+# ---------------------------------------------------------------------------
+# 4. Compare running container state (idempotency gate)
 # ---------------------------------------------------------------------------
 RUNNING_ID=""
 if docker inspect "$CONTAINER" >/dev/null 2>&1; then
