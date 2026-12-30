@@ -566,10 +566,8 @@ async def test_health_live_and_ready_aliases_with_dependency_aware_readiness():
     import aiohttp
     import pytest
 
-    from aitos.core.contracts import ModuleStatus
+    from aitos.core.contracts import HealthStatus, ModuleStatus
     from aitos.health_server import HealthServer
-
-    from aitos.core.contracts import HealthStatus
 
     class HealthyModule:
         module_id = "event-bus"

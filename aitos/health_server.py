@@ -16,10 +16,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections import deque
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any

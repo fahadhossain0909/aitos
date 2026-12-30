@@ -24,7 +24,9 @@ from aitos.models.market import (
     OrderBookSnapshot,
 )
 from aitos.models.market import TradeSide as MarketTradeSide
-from aitos.models.market import TradeTick
+from aitos.models.market import (
+    TradeTick,
+)
 from aitos.models.trade import TradeSide
 from aitos.risk.models import PortfolioState
 from aitos.trading.lifecycle import TradeLifecycle
@@ -1257,9 +1259,9 @@ async def test_scan_symbol_fetches_independent_context_in_parallel(event_bus):
 async def test_timed_scanner_context_enforces_bounded_timeout():
     import asyncio
 
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
     from aitos.intelligence.async_ttl_cache import AsyncTTLCache
     from aitos.intelligence.scanner import _timed_scanner_context
-    from aitos.forensics.data_flow_registry import get_data_flow_registry
 
     registry = get_data_flow_registry()
     registry.reset()
