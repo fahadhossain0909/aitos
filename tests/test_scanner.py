@@ -24,9 +24,11 @@ from aitos.models.market import (
     OrderBookSnapshot,
 )
 from aitos.models.market import TradeSide as MarketTradeSide
-from aitos.models.market import (
-    TradeTick,
-)
+
+# isort: off
+from aitos.models.market import TradeTick
+
+# isort: on
 from aitos.models.trade import TradeSide
 from aitos.risk.models import PortfolioState
 from aitos.trading.lifecycle import TradeLifecycle
