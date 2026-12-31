@@ -1,6 +1,5 @@
 from scripts.latency_stability_acceptance import _parse_size, evaluate_samples
 
-
 CONTAINERS = (
     "aitos-paper-run",
     "aitos-paper-run-redis",

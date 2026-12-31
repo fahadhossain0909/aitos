@@ -7,7 +7,9 @@ import json
 import statistics
 import time
 
-from aitos.core.json_codec import USING_ORJSON, dumps as fast_dumps, loads as fast_loads
+from aitos.core.json_codec import USING_ORJSON
+from aitos.core.json_codec import dumps as fast_dumps
+from aitos.core.json_codec import loads as fast_loads
 
 
 def _measure(label, operation, iterations: int = 3000) -> dict[str, float]:
