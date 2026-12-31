@@ -335,5 +335,13 @@ async def test_btc_is_preferred_as_market_reference_and_fx_xrp_rotate_into_deep_
     assert len(top2) == 9
     assert all(symbols[0] == "BTCUSDT" for symbols in top2)
     assert {symbols[1] for symbols in top2} == {
-        "FXSUSDT", "XRPUSDT", "S0", "S1", "S2", "S3", "S4", "S5", "S6"
+        "FXSUSDT",
+        "XRPUSDT",
+        "S0",
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "S6",
     }
