@@ -92,9 +92,8 @@ def _select_deep_symbols(scanner: Any, ranked_top10: list[str]) -> list[str]:
     for offset in range(len(pool)):
         index = (cursor + offset) % len(pool)
         symbol = pool[index]
-        if (
-            rotation is not None
-            and rotation.should_skip(symbol, fingerprints.get(symbol, ""))
+        if rotation is not None and rotation.should_skip(
+            symbol, fingerprints.get(symbol, "")
         ):
             continue
         selected.append(symbol)
@@ -115,21 +114,14 @@ def _select_top5_cohort(
     scanner: Any, ranked_top10: list[str], deep_symbols: list[str]
 ) -> list[str]:
     """Keep the top-ranked core and warm Klines for the rotating challenger."""
-    anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
     selected: list[str] = []
 
     def add(symbol: str) -> None:
-        if (
-            symbol in ranked_top10
-            and symbol not in selected
-            and len(selected) < TOP_5
-        ):
+        if symbol in ranked_top10 and symbol not in selected and len(selected) < TOP_5:
             selected.append(symbol)
 
-    add(anchor)
-    for symbol in ranked_top10:
-        if symbol != anchor and len(selected) < TOP_5 - 1:
-            add(symbol)
+    # Deep selections must always have their live Kline stream warmed, even
+    # when the reference anchor is outside the ranked Top-10 cohort.
     for symbol in deep_symbols:
         add(symbol)
     for symbol in ranked_top10:
