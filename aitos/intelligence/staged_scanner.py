@@ -35,7 +35,6 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
     if fingerprints is None:
         fingerprints = {}
         scanner._lightweight_fingerprints = fingerprints
-    rotation = getattr(scanner, "_candidate_rotation", None)
     snapshots = await universe.snapshot()
     ranked: list[tuple[str, float]] = []
     for symbol, row in snapshots.items():
@@ -52,12 +51,6 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
             f"{round(float(row.get('momentum_5m_pct', 0.0)), 5)}:"
             f"{round(float(row.get('range_1m_pct', 0.0)), 5)}"
         )
-        if (
-            rotation is not None
-            and symbol != anchor
-            and rotation.should_skip(symbol, fingerprints[symbol])
-        ):
-            continue
         ranked.append((symbol, score))
     ranked.sort(key=lambda item: (-item[1], item[0]))
     scanner._last_universe_snapshot_count = len(snapshots)
@@ -69,6 +62,25 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
         symbol for symbol, _score in ranked[:TOP_25]
     )
     return ranked
+
+
+def _select_deep_symbols(scanner: Any, top5: list[str]) -> list[str]:
+    """Apply rejection cooldown only at the expensive-analysis admission tier."""
+    rotation = getattr(scanner, "_candidate_rotation", None)
+    fingerprints = getattr(scanner, "_lightweight_fingerprints", {})
+    anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
+    selected: list[str] = []
+    for symbol in top5:
+        if (
+            rotation is not None
+            and symbol != anchor
+            and rotation.should_skip(symbol, fingerprints.get(symbol, ""))
+        ):
+            continue
+        selected.append(symbol)
+        if len(selected) >= TOP_2:
+            break
+    return selected
 
 
 async def _enrich_promoted_candidates(scanner: Any, candidates: list[Any]) -> None:
@@ -283,7 +295,7 @@ async def install_staged_scan(
                     )
             top10_symbols = top25[:TOP_10]
             top5_symbols = top10_symbols[:TOP_5]
-            deep = top5_symbols[:TOP_2]
+            deep = _select_deep_symbols(scanner, top5_symbols)
             scanner._aitos_ranked_top2_symbols = tuple(deep)
             await on_subscription_change(top10_symbols, "TOP_10")
             await on_subscription_change(top5_symbols, "TOP_5")
@@ -436,7 +448,7 @@ async def install_staged_scan(
             top25 = top50[:TOP_25]
             top10 = top25[:TOP_10]
             top5 = top10[:TOP_5]
-            top2 = top5[:TOP_2]
+            top2 = _select_deep_symbols(scanner, top5)
             scanner._aitos_ranked_top2_symbols = tuple(top2)
             await on_subscription_change(top50, "TOP_50")
             await on_subscription_change(top25, "TOP_25")
