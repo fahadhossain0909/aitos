@@ -1,6 +1,7 @@
 from scripts.latency_stability_acceptance import (
     _extract_health,
     _parse_size,
+    _thread_cpu_percent,
     evaluate_samples,
 )
 
@@ -122,6 +123,23 @@ def test_extract_health_preserves_scanner_stage_latency():
     assert metrics["scanner_stage_p95_max_ms"] == 20.0
     assert metrics["persistence_inbox_registration_p95_ms"] == 12.0
     assert metrics["persistence_inbox_completion_p95_ms"] == 16.0
+
+
+def test_thread_cpu_percent_reports_main_loop_and_worker_cores():
+    previous = {
+        "100:100": (100, 2, "python3"),
+        "100:101": (200, 1, "worker"),
+    }
+    current = {
+        "100:100": (150, 2, "python3"),
+        "100:101": (250, 1, "worker"),
+    }
+
+    by_core, top = _thread_cpu_percent(previous, current, elapsed_seconds=1.0)
+
+    assert by_core == {"cpu1": 50.0, "cpu2": 50.0}
+    assert top[0]["name"] == "python3"
+    assert top[0]["cpu_percent"] == 50.0
 
 
 def test_parse_docker_memory_sizes():

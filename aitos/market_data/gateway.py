@@ -217,7 +217,12 @@ class MarketDataGateway:
             except Exception:
                 pass
             return False
-        if event.source == MarketSource.REST:
+        if event.source == MarketSource.REST and event.event_type not in {
+            # These channels are intentionally REST-polled by the auxiliary
+            # adapter; they are not substitutes for a failed live WebSocket.
+            MarketEventType.OPEN_INTEREST,
+            MarketEventType.INSTRUMENT,
+        }:
             self.health.record_error("rest_fallback", "REST fallback source is active")
             if self.state == GatewayState.CONNECTED:
                 self.state = GatewayState.DEGRADED

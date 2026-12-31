@@ -59,6 +59,29 @@ async def test_gateway_accepts_stale_rest_as_degraded_recovery() -> None:
     assert gateway.health.degraded is True
 
 
+@pytest.mark.parametrize(
+    "event_type",
+    [MarketEventType.OPEN_INTEREST, MarketEventType.INSTRUMENT],
+)
+@pytest.mark.asyncio
+async def test_gateway_accepts_expected_rest_polled_auxiliary_channels_without_degrading(
+    event_type: MarketEventType,
+) -> None:
+    gateway = MarketDataGateway(
+        "binance",
+        "usd_m_futures",
+        lambda _: None,
+        GatewayConfig(max_source_age_seconds=15),
+    )
+    gateway.begin_connect()
+    gateway.mark_connected()
+
+    assert gateway.accept(_event(MarketSource.REST, 20, event_type=event_type)) is True
+    assert gateway.state is GatewayState.CONNECTED
+    assert gateway.health.degraded is False
+    assert gateway.health.last_error_stage is None
+
+
 @pytest.mark.asyncio
 async def test_gateway_publishes_and_exposes_queue_depth() -> None:
     published = []

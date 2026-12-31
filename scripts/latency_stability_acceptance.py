@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import statistics
 import subprocess
@@ -97,6 +98,88 @@ def _cpu_percent(
                 2,
             )
     return result
+
+
+def _read_container_thread_counters(
+    container: str,
+) -> dict[str, tuple[int, int, str]]:
+    """Read host-visible CPU counters for every thread in a Docker container."""
+    result: dict[str, tuple[int, int, str]] = {}
+    try:
+        listed = subprocess.run(
+            ["docker", "top", container, "-eo", "pid"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return result
+
+    for line in listed.stdout.splitlines()[1:]:
+        fields = line.split()
+        if not fields or not fields[0].isdigit():
+            continue
+        pid = fields[0]
+        task_dir = Path("/proc") / pid / "task"
+        try:
+            tasks = tuple(task_dir.iterdir())
+        except OSError:
+            continue
+        for task in tasks:
+            tid = task.name
+            if not tid.isdigit():
+                continue
+            try:
+                stat = (task / "stat").read_text(encoding="ascii")
+                close = stat.rfind(")")
+                values = stat[close + 2 :].split()
+                if close < 0 or len(values) <= 36:
+                    continue
+                cpu_ticks = int(values[11]) + int(values[12])
+                processor = int(values[36])
+                name = (task / "comm").read_text(encoding="utf-8").strip()
+            except (OSError, ValueError):
+                continue
+            result[f"{pid}:{tid}"] = (cpu_ticks, processor, name)
+    return result
+
+
+def _thread_cpu_percent(
+    previous: dict[str, tuple[int, int, str]],
+    current: dict[str, tuple[int, int, str]],
+    elapsed_seconds: float,
+) -> tuple[dict[str, float], list[dict[str, Any]]]:
+    if elapsed_seconds <= 0:
+        return {}, []
+    ticks_per_second = float(os.sysconf("SC_CLK_TCK"))
+    by_core: dict[str, float] = {}
+    top: list[dict[str, Any]] = []
+    for identity, (ticks, processor, name) in current.items():
+        old = previous.get(identity)
+        if old is None:
+            continue
+        delta = max(0, ticks - old[0])
+        cpu_percent = delta / ticks_per_second / elapsed_seconds * 100.0
+        if cpu_percent <= 0.01:
+            continue
+        core = f"cpu{processor}"
+        by_core[core] = by_core.get(core, 0.0) + cpu_percent
+        pid, tid = identity.split(":", 1)
+        top.append(
+            {
+                "pid": int(pid),
+                "tid": int(tid),
+                "cpu": core,
+                "name": name,
+                "cpu_percent": round(cpu_percent, 2),
+            }
+        )
+    top.sort(key=lambda item: item["cpu_percent"], reverse=True)
+    return (
+        {core: round(value, 2) for core, value in sorted(by_core.items())},
+        top[:12],
+    )
 
 
 def _redis_snapshot(container: str) -> dict[str, Any]:
@@ -488,14 +571,36 @@ def collect_sample(
     health_url: str,
     containers: tuple[str, ...],
     previous_cpu: dict[str, tuple[int, ...]],
-) -> tuple[dict[str, Any], dict[str, tuple[int, ...]]]:
+    previous_thread_cpu: dict[str, tuple[int, int, str]],
+    previous_thread_sample_at: float,
+) -> tuple[
+    dict[str, Any],
+    dict[str, tuple[int, ...]],
+    dict[str, tuple[int, int, str]],
+    float,
+]:
     sampled_at = datetime.now(timezone.utc).isoformat()
+    sample_monotonic = time.monotonic()
     cpu_now = _read_cpu_counters()
+    app_container = next(
+        (name for name in containers if name == "aitos-paper-run"),
+        containers[0] if containers else "",
+    )
+    thread_cpu_now = (
+        _read_container_thread_counters(app_container) if app_container else {}
+    )
+    thread_cpu_by_core, thread_cpu_top = _thread_cpu_percent(
+        previous_thread_cpu,
+        thread_cpu_now,
+        sample_monotonic - previous_thread_sample_at,
+    )
     sample: dict[str, Any] = {
         "sampled_at_utc": sampled_at,
         "phase": phase,
         "health_http_code": 0,
         "host_cpu_by_core_percent": _cpu_percent(previous_cpu, cpu_now),
+        "app_thread_cpu_by_core_percent": thread_cpu_by_core,
+        "app_thread_cpu_top": thread_cpu_top,
         "containers": {},
     }
     try:
@@ -518,7 +623,7 @@ def collect_sample(
             sample.update(_redis_snapshot(redis_container))
         except Exception as exc:
             sample["redis_error"] = f"{type(exc).__name__}: {exc}"
-    return sample, cpu_now
+    return sample, cpu_now, thread_cpu_now, sample_monotonic
 
 
 def _median(samples: list[dict[str, Any]], key: str) -> float | None:
@@ -809,6 +914,12 @@ def evaluate_samples(
         "host_cpu_by_core_last_sample": (
             samples[-1].get("host_cpu_by_core_percent", {}) if samples else {}
         ),
+        "app_thread_cpu_by_core_last_sample": (
+            samples[-1].get("app_thread_cpu_by_core_percent", {}) if samples else {}
+        ),
+        "app_thread_cpu_top_last_sample": (
+            samples[-1].get("app_thread_cpu_top", []) if samples else []
+        ),
         "redis_ops_per_second_median": _median(
             soak or smoke, "redis_instantaneous_ops_per_sec"
         ),
@@ -831,11 +942,27 @@ def run_phase(
     output,
     samples: list[dict[str, Any]],
     previous_cpu: dict[str, tuple[int, ...]],
-) -> dict[str, tuple[int, ...]]:
+    previous_thread_cpu: dict[str, tuple[int, int, str]],
+    previous_thread_sample_at: float,
+) -> tuple[
+    dict[str, tuple[int, ...]],
+    dict[str, tuple[int, int, str]],
+    float,
+]:
     deadline = time.monotonic() + duration_seconds
     while True:
-        sample, previous_cpu = collect_sample(
-            phase, health_url, containers, previous_cpu
+        (
+            sample,
+            previous_cpu,
+            previous_thread_cpu,
+            previous_thread_sample_at,
+        ) = collect_sample(
+            phase,
+            health_url,
+            containers,
+            previous_cpu,
+            previous_thread_cpu,
+            previous_thread_sample_at,
         )
         samples.append(sample)
         output.write(json.dumps(sample, sort_keys=True) + "\n")
@@ -854,7 +981,7 @@ def run_phase(
         if remaining <= 0:
             break
         time.sleep(min(interval_seconds, remaining))
-    return previous_cpu
+    return previous_cpu, previous_thread_cpu, previous_thread_sample_at
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -877,6 +1004,14 @@ def main(argv: list[str] | None = None) -> int:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     samples: list[dict[str, Any]] = []
     previous_cpu = _read_cpu_counters()
+    app_container = next(
+        (name for name in args.containers if name == "aitos-paper-run"),
+        args.containers[0] if args.containers else "",
+    )
+    # The first sample establishes the per-thread baseline; deltas begin
+    # with the next interval so startup-sized samples cannot distort CPU use.
+    previous_thread_cpu: dict[str, tuple[int, int, str]] = {}
+    previous_thread_sample_at = time.monotonic()
     with output_path.open("w", encoding="utf-8") as output:
         print(
             f"Starting {args.smoke_seconds}s smoke followed by "
@@ -884,7 +1019,11 @@ def main(argv: list[str] | None = None) -> int:
             f"output={output_path}",
             flush=True,
         )
-        previous_cpu = run_phase(
+        (
+            previous_cpu,
+            previous_thread_cpu,
+            previous_thread_sample_at,
+        ) = run_phase(
             "smoke",
             args.smoke_seconds,
             args.interval_seconds,
@@ -893,6 +1032,8 @@ def main(argv: list[str] | None = None) -> int:
             output,
             samples,
             previous_cpu,
+            previous_thread_cpu,
+            previous_thread_sample_at,
         )
         smoke_report = evaluate_samples(
             samples,
@@ -914,6 +1055,8 @@ def main(argv: list[str] | None = None) -> int:
             output,
             samples,
             previous_cpu,
+            previous_thread_cpu,
+            previous_thread_sample_at,
         )
 
     report = evaluate_samples(
