@@ -36,6 +36,12 @@ not restart containers or mutate trading state.
   decoded-event cache hit ratio, decode/copy latency, and delivery failures.
 - Redis server ops/sec, connected/blocked clients, XADD/XREADGROUP/EVAL command
   execution averages, recent slowlog durations, and AOF write/fsync health.
+- Gateway publisher p95/max, queue-wait p95, drain and publisher-stage
+  latency, slow-operation counts, publish errors, dropped events, and freshness
+  drops, stale/rejected event counters, source age, publish age, degraded
+  state, and the last degradation stage (including REST fallback).
+- ClickHouse table-write p95/max, pending rows, failed rows, and errors; compare
+  these with container CPU/memory and the gateway's client-side timings.
 - Persistence queue depth/capacity, batch size, queue wait, batch-write p95/p99,
   durable-inbox registration/batch-freeze/claim/projection/completion latency,
   worker count, errors, and dropped events.

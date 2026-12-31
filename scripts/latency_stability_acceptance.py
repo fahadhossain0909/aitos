@@ -216,6 +216,37 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
     ingestion = modules.get("data-ingestion-service", {})
     scanner = modules.get("opportunity-scanner", {}).get("scan_runtime", {})
     persistence = ingestion.get("canonical_persistence", {})
+    auxiliary_market_data = ingestion.get("auxiliary_market_data", {})
+    gateway = (
+        auxiliary_market_data.get("gateway", {})
+        if isinstance(auxiliary_market_data, dict)
+        else {}
+    )
+    gateway_health = gateway.get("health", {})
+    gateway_publisher_latency = gateway.get("publisher_latency", {})
+    gateway_queue_wait_latency = gateway.get("queue_wait_latency", {})
+    gateway_telemetry = gateway.get("root_cause_telemetry", {})
+    gateway_drain = gateway_telemetry.get("gateway_drain", {})
+    gateway_drain_stages = gateway_telemetry.get("gateway_drain_stages", {})
+    gateway_publisher_stage = gateway_drain_stages.get("publisher", {})
+    gateway_queue_get_stage = gateway_drain_stages.get("queue_get", {})
+    market_persistence = modules.get("market-os-persistence", {})
+    table_write_latency = market_persistence.get("table_write_latency", {})
+    table_write_values = (
+        [value for value in table_write_latency.values() if isinstance(value, dict)]
+        if isinstance(table_write_latency, dict)
+        else []
+    )
+    table_write_p95_values = [
+        value
+        for value in (_number(item.get("p95_ms")) for item in table_write_values)
+        if value is not None
+    ]
+    table_write_max_values = [
+        value
+        for value in (_number(item.get("max_ms")) for item in table_write_values)
+        if value is not None
+    ]
     runtime = event_bus.get("runtime_contention", {})
     event_loop = runtime.get("event_loop", {})
     consumer = event_bus.get("consumer", {})
@@ -326,6 +357,42 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
         "persistence_errors": _number(persistence.get("errors")),
         "persistence_pending_batches": _number(persistence.get("pending_batches")),
         "persistence_pending_rows": _number(persistence.get("pending_rows")),
+        "gateway_publisher_p95_ms": _number(gateway_publisher_latency.get("p95_ms")),
+        "gateway_publisher_max_ms": _number(gateway_publisher_latency.get("max_ms")),
+        "gateway_queue_wait_p95_ms": _number(gateway_queue_wait_latency.get("p95_ms")),
+        "gateway_drain_avg_ms": _number(gateway_drain.get("avg_ms")),
+        "gateway_drain_max_ms": _number(gateway_drain.get("max_ms")),
+        "gateway_drain_slow_over_100ms": _number(gateway_drain.get("slow_over_100ms")),
+        "gateway_publisher_stage_avg_ms": _number(
+            gateway_publisher_stage.get("avg_ms")
+        ),
+        "gateway_publisher_stage_max_ms": _number(
+            gateway_publisher_stage.get("max_ms")
+        ),
+        "gateway_queue_get_avg_ms": _number(gateway_queue_get_stage.get("avg_ms")),
+        "gateway_queue_get_max_ms": _number(gateway_queue_get_stage.get("max_ms")),
+        "gateway_degraded": gateway_health.get("degraded"),
+        "gateway_last_error_stage": gateway_health.get("last_error_stage"),
+        "gateway_publish_errors": _number(gateway_health.get("publish_errors")),
+        "gateway_dropped_events": _number(gateway_health.get("dropped_events")),
+        "gateway_freshness_drops": _number(gateway_health.get("freshness_drops")),
+        "gateway_rejected_events": _number(gateway_health.get("rejected_events")),
+        "gateway_stale_events": _number(gateway_health.get("stale_events")),
+        "gateway_source_age_ms": _number(gateway_health.get("source_age_ms")),
+        "gateway_publish_to_now_age_ms": _number(
+            gateway_health.get("publish_to_now_age_ms")
+        ),
+        "clickhouse_table_write_p95_ms": (
+            max(table_write_p95_values) if table_write_p95_values else None
+        ),
+        "clickhouse_table_write_max_ms": (
+            max(table_write_max_values) if table_write_max_values else None
+        ),
+        "clickhouse_pending_rows": _number(market_persistence.get("pending_rows")),
+        "clickhouse_errors": _number(market_persistence.get("errors")),
+        "clickhouse_failed_rows_total": _number(
+            market_persistence.get("failed_rows_total")
+        ),
         "trade_stream_dropped": _number(ingestion.get("trade_stream_dropped")),
         "trade_persistence_dropped": _number(
             ingestion.get("trade_persistence_dropped")
@@ -426,6 +493,9 @@ def evaluate_samples(
             "scanner_symbol_p95_ms",
             "persistence_queue_depth",
             "persistence_batch_write_p95_ms",
+            "gateway_publisher_p95_ms",
+            "gateway_queue_wait_p95_ms",
+            "clickhouse_table_write_p95_ms",
         ):
             if sample.get(key) is None:
                 failures.append(f"required metric {key} was missing at {stamp}")
@@ -461,6 +531,13 @@ def evaluate_samples(
         "event_bus_dlq_events",
         "event_bus_trimmed_unread",
         "persistence_errors",
+        "gateway_publish_errors",
+        "gateway_dropped_events",
+        "gateway_freshness_drops",
+        "gateway_rejected_events",
+        "gateway_stale_events",
+        "clickhouse_errors",
+        "clickhouse_failed_rows_total",
     ):
         if _counter_increased(samples, key):
             failures.append(f"counter increased during validation: {key}")
@@ -487,6 +564,9 @@ def evaluate_samples(
             ("consumer_handler_p95_ms", 20.0),
             ("persistence_batch_write_p95_ms", 50.0),
             ("scanner_symbol_p95_ms", 100.0),
+            ("gateway_publisher_p95_ms", 20.0),
+            ("gateway_queue_wait_p95_ms", 10.0),
+            ("clickhouse_table_write_p95_ms", 20.0),
         ):
             first = _median(first_window, key)
             last = _median(last_window, key)
@@ -507,6 +587,19 @@ def evaluate_samples(
         ):
             failures.append(
                 f"persistence queue grew over time: {first_queue:.1f} -> {last_queue:.1f}"
+            )
+
+        first_clickhouse_pending = _median(first_window, "clickhouse_pending_rows")
+        last_clickhouse_pending = _median(last_window, "clickhouse_pending_rows")
+        if (
+            first_clickhouse_pending is not None
+            and last_clickhouse_pending is not None
+            and last_clickhouse_pending
+            > first_clickhouse_pending + max(10.0, first_clickhouse_pending * 0.5)
+        ):
+            failures.append(
+                "ClickHouse pending rows grew over time: "
+                f"{first_clickhouse_pending:.1f} -> {last_clickhouse_pending:.1f}"
             )
 
         container_names = set(first_window[0].get("containers", {}))
@@ -549,6 +642,12 @@ def evaluate_samples(
                 f"overall health status was {sample.get('health_status')} "
                 f"at {sample.get('sampled_at_utc')}"
             )
+        if sample.get("gateway_degraded") is True:
+            warnings.append(
+                "gateway reported degraded state "
+                f"({sample.get('gateway_last_error_stage')}) "
+                f"at {sample.get('sampled_at_utc')}"
+            )
 
     return {
         "passed": not failures,
@@ -563,6 +662,15 @@ def evaluate_samples(
         "scanner_symbol_p95_median_ms": _median(soak or smoke, "scanner_symbol_p95_ms"),
         "persistence_batch_write_p95_median_ms": _median(
             soak or smoke, "persistence_batch_write_p95_ms"
+        ),
+        "gateway_publisher_p95_median_ms": _median(
+            soak or smoke, "gateway_publisher_p95_ms"
+        ),
+        "gateway_queue_wait_p95_median_ms": _median(
+            soak or smoke, "gateway_queue_wait_p95_ms"
+        ),
+        "clickhouse_table_write_p95_median_ms": _median(
+            soak or smoke, "clickhouse_table_write_p95_ms"
         ),
         "host_cpu_by_core_last_sample": (
             samples[-1].get("host_cpu_by_core_percent", {}) if samples else {}
@@ -603,7 +711,9 @@ def run_phase(
             f"http={sample.get('health_http_code')} "
             f"event_loop_p95_ms={sample.get('event_loop_p95_ms')} "
             f"event_loop_p99_ms={sample.get('event_loop_p99_ms')} "
-            f"persistence_p95_ms={sample.get('persistence_batch_write_p95_ms')}",
+            f"persistence_p95_ms={sample.get('persistence_batch_write_p95_ms')} "
+            f"gateway_p95_ms={sample.get('gateway_publisher_p95_ms')} "
+            f"clickhouse_p95_ms={sample.get('clickhouse_table_write_p95_ms')}",
             flush=True,
         )
         remaining = deadline - time.monotonic()

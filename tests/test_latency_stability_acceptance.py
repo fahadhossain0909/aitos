@@ -20,6 +20,21 @@ def _sample(phase, index, *, event_loop_p95=40.0, dropped=0, memory=1024**3):
         "scanner_symbol_p95_ms": 1800.0,
         "persistence_batch_write_p95_ms": 120.0,
         "persistence_queue_depth": 0.0,
+        "gateway_publisher_p95_ms": 50.0,
+        "gateway_queue_wait_p95_ms": 5.0,
+        "clickhouse_table_write_p95_ms": 60.0,
+        "clickhouse_pending_rows": 0.0,
+        "gateway_degraded": False,
+        "gateway_last_error_stage": None,
+        "gateway_publish_errors": 0,
+        "gateway_dropped_events": 0,
+        "gateway_freshness_drops": 0,
+        "gateway_rejected_events": 0,
+        "gateway_stale_events": 0,
+        "gateway_source_age_ms": 100.0,
+        "gateway_publish_to_now_age_ms": 100.0,
+        "clickhouse_errors": 0,
+        "clickhouse_failed_rows_total": 0,
         "trade_stream_dropped": dropped,
         "trade_persistence_dropped": 0,
         "event_bus_handler_failures": 0,
@@ -73,6 +88,32 @@ def test_latency_rising_during_soak_fails_even_when_smoke_passes():
     )
 
 
+def test_gateway_publisher_latency_rising_during_soak_fails():
+    samples = _stable_samples()
+    for sample in samples[-5:]:
+        sample["gateway_publisher_p95_ms"] = 200.0
+
+    report = evaluate_samples(samples)
+    assert report["passed"] is False
+    assert any(
+        "gateway_publisher_p95_ms degraded over time" in item
+        for item in report["failures"]
+    )
+
+
+def test_clickhouse_write_latency_rising_during_soak_fails():
+    samples = _stable_samples()
+    for sample in samples[-5:]:
+        sample["clickhouse_table_write_p95_ms"] = 200.0
+
+    report = evaluate_samples(samples)
+    assert report["passed"] is False
+    assert any(
+        "clickhouse_table_write_p95_ms degraded over time" in item
+        for item in report["failures"]
+    )
+
+
 def test_event_loss_counter_increase_fails():
     samples = _stable_samples()
     samples[-1]["trade_stream_dropped"] = 1
@@ -80,6 +121,15 @@ def test_event_loss_counter_increase_fails():
     report = evaluate_samples(samples)
     assert report["passed"] is False
     assert any("trade_stream_dropped" in item for item in report["failures"])
+
+
+def test_gateway_publish_error_counter_increase_fails():
+    samples = _stable_samples()
+    samples[-1]["gateway_publish_errors"] = 1
+
+    report = evaluate_samples(samples)
+    assert report["passed"] is False
+    assert any("gateway_publish_errors" in item for item in report["failures"])
 
 
 def test_container_restart_fails():
