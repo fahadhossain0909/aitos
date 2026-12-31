@@ -3417,9 +3417,20 @@ class OpportunityScanner(AITOSModule):
             asyncio.to_thread(self.record_candidate_rejection, candidate, reason),
         )
 
-    def record_candidate_rejection(self, candidate: ScanCandidate, reason: str) -> None:
+    def record_candidate_rejection(
+        self,
+        candidate: ScanCandidate,
+        reason: str,
+        *,
+        diagnostics: dict[str, Any] | None = None,
+    ) -> None:
         self._financial_ml.reject_candidate(candidate.candidate_id, reason)
-        rejection_id = self._candidate_outcomes.record_rejection(candidate, reason)
+        if diagnostics is None:
+            rejection_id = self._candidate_outcomes.record_rejection(candidate, reason)
+        else:
+            rejection_id = self._candidate_outcomes.record_rejection(
+                candidate, reason, diagnostics=diagnostics
+            )
         attribution_id = candidate.candidate_id or rejection_id
         if rejection_id:
             decision_records = [
@@ -3438,6 +3449,11 @@ class OpportunityScanner(AITOSModule):
                         "regime": candidate.regime,
                         "candidate_id": candidate.candidate_id,
                         "market_snapshot_version": candidate.market_snapshot_version,
+                        **(
+                            {"gate_diagnostics": dict(diagnostics)}
+                            if diagnostics
+                            else {}
+                        ),
                         **(
                             {
                                 "world_intelligence_shadow": dict(

@@ -173,6 +173,8 @@ def _capital_gate_diagnostics(
         "growth_score": decision.growth_score,
         "protection_score": decision.protection_score,
         "rejection_reasons": list(decision.rejection_reasons),
+        "decision_eligible": bool(decision.eligible),
+        "decision_rationale": list(decision.rationale),
         "predicted_loss_probability": (
             estimate.loss_probability if estimate is not None else None
         ),

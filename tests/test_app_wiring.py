@@ -26,6 +26,7 @@ from aitos.markets.contracts import AssetClass, Instrument
 from aitos.markets.engine import CrossMarketIntelligenceEngine
 from aitos.markets.instrument_master import InstrumentMaster
 from aitos.markets.shadow_consumer import MarketDataShadowConsumer
+from aitos.intelligence.scanner import ScanCandidate
 from aitos.models.trade import Trade, TradeLifecycleState, TradeSide
 from tests.test_scanner import FakeScannerExchange
 
@@ -804,3 +805,66 @@ async def test_build_system_wires_adaptive_concurrency_gate(event_bus, monkeypat
         background_gate.max_concurrency, allocation.background_workers
     )
     assert components.scanner._aitos_adaptive_compute_runtime is adaptive_runtime
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_scan_and_trade_cycle_accepts_a_high_confidence_short_candidate(
+    event_bus, monkeypatch
+):
+    components = await build_system(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        order_executor=SimulatedOrderExecutor(),
+        symbols=["ETHUSDT"],
+        min_score_threshold=0.0,
+    )
+    await initialize_all(components)
+    tracker = PaperPortfolioTracker(starting_equity_usd=10_000.0)
+    component_names = (
+        "trend_strength",
+        "liquidity_quality",
+        "order_flow_bias",
+        "auction_context",
+        "volatility",
+        "market_regime",
+        "lead_lag",
+        "funding_rate",
+        "open_interest_trend",
+        "rl_confidence",
+        "footprint_interaction",
+        "graph_historical_support",
+    )
+    candidate = ScanCandidate(
+        symbol="ETHUSDT",
+        direction=TradeSide.SHORT,
+        composite_score=95.0,
+        features={"market_regime": "trending"},
+        component_scores={name: 10.0 for name in component_names},
+        component_availability={name: True for name in component_names},
+        signal_stack=[],
+        entry_price=100.0,
+        confidence=0.95,
+        regime="trending",
+        atr=1.0,
+        rationale=["high-confidence short candidate"],
+        trace_id="short-candidate-app-wiring",
+    )
+
+    async def candidate_batches():
+        yield [candidate]
+
+    monkeypatch.setattr(
+        components.scanner, "iter_candidate_batches", candidate_batches
+    )
+    try:
+        submitted = await asyncio.wait_for(
+            run_scan_and_trade_cycle(components, tracker), timeout=30.0
+        )
+        assert submitted == 1
+        open_trades = components.trade_lifecycle.get_open_trades()
+        assert len(open_trades) == 1
+        assert open_trades[0].symbol == "ETHUSDT"
+        assert open_trades[0].side == TradeSide.SHORT
+    finally:
+        await asyncio.wait_for(shutdown_all(components), timeout=15.0)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime
+import json
 from math import isfinite
 from typing import Any
 
@@ -388,9 +389,54 @@ class CapitalGateway:
         ]
         ranked.sort(key=lambda decision: decision.composite_score, reverse=True)
         decisions.extend(ranked)
+        decision_index = {
+            decision.symbol: index for index, decision in enumerate(decisions)
+        }
+
+        def reject_allocation(
+            symbol: str, reason: str, details: dict[str, Any] | None = None
+        ) -> None:
+            index = decision_index.get(symbol)
+            if index is None:
+                return
+            current = decisions[index]
+            if not current.eligible:
+                return
+            rejection_reasons = tuple(
+                dict.fromkeys((*current.rejection_reasons, str(reason)))
+            )
+            rationale = current.rationale + (f"allocation_rejection={reason}",)
+            if details:
+                rationale += (
+                    "allocation_rejection_details="
+                    + json.dumps(details, sort_keys=True, default=str),
+                )
+            decisions[index] = replace(
+                current,
+                eligible=False,
+                rejection_reasons=rejection_reasons,
+                rationale=rationale,
+            )
+
         allocations = self.allocator.allocate(
             equity_usd, ranked, max_positions=max_positions
         )
+        if not allocations:
+            reason = (
+                "max_positions_unavailable"
+                if max_positions <= 0
+                else "capital_allocator_no_allocation"
+            )
+            for decision in ranked:
+                if decision.eligible:
+                    reject_allocation(
+                        decision.symbol,
+                        reason,
+                        {
+                            "max_positions": max_positions,
+                            "eligible_decision_count": len(ranked),
+                        },
+                    )
         protected: list[CapitalAllocation] = []
         by_symbol = {item.symbol: item for item in eligible_estimates}
         for allocation in allocations:
@@ -423,6 +469,16 @@ class CapitalGateway:
             }
             protection = self.protection.evaluate(snapshot=snapshot, **protection_args)
             if not protection.allowed:
+                reject_allocation(
+                    allocation.symbol,
+                    protection.reason or "capital_protection_rejected",
+                    {
+                        "requested_risk_pct": requested_pct,
+                        "allowed_risk_pct": protection.allowed_risk_pct,
+                        "correlated_risk_pct": protection.correlated_risk_pct,
+                        "drawdown_pct": protection.drawdown_pct,
+                    },
+                )
                 continue
             risk_budget = equity_usd * protection.allowed_risk_pct / 100.0
             capital = risk_budget / max(
@@ -444,6 +500,8 @@ class CapitalGateway:
             )
             candidate_risk_pct = candidate.risk_budget_usd / equity_usd * 100.0
 
+            policy_diagnostics: dict[str, Any] = {}
+
             def risk_policy(active_reservations: tuple[Reservation, ...]) -> bool:
                 projected = self._include_in_flight_reservations(
                     base_snapshot,
@@ -453,12 +511,37 @@ class CapitalGateway:
                 current = self.protection.evaluate(
                     snapshot=projected, **protection_args
                 )
-                return (
+                allowed = (
                     current.allowed
                     and current.allowed_risk_pct + 1e-9 >= candidate_risk_pct
                 )
+                policy_diagnostics.update(
+                    {
+                        "allowed": current.allowed,
+                        "reason": (
+                            current.reason
+                            if not current.allowed
+                            else (
+                                "risk_budget_exceeds_protection_allowance"
+                                if not allowed
+                                else "approved"
+                            )
+                        ),
+                        "allowed_risk_pct": current.allowed_risk_pct,
+                        "correlated_risk_pct": current.correlated_risk_pct,
+                        "drawdown_pct": current.drawdown_pct,
+                        "candidate_risk_pct": candidate_risk_pct,
+                    }
+                )
+                return allowed
 
-            if self.reservation.reserve(
+            reservation_diagnostics: dict[str, object] = {
+                "available_capital_usd": available_capital,
+                "available_risk_usd": available_risk,
+                "requested_capital_usd": candidate.capital_usd,
+                "requested_risk_budget_usd": candidate.risk_budget_usd,
+            }
+            reserved = self.reservation.reserve(
                 Reservation(
                     candidate.symbol,
                     candidate.capital_usd,
@@ -471,8 +554,26 @@ class CapitalGateway:
                     equity_usd * self.objective.config.max_portfolio_risk_pct / 100.0
                 ),
                 risk_policy=risk_policy,
-            ):
+                diagnostics=reservation_diagnostics,
+            )
+            if reserved:
                 protected.append(candidate)
+            else:
+                reason = (
+                    policy_diagnostics.get("reason")
+                    if policy_diagnostics.get("allowed") is False
+                    or policy_diagnostics.get("reason")
+                    == "risk_budget_exceeds_protection_allowance"
+                    else reservation_diagnostics.get("reason")
+                ) or "capital_reservation_rejected"
+                reject_allocation(
+                    allocation.symbol,
+                    str(reason),
+                    {
+                        "reservation": reservation_diagnostics,
+                        "risk_policy": policy_diagnostics,
+                    },
+                )
         return CapitalGatewayResult(tuple(decisions), tuple(protected))
 
     def authorize_opportunity(

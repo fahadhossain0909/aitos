@@ -971,12 +971,27 @@ async def run_scan_and_trade_cycle(
             kernel_decision = await components.scanner.decide_with_kernel(
                 candidate, components.kernel
             )
-            if (
-                kernel_decision.direction != candidate.direction.value.lower()
-                or kernel_decision.confidence < components.kernel.fusion_min_confidence
-            ):
+            direction_matches = (
+                kernel_decision.direction == candidate.direction.value.lower()
+            )
+            confidence_passes = (
+                kernel_decision.confidence >= components.kernel.fusion_min_confidence
+            )
+            if not direction_matches or not confidence_passes:
                 components.scanner.record_candidate_rejection(
-                    candidate, "kernel_rejection"
+                    candidate,
+                    "kernel_rejection",
+                    diagnostics={
+                        "candidate_direction": candidate.direction.value.lower(),
+                        "kernel_direction": str(kernel_decision.direction).lower(),
+                        "direction_matches": direction_matches,
+                        "kernel_confidence": float(kernel_decision.confidence),
+                        "kernel_min_confidence": float(
+                            components.kernel.fusion_min_confidence
+                        ),
+                        "confidence_passes": confidence_passes,
+                        "candidate_composite_score": float(candidate.composite_score),
+                    },
                 )
                 prevalidated[id(candidate)] = (None, None)
                 continue

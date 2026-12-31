@@ -72,7 +72,11 @@ class CandidateOutcomeStore:
         return parsed.timestamp()
 
     def record_rejection(
-        self, candidate: Any, reason: str, timestamp: Any = None
+        self,
+        candidate: Any,
+        reason: str,
+        timestamp: Any = None,
+        diagnostics: dict[str, Any] | None = None,
     ) -> str:
         entry = float(candidate.entry_price)
         if entry <= 0:
@@ -98,6 +102,8 @@ class CandidateOutcomeStore:
                 getattr(candidate, "world_intelligence_shadow", {}) or {}
             ),
         }
+        if diagnostics:
+            features["gate_diagnostics"] = dict(diagnostics)
         with self._lock:
             self._conn.execute(
                 """INSERT INTO candidate_rejections

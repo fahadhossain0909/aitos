@@ -86,9 +86,14 @@ def test_reservation_prevents_oversubscription_and_is_idempotent():
     assert ledger.reserve(
         first, available_capital_usd=10_000.0, available_risk_usd=100.0
     )
+    diagnostics = {}
     assert not ledger.reserve(
-        second, available_capital_usd=4_000.0, available_risk_usd=40.0
+        second,
+        available_capital_usd=4_000.0,
+        available_risk_usd=40.0,
+        diagnostics=diagnostics,
     )
+    assert diagnostics["reason"] == "insufficient_available_capital"
     assert ledger.reserve(first, available_capital_usd=4_000.0, available_risk_usd=40.0)
     assert ledger.reserved_capital_usd == 6_000.0
     assert ledger.release("BTCUSDT") == first
@@ -399,3 +404,16 @@ def test_sqlite_reservation_risk_policy_is_serialized_across_instances(tmp_path)
     finally:
         first.close()
         second.close()
+
+
+def test_reservation_reports_risk_policy_rejection():
+    ledger = CapitalReservation()
+    diagnostics = {}
+    assert not ledger.reserve(
+        Reservation("ETHUSDT", 100.0, 10.0),
+        available_capital_usd=1_000.0,
+        available_risk_usd=100.0,
+        risk_policy=lambda _active: False,
+        diagnostics=diagnostics,
+    )
+    assert diagnostics["reason"] == "risk_policy_rejected"

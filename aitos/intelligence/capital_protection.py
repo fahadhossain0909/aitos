@@ -432,7 +432,13 @@ class CapitalReservation:
         capital_limit_usd: float | None = None,
         risk_limit_usd: float | None = None,
         risk_policy: Callable[[tuple[Reservation, ...]], bool] | None = None,
+        diagnostics: dict[str, object] | None = None,
     ) -> bool:
+        def reject(reason: str, **details: object) -> bool:
+            if diagnostics is not None:
+                diagnostics.update({"reason": reason, **details})
+            return False
+
         values = (
             reservation.capital_usd,
             reservation.risk_budget_usd,
@@ -447,15 +453,29 @@ class CapitalReservation:
             with self._lock:
                 existing = self._reservations.get(reservation.symbol)
                 if existing is not None:
-                    return existing == reservation
+                    if existing == reservation:
+                        return True
+                    return reject(
+                        "existing_reservation_conflict",
+                        existing_capital_usd=existing.capital_usd,
+                        existing_risk_budget_usd=existing.risk_budget_usd,
+                    )
                 if reservation.capital_usd > available_capital_usd:
-                    return False
+                    return reject(
+                        "insufficient_available_capital",
+                        requested_capital_usd=reservation.capital_usd,
+                        available_capital_usd=available_capital_usd,
+                    )
                 if reservation.risk_budget_usd > available_risk_usd:
-                    return False
+                    return reject(
+                        "insufficient_available_risk",
+                        requested_risk_budget_usd=reservation.risk_budget_usd,
+                        available_risk_usd=available_risk_usd,
+                    )
                 if risk_policy is not None and not risk_policy(
                     tuple(self._reservations.values())
                 ):
-                    return False
+                    return reject("risk_policy_rejected")
                 self._reservations[reservation.symbol] = reservation
                 return True
 
@@ -484,11 +504,19 @@ class CapitalReservation:
                     (reservation.symbol.upper(),),
                 ).fetchone()
                 if existing is not None:
-                    self._conn.rollback()
-                    return (
+                    same_reservation = (
                         existing[0] == self._owner_id
                         and float(existing[1]) == reservation.capital_usd
                         and float(existing[2]) == reservation.risk_budget_usd
+                    )
+                    self._conn.rollback()
+                    if same_reservation:
+                        return True
+                    return reject(
+                        "existing_reservation_conflict",
+                        existing_owner_id=str(existing[0]),
+                        existing_capital_usd=float(existing[1]),
+                        existing_risk_budget_usd=float(existing[2]),
                     )
                 if risk_policy is not None:
                     rows = self._conn.execute(
@@ -505,7 +533,7 @@ class CapitalReservation:
                     )
                     if not risk_policy(active):
                         self._conn.rollback()
-                        return False
+                        return reject("risk_policy_rejected")
                 totals = self._conn.execute(
                     """
                     SELECT COALESCE(SUM(capital_usd), 0),
@@ -517,12 +545,23 @@ class CapitalReservation:
                 ).fetchone()
                 total_capital = float(totals[0]) + reservation.capital_usd
                 total_risk = float(totals[1]) + reservation.risk_budget_usd
-                if (
-                    total_capital > float(capital_limit_usd) + 1e-9
-                    or total_risk > float(risk_limit_usd) + 1e-9
-                ):
+                capital_exceeded = total_capital > float(capital_limit_usd) + 1e-9
+                risk_exceeded = total_risk > float(risk_limit_usd) + 1e-9
+                if capital_exceeded or risk_exceeded:
                     self._conn.rollback()
-                    return False
+                    if capital_exceeded and risk_exceeded:
+                        reason = "portfolio_capital_and_risk_limit_exceeded"
+                    elif capital_exceeded:
+                        reason = "portfolio_capital_limit_exceeded"
+                    else:
+                        reason = "portfolio_risk_limit_exceeded"
+                    return reject(
+                        reason,
+                        projected_capital_usd=total_capital,
+                        capital_limit_usd=float(capital_limit_usd),
+                        projected_risk_usd=total_risk,
+                        risk_limit_usd=float(risk_limit_usd),
+                    )
                 self._conn.execute(
                     """
                     INSERT INTO capital_reservations

@@ -181,3 +181,41 @@ def test_world_intelligence_lineage_is_reported_with_counterfactual_markouts(tmp
     assert report["dimensions"]["source"]["source-sec"][
         "missed_opportunity_rate"
     ] == pytest.approx(1.0)
+
+
+def test_rejection_persists_kernel_gate_diagnostics(tmp_path):
+    store = CandidateOutcomeStore(tmp_path / "candidate-outcomes.sqlite3")
+    candidate = SimpleNamespace(
+        entry_price=100.0,
+        direction=TradeSide.SHORT,
+        component_scores={"order_flow_bias": 8.5},
+        component_availability={"order_flow_bias": True},
+        regime="trending",
+        rationale=["short flow confirmation"],
+        symbol="ETHUSDT",
+        composite_score=58.0,
+        trace_id="short-kernel-gate",
+        candidate_id="short-kernel-candidate",
+    )
+    diagnostics = {
+        "candidate_direction": "short",
+        "kernel_direction": "short",
+        "direction_matches": True,
+        "kernel_confidence": 0.57,
+        "kernel_min_confidence": 0.60,
+        "confidence_passes": False,
+    }
+
+    rejection_id = store.record_rejection(
+        candidate,
+        "kernel_rejection",
+        timestamp=1_000,
+        diagnostics=diagnostics,
+    )
+    row = store._conn.execute(
+        "SELECT features_json FROM candidate_rejections WHERE rejection_id = ?",
+        (rejection_id,),
+    ).fetchone()
+
+    assert row is not None
+    assert json.loads(row[0])["gate_diagnostics"] == diagnostics

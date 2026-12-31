@@ -725,3 +725,64 @@ async def test_capital_gate_records_full_economic_diagnostics(event_bus, risk_en
             assert key in details
     finally:
         await lifecycle.shutdown()
+
+
+def test_gateway_preserves_protection_rejection_reason(tmp_path):
+    class RejectingProtection:
+        def evaluate(self, *, requested_risk_pct, **_kwargs):
+            return ProtectionDecision(
+                False,
+                0.0,
+                requested_risk_pct,
+                0.0,
+                0.0,
+                0.0,
+                "portfolio_correlation_or_risk_limit",
+            )
+
+    gateway = CapitalGateway(
+        protection=RejectingProtection(),
+        reservation=CapitalReservation(path=tmp_path / "protection-reservations.sqlite3"),
+    )
+    decision, allocation = gateway.authorize_opportunity(
+        10_000.0, make_opportunity()
+    )
+
+    assert allocation is None
+    assert not decision.eligible
+    assert "portfolio_correlation_or_risk_limit" in decision.rejection_reasons
+
+
+def test_gateway_preserves_reservation_conflict_reason(tmp_path):
+    class AllowProtection:
+        def evaluate(self, *, requested_risk_pct, **_kwargs):
+            return ProtectionDecision(
+                True,
+                1.0,
+                requested_risk_pct,
+                requested_risk_pct,
+                0.0,
+                0.0,
+                "approved",
+            )
+
+    reservation = CapitalReservation(path=tmp_path / "conflict-reservations.sqlite3")
+    assert reservation.reserve(
+        Reservation("BTCUSDT", 100.0, 1.0),
+        available_capital_usd=10_000.0,
+        available_risk_usd=1_000.0,
+        capital_limit_usd=10_000.0,
+        risk_limit_usd=1_000.0,
+    )
+    gateway = CapitalGateway(
+        protection=AllowProtection(),
+        reservation=reservation,
+    )
+    decision, allocation = gateway.authorize_opportunity(
+        10_000.0, make_opportunity()
+    )
+
+    assert allocation is None
+    assert not decision.eligible
+    assert "existing_reservation_conflict" in decision.rejection_reasons
+    assert "opportunity_not_allocated" not in decision.rejection_reasons
