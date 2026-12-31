@@ -317,7 +317,9 @@ async def test_cpu_executor_stage_timings_are_observable(monkeypatch):
     executor observability contract for heavy/generic workloads.
     """
     from aitos.forensics.data_flow_registry import get_data_flow_registry
+    from aitos.intelligence.scanner_cpu import scanner_cpu_execution_snapshot
 
+    before = scanner_cpu_execution_snapshot()["counts"]
     registry = get_data_flow_registry()
     registry.reset()
     args = (_klines(), _trades(), 500)
@@ -328,6 +330,11 @@ async def test_cpu_executor_stage_timings_are_observable(monkeypatch):
     assert inline.latency_sample_count >= 1
     assert inline.latency_p50_ms is not None
     assert registry.snapshot_stage("scanner_cpu_executor_roundtrip").output_count == 0
+    inline_snapshot = scanner_cpu_execution_snapshot()
+    assert (
+        inline_snapshot["counts"]["inline_calls"] >= before.get("inline_calls", 0) + 1
+    )
+    assert inline_snapshot["timings"]["inline_compute_ms"]["count"] >= 1
 
     registry.reset()
     monkeypatch.setenv("AITOS_SCANNER_FORCE_PROCESS_POOL", "1")
@@ -345,6 +352,11 @@ async def test_cpu_executor_stage_timings_are_observable(monkeypatch):
     assert roundtrip.latency_p50_ms is not None
     assert worker_compute.latency_sample_count >= 1
     assert executor_overhead.latency_sample_count >= 1
+    process_snapshot = scanner_cpu_execution_snapshot()
+    assert process_snapshot["counts"]["process_pool_completed"] >= (
+        inline_snapshot["counts"].get("process_pool_completed", 0) + 1
+    )
+    assert process_snapshot["timings"]["executor_roundtrip_ms"]["count"] >= 1
 
 
 def test_consolidated_scanner_bundle_matches_two_original_feature_functions():

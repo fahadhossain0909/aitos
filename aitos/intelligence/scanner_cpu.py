@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 import atexit
 import os
+import threading
 import time
+from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from typing import Any
@@ -54,6 +56,52 @@ def _scanner_cpu_worker_count() -> int:
 _SCANNER_CPU_WORKERS = _scanner_cpu_worker_count()
 _EXECUTOR: ProcessPoolExecutor | None = None
 _WORKER_PROFILE_SEQUENCE = 0
+_CPU_METRICS_LOCK = threading.Lock()
+_CPU_EXECUTION_COUNTS: Counter[str] = Counter()
+_CPU_TIMING_SAMPLES: dict[str, deque[float]] = {}
+
+
+def _record_cpu_execution(kind: str, **timings_ms: float) -> None:
+    with _CPU_METRICS_LOCK:
+        _CPU_EXECUTION_COUNTS[kind] += 1
+        for name, value in timings_ms.items():
+            samples = _CPU_TIMING_SAMPLES.setdefault(name, deque(maxlen=512))
+            samples.append(max(0.0, float(value)))
+
+
+def _cpu_timing_summary(samples: deque[float]) -> dict[str, float | int | None]:
+    ordered = sorted(samples)
+    if not ordered:
+        return {
+            "count": 0,
+            "p50_ms": None,
+            "p95_ms": None,
+            "p99_ms": None,
+            "max_ms": None,
+        }
+
+    def percentile(fraction: float) -> float:
+        index = min(len(ordered) - 1, int((len(ordered) - 1) * fraction + 0.5))
+        return round(ordered[index], 3)
+
+    return {
+        "count": len(ordered),
+        "p50_ms": percentile(0.50),
+        "p95_ms": percentile(0.95),
+        "p99_ms": percentile(0.99),
+        "max_ms": round(ordered[-1], 3),
+    }
+
+
+def scanner_cpu_execution_snapshot() -> dict[str, Any]:
+    """Report actual inline versus spawned-process execution, not pool capacity."""
+    with _CPU_METRICS_LOCK:
+        counts = dict(_CPU_EXECUTION_COUNTS)
+        timings = {
+            name: _cpu_timing_summary(samples)
+            for name, samples in sorted(_CPU_TIMING_SAMPLES.items())
+        }
+    return {"counts": counts, "timings": timings}
 
 
 def cpu_allocation_snapshot() -> dict[str, Any]:
@@ -319,10 +367,14 @@ async def run_scanner_cpu(function, *args):
     """
     if _should_run_inline(function, args):
         started = time.perf_counter()
-        result = function(*args)
-        _record_cpu_timing(
-            "scanner_cpu_inline_compute", (time.perf_counter() - started) * 1000.0
-        )
+        try:
+            result = function(*args)
+        except Exception:
+            _record_cpu_execution("inline_errors")
+            raise
+        inline_compute_ms = (time.perf_counter() - started) * 1000.0
+        _record_cpu_execution("inline_calls", inline_compute_ms=inline_compute_ms)
+        _record_cpu_timing("scanner_cpu_inline_compute", inline_compute_ms)
         return result
 
     slot = _cpu_slot_for_loop()
@@ -342,6 +394,13 @@ async def run_scanner_cpu(function, *args):
     try:
         result, worker_compute_ms = await asyncio.shield(future)
         roundtrip_ms = (time.perf_counter() - executor_started) * 1000.0
+        _record_cpu_execution(
+            "process_pool_completed",
+            slot_wait_ms=slot_wait_ms,
+            worker_compute_ms=worker_compute_ms,
+            executor_roundtrip_ms=roundtrip_ms,
+            executor_overhead_ms=max(0.0, roundtrip_ms - worker_compute_ms),
+        )
         _record_cpu_timing("scanner_cpu_worker_compute", worker_compute_ms)
         _record_cpu_timing("scanner_cpu_executor_roundtrip", roundtrip_ms)
         _record_cpu_timing(
@@ -351,6 +410,7 @@ async def run_scanner_cpu(function, *args):
         return result
     except asyncio.CancelledError:
         release_on_completion = True
+        _record_cpu_execution("process_pool_cancelled")
         _record_cpu_timing("scanner_cpu_cancelled", None)
 
         def release_slot(done) -> None:
@@ -363,6 +423,7 @@ async def run_scanner_cpu(function, *args):
         future.add_done_callback(release_slot)
         raise
     except Exception:
+        _record_cpu_execution("process_pool_errors")
         _record_cpu_timing(
             "scanner_cpu_executor_error",
             (time.perf_counter() - executor_started) * 1000.0,

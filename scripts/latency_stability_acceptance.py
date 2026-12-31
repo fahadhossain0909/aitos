@@ -215,6 +215,18 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
     event_bus = modules.get("event-bus", {})
     ingestion = modules.get("data-ingestion-service", {})
     scanner = modules.get("opportunity-scanner", {}).get("scan_runtime", {})
+    scanner_stage_latency = scanner.get("stage_latency", {})
+    scanner_cpu_execution = scanner.get("cpu_execution", {})
+    scanner_cpu_counts = scanner_cpu_execution.get("counts", {})
+    scanner_cpu_timings = scanner_cpu_execution.get("timings", {})
+    scanner_stage_p95_values = [
+        value
+        for stage, summary in scanner_stage_latency.items()
+        if stage not in {"scanner_start", "scanner_between_stages"}
+        and isinstance(summary, dict)
+        for value in [_number(summary.get("p95_ms"))]
+        if value is not None
+    ]
     persistence = ingestion.get("canonical_persistence", {})
     batch_fill_wait = persistence.get("batch_fill_wait", {})
     durable_completion = persistence.get("durable_completion", {})
@@ -343,6 +355,26 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
         "market_publish_max_ms": _number(market_publish.get("max_ms")),
         "scanner_symbol_p95_ms": _number(_dig(scanner, "symbol_execution", "p95_ms")),
         "scanner_batch_p95_ms": _number(_dig(scanner, "batch_execution", "p95_ms")),
+        "scanner_stage_latency": scanner_stage_latency,
+        "scanner_stage_p95_max_ms": (
+            max(scanner_stage_p95_values) if scanner_stage_p95_values else None
+        ),
+        "scanner_cpu_inline_calls": _number(scanner_cpu_counts.get("inline_calls")),
+        "scanner_cpu_process_pool_completed": _number(
+            scanner_cpu_counts.get("process_pool_completed")
+        ),
+        "scanner_cpu_inline_compute_p95_ms": _number(
+            _dig(scanner_cpu_timings, "inline_compute_ms", "p95_ms")
+        ),
+        "scanner_cpu_worker_compute_p95_ms": _number(
+            _dig(scanner_cpu_timings, "worker_compute_ms", "p95_ms")
+        ),
+        "scanner_cpu_executor_roundtrip_p95_ms": _number(
+            _dig(scanner_cpu_timings, "executor_roundtrip_ms", "p95_ms")
+        ),
+        "scanner_cpu_executor_overhead_p95_ms": _number(
+            _dig(scanner_cpu_timings, "executor_overhead_ms", "p95_ms")
+        ),
         "scanner_timeouts": _number(scanner.get("timeouts")),
         "scanner_workers": _number(
             scanner_cpu.get("worker_pool_size", scanner_cpu.get("scanner_workers"))
@@ -699,6 +731,30 @@ def evaluate_samples(
         "event_loop_p95_median_ms": event_loop_p95,
         "event_loop_p99_median_ms": event_loop_p99,
         "scanner_symbol_p95_median_ms": _median(soak or smoke, "scanner_symbol_p95_ms"),
+        "scanner_stage_p95_max_median_ms": _median(
+            soak or smoke, "scanner_stage_p95_max_ms"
+        ),
+        "scanner_cpu_inline_calls_last_sample": (
+            (soak or smoke)[-1].get("scanner_cpu_inline_calls")
+            if (soak or smoke)
+            else None
+        ),
+        "scanner_cpu_process_pool_completed_last_sample": (
+            (soak or smoke)[-1].get("scanner_cpu_process_pool_completed")
+            if (soak or smoke)
+            else None
+        ),
+        "scanner_cpu_executor_roundtrip_p95_median_ms": _median(
+            soak or smoke, "scanner_cpu_executor_roundtrip_p95_ms"
+        ),
+        "scanner_cpu_executor_overhead_p95_median_ms": _median(
+            soak or smoke, "scanner_cpu_executor_overhead_p95_ms"
+        ),
+        "scanner_stage_latency_last_sample": (
+            (soak or smoke)[-1].get("scanner_stage_latency", {})
+            if (soak or smoke)
+            else {}
+        ),
         "persistence_batch_write_p95_median_ms": _median(
             soak or smoke, "persistence_batch_write_p95_ms"
         ),

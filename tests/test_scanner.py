@@ -721,6 +721,51 @@ async def test_iter_candidate_batches_records_timeout_and_queue_latency(event_bu
     assert runtime["symbol_execution"]["count"] == 1
     assert runtime["semaphore_wait"]["count"] == 1
     assert runtime["batch_execution"]["count"] == 1
+    assert runtime["stage_latency"]["scanner_start"]["count"] == 1
+    await scanner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_iter_candidate_batches_records_completed_stage_latency(event_bus):
+    from aitos.intelligence.scanner import _set_active_scan_stage
+
+    settings = TuningSettings()
+    analysis = settings.analysis.model_copy(
+        update={
+            "candidate_pool_limit": 1,
+            "max_candidate_analyses_per_cycle": 1,
+            "candidate_batch_size": 1,
+            "timeout_seconds": 1.0,
+        }
+    )
+    tuning = settings.model_copy(update={"analysis": analysis})
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+        tuning=tuning,
+    )
+    await scanner.initialize({})
+
+    async def rank_one(*_args, **_kwargs):
+        return ["BTCUSDT"]
+
+    async def staged_scan(*_args, **_kwargs):
+        _set_active_scan_stage("scanner_test_cpu_stage")
+        await asyncio.sleep(0.002)
+        _set_active_scan_stage("scanner_test_finalize_stage")
+        await asyncio.sleep(0.001)
+        return None
+
+    scanner._lightweight_rank_symbols = rank_one
+    scanner.scan_symbol = staged_scan
+    async for _batch in scanner.iter_candidate_batches():
+        pass
+
+    stage_latency = scanner._scan_runtime_snapshot()["stage_latency"]
+    assert stage_latency["scanner_test_cpu_stage"]["count"] == 1
+    assert stage_latency["scanner_test_finalize_stage"]["count"] == 1
     await scanner.shutdown()
 
 

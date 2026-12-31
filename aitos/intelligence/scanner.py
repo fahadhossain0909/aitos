@@ -59,6 +59,7 @@ from aitos.intelligence.scanner_cpu import (
     compute_scanner_liquidity_bundle,
     cpu_allocation_snapshot,
     run_scanner_cpu,
+    scanner_cpu_execution_snapshot,
 )
 from aitos.logging_setup import get_logger
 from aitos.market_data.bus import MarketDataBus
@@ -97,8 +98,16 @@ _ACTIVE_SCAN_STAGE_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
 def _set_active_scan_stage(stage: str) -> None:
     context = _ACTIVE_SCAN_STAGE_CONTEXT.get()
     if context is not None:
+        now = time.perf_counter()
+        previous_stage = context.get("stage")
+        previous_started_at = context.get("stage_started_at")
+        if previous_stage and previous_started_at is not None:
+            durations = context.setdefault("stage_durations_ms", {})
+            durations[previous_stage] = durations.get(previous_stage, 0.0) + max(
+                0.0, (now - float(previous_started_at)) * 1000.0
+            )
         context["stage"] = stage
-        context["stage_started_at"] = time.perf_counter()
+        context["stage_started_at"] = now
 
 
 _ACTIVE_SCAN_TRACE_ID: ContextVar[str] = ContextVar("aitos_scan_trace_id", default="")
@@ -180,8 +189,7 @@ async def _timed_scanner_await(
     context = _ACTIVE_SCAN_STAGE_CONTEXT.get()
     if context is not None:
         context["last_completed_stage"] = stage
-        context["stage"] = "scanner_between_stages"
-        context["stage_started_at"] = time.perf_counter()
+        _set_active_scan_stage("scanner_between_stages")
     return result
 
 
@@ -230,8 +238,7 @@ async def _timed_scanner_context(
     context = _ACTIVE_SCAN_STAGE_CONTEXT.get()
     if context is not None:
         context["last_completed_stage"] = stage
-        context["stage"] = "scanner_between_stages"
-        context["stage_started_at"] = time.perf_counter()
+        _set_active_scan_stage("scanner_between_stages")
     return value
 
 
@@ -627,6 +634,7 @@ class OpportunityScanner(AITOSModule):
         self._scan_batch_count = 0
         # Bounded per-symbol diagnostics for timeout recovery and attribution.
         self._scan_symbol_diagnostics: deque[dict[str, Any]] = deque(maxlen=64)
+        self._scan_stage_latency_samples_ms: dict[str, deque[float]] = {}
         self._kline_lookback, self._trade_lookback = kline_lookback, trade_lookback
         self._footprint_tick_sizes = footprint_tick_sizes or {}
         self._live_state_stale_seconds = max(0.5, live_state_stale_seconds)
@@ -850,6 +858,12 @@ class OpportunityScanner(AITOSModule):
             "batch_execution": self._scan_latency_summary(
                 self._scan_batch_latency_samples_ms
             ),
+            "stage_latency": {
+                stage: self._scan_latency_summary(samples)
+                for stage, samples in sorted(
+                    self._scan_stage_latency_samples_ms.items()
+                )
+            },
             "last_symbol_diagnostics": list(self._scan_symbol_diagnostics),
             "feature_bundle_cache": {
                 "entries": len(self._feature_bundle_cache),
@@ -860,6 +874,7 @@ class OpportunityScanner(AITOSModule):
             # Effective CPU capacity, per-pool worker bounds and cgroup
             # throttling, so scale decisions are observable from /health.
             "cpu_allocation": cpu_allocation_snapshot(),
+            "cpu_execution": scanner_cpu_execution_snapshot(),
         }
 
     def _expensive_health_snapshots(self) -> dict[str, Any]:
@@ -1905,7 +1920,7 @@ class OpportunityScanner(AITOSModule):
             self._last_amt_profile[symbol] = amt_context.profile
             self._last_amt_context[symbol] = amt_context
         logger.debug(
-            "scanner feature bundle computed in one isolated worker round-trip",
+            "scanner feature bundle computed using adaptive CPU execution",
             extra={
                 "aitos_extra": {
                     "symbol": symbol,
@@ -1913,7 +1928,7 @@ class OpportunityScanner(AITOSModule):
                     "latency_ms": round(
                         (time.perf_counter() - feature_started) * 1000.0, 3
                     ),
-                    "worker": "process_pool",
+                    "worker": "adaptive_inline_or_process_pool",
                     "amt_footprint_included": amt_context is not None,
                 }
             },
@@ -3696,6 +3711,7 @@ class OpportunityScanner(AITOSModule):
                             "stage": "scanner_start",
                             "stage_started_at": scan_started,
                             "last_completed_stage": None,
+                            "stage_durations_ms": {},
                         }
                         stage_token = _ACTIVE_SCAN_STAGE_CONTEXT.set(stage_context)
                         try:
@@ -3791,6 +3807,33 @@ class OpportunityScanner(AITOSModule):
                             )
                             return None
                         finally:
+                            final_stage = stage_context.get("stage")
+                            final_stage_started_at = stage_context.get(
+                                "stage_started_at"
+                            )
+                            if final_stage and final_stage_started_at is not None:
+                                durations = stage_context.setdefault(
+                                    "stage_durations_ms", {}
+                                )
+                                durations[final_stage] = durations.get(
+                                    final_stage, 0.0
+                                ) + max(
+                                    0.0,
+                                    (
+                                        time.perf_counter()
+                                        - float(final_stage_started_at)
+                                    )
+                                    * 1000.0,
+                                )
+                            for stage_name, stage_latency_ms in stage_context.get(
+                                "stage_durations_ms", {}
+                            ).items():
+                                samples = (
+                                    self._scan_stage_latency_samples_ms.setdefault(
+                                        stage_name, deque(maxlen=256)
+                                    )
+                                )
+                                samples.append(max(0.0, float(stage_latency_ms)))
                             _ACTIVE_SCAN_STAGE_CONTEXT.reset(stage_token)
 
                 gate = getattr(self, "_aitos_adaptive_concurrency_gate", None)

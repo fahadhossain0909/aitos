@@ -46,7 +46,9 @@ not restart containers or mutate trading state.
   queue wait, batch-write p95/p99, durable-completion p95, per-table repository
   insert p95, durable-inbox registration/batch-freeze/claim/projection/completion
   latency, worker count, errors, and dropped events.
-- Scanner symbol/batch p95, timeouts, and effective worker allocation.
+- Scanner symbol/batch p95, per-stage p95 (feature bundle,
+  directional/liquidity scoring, multi-timeframe analysis, and depth analysis),
+  timeouts, and effective worker allocation.
 - Container CPU, memory, restart count, health state, and OOM state.
 - Host per-core CPU utilization to identify a saturated core hidden by average
   host utilization.
@@ -79,7 +81,9 @@ capacity for the event loop and operating system, and use bounded process
 workers only for CPU workloads whose compute time exceeds serialization and
 scheduling overhead. The current scanner benchmark showed that small feature
 snapshots were faster inline than in the spawned process pool; preserve that
-threshold unless new profiling disproves it.
+threshold unless new profiling disproves it. Report actual inline/process-pool
+execution counts, worker compute time, executor round-trip/overhead, and
+per-stage scanner latency; configured pool size is capacity, not utilization.
 
 ## Refactoring policy
 

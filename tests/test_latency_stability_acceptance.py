@@ -1,4 +1,8 @@
-from scripts.latency_stability_acceptance import _parse_size, evaluate_samples
+from scripts.latency_stability_acceptance import (
+    _extract_health,
+    _parse_size,
+    evaluate_samples,
+)
 
 CONTAINERS = (
     "aitos-paper-run",
@@ -18,6 +22,16 @@ def _sample(phase, index, *, event_loop_p95=40.0, dropped=0, memory=1024**3):
         "event_loop_p95_ms": event_loop_p95,
         "event_loop_p99_ms": 400.0,
         "scanner_symbol_p95_ms": 1800.0,
+        "scanner_stage_latency": {
+            "scanner_cpu_feature_bundle": {
+                "count": 10,
+                "p50_ms": 12.0,
+                "p95_ms": 20.0,
+                "p99_ms": 25.0,
+                "max_ms": 30.0,
+            }
+        },
+        "scanner_stage_p95_max_ms": 20.0,
         "persistence_batch_write_p95_ms": 120.0,
         "persistence_batch_fill_wait_p95_ms": 50.0,
         "persistence_durable_completion_p95_ms": 80.0,
@@ -63,6 +77,35 @@ def _stable_samples():
         *[_sample("smoke", index) for index in range(5)],
         *[_sample("soak", index + 5) for index in range(30)],
     ]
+
+
+def test_extract_health_preserves_scanner_stage_latency():
+    health = {
+        "modules": [
+            {
+                "module_id": "opportunity-scanner",
+                "details": {
+                    "scan_runtime": {
+                        "stage_latency": {
+                            "scanner_cpu_feature_bundle": {
+                                "count": 10,
+                                "p50_ms": 12.0,
+                                "p95_ms": 20.0,
+                                "p99_ms": 25.0,
+                                "max_ms": 30.0,
+                            }
+                        }
+                    }
+                },
+            }
+        ]
+    }
+
+    metrics = _extract_health(health)
+    assert (
+        metrics["scanner_stage_latency"]["scanner_cpu_feature_bundle"]["p95_ms"] == 20.0
+    )
+    assert metrics["scanner_stage_p95_max_ms"] == 20.0
 
 
 def test_parse_docker_memory_sizes():
