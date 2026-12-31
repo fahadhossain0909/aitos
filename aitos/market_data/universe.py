@@ -85,9 +85,8 @@ async def resolve_live_universe(
         # Keep the complete metadata-eligible contract set available to the
         # staged ranker. This is a discovery universe, not a subscription list:
         # live trades, klines and books are still promoted in bounded tiers.
-        selected = core_candidates + sorted(
-            symbol for symbol in eligible if symbol not in set(core_candidates)
-        )
+        core_set = set(core_candidates)
+        selected = core_candidates + sorted(eligible - core_set)
         selected = list(dict.fromkeys(selected))[
             : max(1, min(5000, int(discovery_limit)))
         ]

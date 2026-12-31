@@ -302,29 +302,40 @@ class UniverseMarketContext:
     def _short_term_features(
         history: deque[tuple[float, float]], timestamp: float, price: float
     ) -> dict[str, float]:
-        def baseline(seconds: float) -> float:
-            target = timestamp - seconds
-            value = 0.0
-            for observed_at, observed_price in history:
-                if observed_at <= target:
-                    value = observed_price
-                else:
-                    break
-            return value
+        cutoff_1m = timestamp - 60.0
+        cutoff_5m = timestamp - 300.0
+        price_1m = price_5m = 0.0
+        min_1m = min_5m = float("inf")
+        max_1m = max_5m = float("-inf")
+        count_1m = count_5m = 0
 
-        def range_pct(seconds: float) -> float:
-            cutoff = timestamp - seconds
-            values = [
-                observed_price
-                for observed_at, observed_price in history
-                if observed_at >= cutoff
-            ]
-            if len(values) < 2 or price <= 0:
-                return 0.0
-            return max(0.0, (max(values) - min(values)) / price * 100.0)
+        # One bounded pass computes both return baselines and both rolling
+        # ranges. Four separate deque scans per ticker multiplied CPU cost
+        # across the ~600-symbol all-market snapshot stream.
+        for observed_at, observed_price in history:
+            if observed_at <= cutoff_5m:
+                price_5m = observed_price
+            if observed_at <= cutoff_1m:
+                price_1m = observed_price
+            if observed_at >= cutoff_5m:
+                min_5m = min(min_5m, observed_price)
+                max_5m = max(max_5m, observed_price)
+                count_5m += 1
+            if observed_at >= cutoff_1m:
+                min_1m = min(min_1m, observed_price)
+                max_1m = max(max_1m, observed_price)
+                count_1m += 1
 
-        price_1m = baseline(60.0)
-        price_5m = baseline(300.0)
+        range_1m = (
+            max(0.0, (max_1m - min_1m) / price * 100.0)
+            if count_1m >= 2 and price > 0
+            else 0.0
+        )
+        range_5m = (
+            max(0.0, (max_5m - min_5m) / price * 100.0)
+            if count_5m >= 2 and price > 0
+            else 0.0
+        )
         return {
             "momentum_1m_pct": (
                 (price / price_1m - 1.0) * 100.0 if price_1m > 0 else 0.0
@@ -332,8 +343,8 @@ class UniverseMarketContext:
             "momentum_5m_pct": (
                 (price / price_5m - 1.0) * 100.0 if price_5m > 0 else 0.0
             ),
-            "range_1m_pct": range_pct(60.0),
-            "range_5m_pct": range_pct(300.0),
+            "range_1m_pct": range_1m,
+            "range_5m_pct": range_5m,
         }
 
     @staticmethod
