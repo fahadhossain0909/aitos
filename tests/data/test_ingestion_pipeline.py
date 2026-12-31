@@ -95,7 +95,7 @@ def test_existing_partition_skips_raw_download(tmp_path: Path):
 
 
 def test_live_kline_and_orderbook_subscriptions_keep_anchor_separate_from_candidates():
-    from aitos.data.ingestion import DataIngestionService, LIVE_KLINE_SYMBOLS
+    from aitos.data.ingestion import LIVE_KLINE_SYMBOLS, DataIngestionService
 
     class Runtime:
         def __init__(self):
