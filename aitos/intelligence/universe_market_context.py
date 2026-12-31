@@ -219,7 +219,8 @@ class UniverseMarketContext:
             self._memory[symbol] = row
             self._memory.move_to_end(symbol)
             while len(self._memory) > self.max_symbols:
-                self._memory.popitem(last=False)
+                evicted_symbol, _evicted_row = self._memory.popitem(last=False)
+                self._price_history.pop(evicted_symbol, None)
             if self.redis is not None:
                 self._pending[symbol] = row
                 while len(self._pending) > self._max_pending_fields:
@@ -380,6 +381,17 @@ class UniverseMarketContext:
         return {
             **self.metrics,
             "memory_symbols": len(self._memory),
+            "price_history_symbols": len(self._price_history),
+            "short_term_1m_ready_symbols": sum(
+                len(history) > 1
+                and history[-1][0] - history[0][0] >= 60.0
+                for history in self._price_history.values()
+            ),
+            "short_term_5m_ready_symbols": sum(
+                len(history) > 1
+                and history[-1][0] - history[0][0] >= 300.0
+                for history in self._price_history.values()
+            ),
             "pending_fields": len(self._pending),
             "flush_interval_seconds": self._flush_interval,
             "batch_normalization_executor": (
