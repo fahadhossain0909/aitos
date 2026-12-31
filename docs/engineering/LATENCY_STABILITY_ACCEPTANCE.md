@@ -52,6 +52,14 @@ not restart containers or mutate trading state.
 - Container CPU, memory, restart count, health state, and OOM state.
 - Host per-core CPU utilization to identify a saturated core hidden by average
   host utilization.
+- AITOS container per-thread CPU deltas, including the busiest thread/process
+  and its last observed CPU. Thread CPU percentages are measured from per-thread
+  CPU-time deltas; the last observed CPU is a locator, not a per-core time
+  distribution. This separates a saturated event-loop thread from idle scanner
+  worker capacity.
+- Expected REST polling for Open Interest and instrument metadata must not mark
+  the auxiliary Gateway degraded; REST recovery for live trade/book channels
+  remains visible as a fallback.
 - Stream drops, persistence drops, handler failures, DLQ growth, and unread
   trimming.
 
@@ -66,8 +74,9 @@ not restart containers or mutate trading state.
 - Persistence queue depth must not show sustained growth.
 - A container must not grow by more than 25% and 256 MiB between the first and
   last five-minute windows.
-- Missing metrics or incomplete sample windows are a failed acceptance, not a
-  pass.
+- Missing scanner-stage, durable-inbox-stage, CPU-execution, or container
+  per-thread telemetry, and incomplete sample windows, are failed acceptance,
+  not a pass. Any degraded Gateway state is also a failed acceptance.
 
 These guardrails are operational gates, not a claim that every latency path has
 the same target. Scanner and persistence latencies are tracked for regression

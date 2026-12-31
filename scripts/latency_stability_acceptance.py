@@ -153,7 +153,7 @@ def _thread_cpu_percent(
     if elapsed_seconds <= 0:
         return {}, []
     ticks_per_second = float(os.sysconf("SC_CLK_TCK"))
-    by_core: dict[str, float] = {}
+    by_last_cpu: dict[str, float] = {}
     top: list[dict[str, Any]] = []
     for identity, (ticks, processor, name) in current.items():
         old = previous.get(identity)
@@ -163,21 +163,21 @@ def _thread_cpu_percent(
         cpu_percent = delta / ticks_per_second / elapsed_seconds * 100.0
         if cpu_percent <= 0.01:
             continue
-        core = f"cpu{processor}"
-        by_core[core] = by_core.get(core, 0.0) + cpu_percent
+        last_cpu = f"cpu{processor}"
+        by_last_cpu[last_cpu] = by_last_cpu.get(last_cpu, 0.0) + cpu_percent
         pid, tid = identity.split(":", 1)
         top.append(
             {
                 "pid": int(pid),
                 "tid": int(tid),
-                "cpu": core,
+                "last_cpu": last_cpu,
                 "name": name,
                 "cpu_percent": round(cpu_percent, 2),
             }
         )
     top.sort(key=lambda item: item["cpu_percent"], reverse=True)
     return (
-        {core: round(value, 2) for core, value in sorted(by_core.items())},
+        {cpu: round(value, 2) for cpu, value in sorted(by_last_cpu.items())},
         top[:12],
     )
 
@@ -448,9 +448,9 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
         "scanner_stage_p95_max_ms": (
             max(scanner_stage_p95_values) if scanner_stage_p95_values else None
         ),
-        "scanner_cpu_inline_calls": _number(scanner_cpu_counts.get("inline_calls")),
+        "scanner_cpu_inline_calls": _number(scanner_cpu_counts.get("inline_calls", 0)),
         "scanner_cpu_process_pool_completed": _number(
-            scanner_cpu_counts.get("process_pool_completed")
+            scanner_cpu_counts.get("process_pool_completed", 0)
         ),
         "scanner_cpu_inline_compute_p95_ms": _number(
             _dig(scanner_cpu_timings, "inline_compute_ms", "p95_ms")
@@ -599,7 +599,7 @@ def collect_sample(
         "phase": phase,
         "health_http_code": 0,
         "host_cpu_by_core_percent": _cpu_percent(previous_cpu, cpu_now),
-        "app_thread_cpu_by_core_percent": thread_cpu_by_core,
+        "app_thread_cpu_by_last_cpu_percent": thread_cpu_by_core,
         "app_thread_cpu_top": thread_cpu_top,
         "containers": {},
     }
@@ -676,17 +676,32 @@ def evaluate_samples(
         for key in (
             "event_loop_p95_ms",
             "scanner_symbol_p95_ms",
+            "scanner_stage_p95_max_ms",
+            "scanner_cpu_inline_calls",
+            "scanner_cpu_process_pool_completed",
             "persistence_queue_depth",
             "persistence_batch_write_p95_ms",
             "persistence_batch_fill_wait_p95_ms",
             "persistence_durable_completion_p95_ms",
             "persistence_repository_insert_p95_ms",
+            "persistence_inbox_registration_p95_ms",
+            "persistence_inbox_batch_freeze_p95_ms",
+            "persistence_inbox_claim_p95_ms",
+            "persistence_inbox_projection_p95_ms",
+            "persistence_inbox_completion_p95_ms",
             "gateway_publisher_p95_ms",
+            "gateway_degraded",
+            "app_thread_cpu_by_last_cpu_percent",
             "gateway_queue_wait_p95_ms",
             "clickhouse_table_write_p95_ms",
         ):
             if sample.get(key) is None:
                 failures.append(f"required metric {key} was missing at {stamp}")
+        if sample.get("gateway_degraded") is True:
+            failures.append(
+                "gateway was degraded "
+                f"({sample.get('gateway_last_error_stage')}) at {stamp}"
+            )
         if sample.get("container_error"):
             failures.append(f"container telemetry failed at {stamp}")
         if sample.get("redis_error"):
@@ -833,13 +848,6 @@ def evaluate_samples(
                 f"overall health status was {sample.get('health_status')} "
                 f"at {sample.get('sampled_at_utc')}"
             )
-        if sample.get("gateway_degraded") is True:
-            warnings.append(
-                "gateway reported degraded state "
-                f"({sample.get('gateway_last_error_stage')}) "
-                f"at {sample.get('sampled_at_utc')}"
-            )
-
     return {
         "passed": not failures,
         "failure_count": len(failures),
@@ -914,8 +922,8 @@ def evaluate_samples(
         "host_cpu_by_core_last_sample": (
             samples[-1].get("host_cpu_by_core_percent", {}) if samples else {}
         ),
-        "app_thread_cpu_by_core_last_sample": (
-            samples[-1].get("app_thread_cpu_by_core_percent", {}) if samples else {}
+        "app_thread_cpu_by_last_cpu_last_sample": (
+            samples[-1].get("app_thread_cpu_by_last_cpu_percent", {}) if samples else {}
         ),
         "app_thread_cpu_top_last_sample": (
             samples[-1].get("app_thread_cpu_top", []) if samples else []

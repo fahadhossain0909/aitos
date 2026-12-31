@@ -33,10 +33,17 @@ def _sample(phase, index, *, event_loop_p95=40.0, dropped=0, memory=1024**3):
             }
         },
         "scanner_stage_p95_max_ms": 20.0,
+        "scanner_cpu_inline_calls": 10.0,
+        "scanner_cpu_process_pool_completed": 0.0,
         "persistence_batch_write_p95_ms": 120.0,
         "persistence_batch_fill_wait_p95_ms": 50.0,
         "persistence_durable_completion_p95_ms": 80.0,
         "persistence_repository_insert_p95_ms": 60.0,
+        "persistence_inbox_registration_p95_ms": 10.0,
+        "persistence_inbox_batch_freeze_p95_ms": 10.0,
+        "persistence_inbox_claim_p95_ms": 10.0,
+        "persistence_inbox_projection_p95_ms": 10.0,
+        "persistence_inbox_completion_p95_ms": 10.0,
         "persistence_queue_depth": 0.0,
         "gateway_publisher_p95_ms": 50.0,
         "gateway_queue_wait_p95_ms": 5.0,
@@ -44,6 +51,16 @@ def _sample(phase, index, *, event_loop_p95=40.0, dropped=0, memory=1024**3):
         "clickhouse_pending_rows": 0.0,
         "gateway_degraded": False,
         "gateway_last_error_stage": None,
+        "app_thread_cpu_by_last_cpu_percent": {"cpu0": 50.0},
+        "app_thread_cpu_top": [
+            {
+                "pid": 1,
+                "tid": 1,
+                "last_cpu": "cpu0",
+                "name": "python3",
+                "cpu_percent": 50.0,
+            }
+        ],
         "gateway_publish_errors": 0,
         "gateway_dropped_events": 0,
         "gateway_freshness_drops": 0,
@@ -223,6 +240,29 @@ def test_gateway_publish_error_counter_increase_fails():
     report = evaluate_samples(samples)
     assert report["passed"] is False
     assert any("gateway_publish_errors" in item for item in report["failures"])
+
+
+def test_gateway_degraded_state_fails_even_without_counter_delta():
+    samples = _stable_samples()
+    samples[-1]["gateway_degraded"] = True
+    samples[-1]["gateway_last_error_stage"] = "rest_fallback"
+
+    report = evaluate_samples(samples)
+    assert report["passed"] is False
+    assert any(
+        "gateway was degraded (rest_fallback)" in item for item in report["failures"]
+    )
+
+
+def test_missing_scanner_stage_metrics_fail_acceptance():
+    samples = _stable_samples()
+    samples[-1]["scanner_stage_p95_max_ms"] = None
+
+    report = evaluate_samples(samples)
+    assert report["passed"] is False
+    assert any(
+        "scanner_stage_p95_max_ms was missing" in item for item in report["failures"]
+    )
 
 
 def test_container_restart_fails():
