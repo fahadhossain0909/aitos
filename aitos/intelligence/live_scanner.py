@@ -85,6 +85,7 @@ class LiveMarketSnapshot:
 @dataclass
 class LiveSymbolCache:
     version: int = 0
+    immutable_snapshot: LiveMarketSnapshot | None = None
     trades: deque = field(default_factory=deque)
     last_trade_at: datetime | None = None
     last_book_at: datetime | None = None
@@ -175,6 +176,9 @@ class LiveScannerCache:
         state = self._state.get(normalized)
         if state is None:
             return None
+        cached = state.immutable_snapshot
+        if cached is not None and cached.version == state.version:
+            return cached
         flow = (
             state.order_flow.snapshot()
             if getattr(state, "order_flow", None) is not None
@@ -184,7 +188,7 @@ class LiveScannerCache:
         # canonical cache. Rebuilding the same recursive immutable copies for
         # every scanner pass used to consume the event-loop thread under load.
         order_book = state.order_book
-        return LiveMarketSnapshot(
+        snapshot = LiveMarketSnapshot(
             symbol=normalized,
             version=state.version,
             trades=tuple(state.trades),
@@ -198,10 +202,14 @@ class LiveScannerCache:
             last_book_trace_id=state.last_book_trace_id,
             last_trade_event_id=state.last_trade_event_id,
             last_book_event_id=state.last_book_event_id,
-            depth_event_history=tuple(state.depth_event_history),
+            depth_event_history=tuple(
+                freeze_value(event) for event in state.depth_event_history
+            ),
             awaiting_book_recovery=bool(state.awaiting_book_recovery),
             book_sequence_gaps=int(state.book_sequence_gaps),
         )
+        state.immutable_snapshot = snapshot
+        return snapshot
 
     def _source_age_seconds(
         self, timestamp: datetime | None, now: datetime | None = None
@@ -559,7 +567,10 @@ class LiveScannerCache:
             if depth_sequence_gap:
                 event_payload["sequence_gap"] = True
             depth_event = state.trade_depth_matcher.add_depth_event(event_payload)
-            state.depth_event_history.append(freeze_value(depth_event))
+            # The matcher must retain a mutable record while later trades are
+            # attributed. Immutable scanner snapshots are frozen on demand and
+            # cached by the live-state version.
+            state.depth_event_history.append(depth_event)
         state.last_book_at = received_at
         state.last_book_source_at = book.timestamp
         state.last_book_received_at = received_at
@@ -766,7 +777,10 @@ class LiveScannerCache:
             if depth_sequence_gap:
                 event_payload["sequence_gap"] = True
             depth_event = state.trade_depth_matcher.add_depth_event(event_payload)
-            state.depth_event_history.append(freeze_value(depth_event))
+            # The matcher must retain a mutable record while later trades are
+            # attributed. Immutable scanner snapshots are frozen on demand and
+            # cached by the live-state version.
+            state.depth_event_history.append(depth_event)
         state.last_book_at = received_at
         state.last_book_source_at = event.event_time
         state.last_book_received_at = received_at

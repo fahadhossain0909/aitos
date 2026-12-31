@@ -124,10 +124,11 @@ per-stage scanner latency; configured pool size is capacity, not utilization.
 - Preload inline CPU-kernel dependencies during scanner startup so the first
   live scan does not pay cold-import latency. Keep small kernels inline when
   process serialization costs more than computation.
-- Freeze nested order-book/depth-event structures once at canonical live-state
-  ingestion, then reuse the immutable objects across scanner snapshots. Do not
-  recursively copy unchanged depth history on every scan; preserve detached
-  caller ownership and immutable snapshot guarantees.
+- Freeze detached nested order-book payloads once at canonical live-state
+  ingestion. Cache immutable scanner snapshots by live-state version so an
+  unchanged version is not recursively copied on every scan. Keep the internal
+  trade/depth matcher records mutable until attribution is complete; freeze
+  their detached history only when publishing a new immutable snapshot.
 - Bulk-register each coalesced Redis delivery group in one PostgreSQL transaction.
   Keep the source entry pending until the durable inbox registration, ClickHouse
   projection, and fenced inbox completion all succeed.

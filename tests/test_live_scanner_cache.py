@@ -521,7 +521,7 @@ async def test_immutable_snapshot_detaches_and_freezes_nested_depth_payloads():
     # Immutable nested state is reused across scans instead of deep-copied
     # recursively on the event-loop thread for every snapshot.
     next_snapshot = cache.snapshot_immutable("BTCUSDT")
-    assert next_snapshot is not None
+    assert next_snapshot is snapshot
     assert next_snapshot.order_book is snapshot.order_book
     assert next_snapshot.depth_event_history[0] is snapshot.depth_event_history[0]
 
