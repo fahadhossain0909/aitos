@@ -80,7 +80,11 @@ def _select_deep_symbols(scanner: Any, ranked_top10: list[str]) -> list[str]:
     cooldowns and the reference-symbol anchor.
     """
     ranked = list(dict.fromkeys(ranked_top10))
-    anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
+    # BTC is the stable market-wide reference whenever it is eligible.
+    # A stale/custom configured reference (previously FXSUSDT in staging)
+    # must not monopolise one of only two deep-analysis slots.
+    configured_anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
+    anchor = "BTCUSDT" if "BTCUSDT" in ranked else configured_anchor
     rotation = getattr(scanner, "_candidate_rotation", None)
     fingerprints = getattr(scanner, "_lightweight_fingerprints", {})
     pool = [symbol for symbol in ranked if symbol != anchor]
@@ -108,8 +112,13 @@ def _select_deep_symbols(scanner: Any, ranked_top10: list[str]) -> list[str]:
         scanner._aitos_deep_rotation_cursor = (last_index + 1) % len(pool)
         scanner._aitos_deep_rotation_last_symbol = pool[last_index]
     else:
-        scanner._aitos_deep_rotation_cursor = cursor
+        # Advance even when every challenger is temporarily cooling down.
+        # Otherwise one rejected cohort can pin the cursor indefinitely.
+        scanner._aitos_deep_rotation_cursor = (cursor + 1) % len(pool)
         scanner._aitos_deep_rotation_last_symbol = None
+    scanner._aitos_deep_rotation_cycles = (
+        int(getattr(scanner, "_aitos_deep_rotation_cycles", 0)) + 1
+    )
     return selected[:TOP_2]
 
 

@@ -406,6 +406,12 @@ async def test_lifecycle_rotation_only_on_planned_lifetime_expiry(monkeypatch):
     await wait_state(adapter, "lifecycle_rotation", timeout=5.0)
 
     assert adapter._ws_transport["state"] == "lifecycle_rotation"
+    # State flips immediately before the generator completes its accounting
+    # block; wait for the observable counter instead of racing that increment.
+    for _ in range(20):
+        if adapter._ws_transport.get("lifecycle_rotation_count", 0) == 1:
+            break
+        await asyncio.sleep(0)
     assert adapter._ws_transport["lifecycle_rotation_count"] == 1
 
     task.cancel()

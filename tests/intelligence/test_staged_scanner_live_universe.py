@@ -287,3 +287,53 @@ async def test_full_discovery_universe_ranks_symbols_outside_initial_subscriptio
     assert "S59" in top50
     assert "S49" not in top50
     assert "S59" in scanner._aitos_deep_rotation_pool_symbols
+
+
+@pytest.mark.asyncio
+async def test_btc_is_preferred_as_market_reference_and_fx_xrp_rotate_into_deep_analysis():
+    scanner = Scanner()
+    scanner._symbols = ["BTCUSDT", "XRPUSDT", "FXSUSDT", *[f"S{i}" for i in range(7)]]
+    scanner._reference_symbol = "FXSUSDT"
+
+    class Exchange:
+        async def fetch_klines(self, symbol, *args, **kwargs):
+            return ["anchor-reference"]
+
+    scanner._exchange = Exchange()
+
+    class MarketUniverse:
+        async def snapshot(self):
+            symbols = ["FXSUSDT", "BTCUSDT", "XRPUSDT", *[f"S{i}" for i in range(7)]]
+            return {
+                symbol: {
+                    "last_price": 100.0,
+                    "change_pct_24h": 0.0,
+                    "quote_volume_24h": float(100 - index) * 1e8,
+                    "range_pct_24h": 1.0,
+                    "momentum_1m_pct": 0.1,
+                    "momentum_5m_pct": 0.2,
+                }
+                for index, symbol in enumerate(symbols)
+            }
+
+        @staticmethod
+        def score(row):
+            return row["quote_volume_24h"]
+
+    scanner._aitos_discovery_symbols = list(scanner._symbols)
+    scanner._aitos_universe_market_context = MarketUniverse()
+    stages = []
+
+    async def changed(symbols, stage):
+        stages.append((stage, list(symbols)))
+
+    await install_staged_scan(scanner, changed)
+    for _ in range(9):
+        await scanner.scan_all()
+
+    top2 = [symbols for stage, symbols in stages if stage == "TOP_2"]
+    assert len(top2) == 9
+    assert all(symbols[0] == "BTCUSDT" for symbols in top2)
+    assert {symbols[1] for symbols in top2} == {
+        "FXSUSDT", "XRPUSDT", "S0", "S1", "S2", "S3", "S4", "S5", "S6"
+    }
