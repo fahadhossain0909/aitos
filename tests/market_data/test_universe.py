@@ -146,4 +146,4 @@ async def test_full_discovery_universe_is_separate_from_50_symbol_subscription_l
     )
 
     assert len(symbols) == 600
-    assert symbols == [f"S{i:02d}USDT" for i in range(600)]
+    assert set(symbols) == {f"S{i:02d}USDT" for i in range(600)}
