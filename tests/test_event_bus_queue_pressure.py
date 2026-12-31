@@ -474,3 +474,39 @@ def test_stream_event_decode_cache_expires_entries(monkeypatch):
 
     assert bus._decoded_event_cache_misses == 2
     assert bus._decoded_event_cache_hits == 0
+
+
+@pytest.mark.asyncio
+async def test_queue_pressure_prioritizes_market_trade_groups():
+    class OrderedRedis(PendingRedis):
+        def __init__(self):
+            super().__init__()
+            self.stream_order = []
+
+        async def xinfo_groups(self, stream):
+            self.stream_order.append(stream)
+            return [{"name": "trade", "lag": 0, "last-delivered-id": "0-0"}]
+
+        async def xpending(self, stream, group):
+            return {"pending": 0}
+
+    redis = OrderedRedis()
+    bus = EventBus(redis)
+    bus._known_topics.update(
+        {
+            "market.ticker.BTCUSDT",
+            "market.book.snapshot.BTCUSDT",
+            "market.kline.BTCUSDT",
+            "market.trade.BTCUSDT",
+        }
+    )
+    bus._subscriptions = [
+        SimpleNamespace(topic_pattern="market.ticker.*", group="trade"),
+        SimpleNamespace(topic_pattern="market.book.*", group="trade"),
+        SimpleNamespace(topic_pattern="market.kline.*", group="trade"),
+        SimpleNamespace(topic_pattern="market.trade.*", group="trade"),
+    ]
+
+    await bus.queue_pressure_snapshot(max_groups=1)
+
+    assert redis.stream_order == ["stream:market.trade.BTCUSDT"]

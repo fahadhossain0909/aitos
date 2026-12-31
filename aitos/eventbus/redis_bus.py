@@ -321,6 +321,7 @@ class EventBus(AITOSModule):
     async def health_check(self) -> HealthStatus:
         start = time.monotonic()
         persistence: dict[str, Any] = {"available": False, "error_type": "NotSampled"}
+        queue_pressure: dict[str, Any] | None = None
         try:
             await asyncio.wait_for(
                 self._redis.ping(), timeout=REDIS_HEALTH_PING_TIMEOUT_SECONDS
@@ -338,6 +339,37 @@ class EventBus(AITOSModule):
                     f"aof={persistence.get('aof_last_write_status')} "
                     f"rdb={persistence.get('rdb_last_bgsave_status')}"
                 )
+            try:
+                queue_pressure = await asyncio.wait_for(
+                    self.queue_pressure_snapshot(max_groups=8), timeout=1.0
+                )
+            except Exception as pressure_exc:
+                logger.debug(
+                    "Redis stream pressure health sample unavailable: %s",
+                    pressure_exc,
+                )
+            if queue_pressure is not None:
+                unread = queue_pressure.get("unread_count")
+                trimmed = int(queue_pressure.get("trimmed_ahead_groups", 0))
+                unread_age = float(
+                    queue_pressure.get("oldest_unread_age_seconds", 0.0)
+                )
+                pending_idle = float(
+                    queue_pressure.get("oldest_pending_idle_seconds", 0.0)
+                )
+                if (
+                    trimmed > 0
+                    or (unread is not None and int(unread) > 2_000)
+                    or unread_age > 10.0
+                    or pending_idle > 30.0
+                ):
+                    status = ModuleStatus.DEGRADED
+                    self._last_error = (
+                        "Redis market-data stream pressure: "
+                        f"unread={unread} trimmed_groups={trimmed} "
+                        f"oldest_unread_s={unread_age:.3f} "
+                        f"oldest_pending_idle_s={pending_idle:.3f}"
+                    )
         except Exception as exc:
             latency_ms = (time.monotonic() - start) * 1000
             status = ModuleStatus.UNHEALTHY
@@ -364,6 +396,7 @@ class EventBus(AITOSModule):
                 "last_error": self._last_error,
                 "health_ping_timeout_seconds": REDIS_HEALTH_PING_TIMEOUT_SECONDS,
                 "redis_persistence": persistence,
+                "queue_pressure": queue_pressure,
                 "trimmed_unread_detected": self._trimmed_unread_detected,
                 "decoded_event_cache": {
                     "size": len(self._decoded_event_cache),
@@ -530,17 +563,29 @@ class EventBus(AITOSModule):
             for topic in self._known_topics:
                 if fnmatch.fnmatch(topic, subscription.topic_pattern):
                     pairs.add((_stream_key(topic), subscription.group))
-                    if len(pairs) >= max_groups:
-                        break
-            if len(pairs) >= max_groups:
-                break
         if not pairs:
             return None
+        priority = {
+            "market.trade": 0,
+            "market.book.snapshot": 1,
+            "market.kline": 2,
+            "market.ticker": 3,
+        }
+
+        def pair_priority(pair: tuple[str, str]) -> tuple[int, str, str]:
+            topic = pair[0].removeprefix("stream:")
+            rank = next(
+                (value for prefix, value in priority.items() if topic.startswith(prefix)),
+                10,
+            )
+            return rank, pair[0], pair[1]
+
+        ordered_pairs = sorted(pairs, key=pair_priority)[:max_groups]
 
         now_ms = int(time.time() * 1000)
         max_age_ms = 0
         observed_groups = 0
-        for stream_key, group in pairs:
+        for stream_key, group in ordered_pairs:
             try:
                 groups = await self._redis.xinfo_groups(stream_key)
                 group_info = next(
