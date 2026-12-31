@@ -350,7 +350,10 @@ def test_runtime_audit_supports_clean_run_container_names_and_optional_services(
 
     assert 'PAPER_CONTAINER="${AITOS_PAPER_CONTAINER:-aitos-paper}"' in script
     assert 'REDIS_CONTAINER="${AITOS_REDIS_CONTAINER:-aitos-redis}"' in script
-    assert 'CLICKHOUSE_CONTAINER="${AITOS_CLICKHOUSE_CONTAINER:-aitos-clickhouse}"' in script
+    assert (
+        'CLICKHOUSE_CONTAINER="${AITOS_CLICKHOUSE_CONTAINER:-aitos-clickhouse}"'
+        in script
+    )
     assert 'NEO4J_CONTAINER="${AITOS_NEO4J_CONTAINER:-aitos-neo4j}"' in script
     assert 'read -r -a REQUIRED_CONTAINERS <<< "$AITOS_REQUIRED_CONTAINERS"' in script
     assert 'docker cp "$PAPER_CONTAINER":/tmp/aitos-cpu-profile.pstats' in script
