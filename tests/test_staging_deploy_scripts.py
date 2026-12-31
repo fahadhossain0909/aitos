@@ -27,7 +27,8 @@ def test_staging_runtime_audit_requires_main_and_worker_cpu_profiles():
     assert "AITOS_SCANNER_CPU_PROFILE_DIR=/tmp/aitos-scanner-cpu-profiles" in deploy
     assert "AITOS_SCANNER_CPU_PROFILE_LIMIT=3" in deploy
     assert "AITOS_CLICKHOUSE_SERVER_LATENCY_DIAGNOSTICS=true" in deploy
-    assert "docker cp aitos-paper:/tmp/aitos-cpu-profile.pstats" in audit
+    assert 'docker cp "$PAPER_CONTAINER":/tmp/aitos-cpu-profile.pstats' in audit
+    assert 'PAPER_CONTAINER="${AITOS_PAPER_CONTAINER:-aitos-paper}"' in audit
     assert "aitos-cpu-profile.pstats.json" in audit
     assert "aitos-runtime-callgraph.json" in audit
     assert "--require-runtime-callgraph" in audit
