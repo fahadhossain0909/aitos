@@ -351,9 +351,7 @@ class EventBus(AITOSModule):
             if queue_pressure is not None:
                 unread = queue_pressure.get("unread_count")
                 trimmed = int(queue_pressure.get("trimmed_ahead_groups", 0))
-                unread_age = float(
-                    queue_pressure.get("oldest_unread_age_seconds", 0.0)
-                )
+                unread_age = float(queue_pressure.get("oldest_unread_age_seconds", 0.0))
                 pending_idle = float(
                     queue_pressure.get("oldest_pending_idle_seconds", 0.0)
                 )
@@ -575,7 +573,11 @@ class EventBus(AITOSModule):
         def pair_priority(pair: tuple[str, str]) -> tuple[int, str, str]:
             topic = pair[0].removeprefix("stream:")
             rank = next(
-                (value for prefix, value in priority.items() if topic.startswith(prefix)),
+                (
+                    value
+                    for prefix, value in priority.items()
+                    if topic.startswith(prefix)
+                ),
                 10,
             )
             return rank, pair[0], pair[1]
