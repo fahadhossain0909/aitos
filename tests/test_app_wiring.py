@@ -819,7 +819,6 @@ async def test_scan_and_trade_cycle_accepts_a_high_confidence_short_candidate(
         symbols=["ETHUSDT"],
         min_score_threshold=0.0,
     )
-    await initialize_all(components)
     tracker = PaperPortfolioTracker(starting_equity_usd=10_000.0)
     component_names = (
         "trend_strength",
@@ -839,7 +838,6 @@ async def test_scan_and_trade_cycle_accepts_a_high_confidence_short_candidate(
         symbol="ETHUSDT",
         direction=TradeSide.SHORT,
         composite_score=95.0,
-        features={"market_regime": "trending"},
         component_scores={name: 10.0 for name in component_names},
         component_availability={name: True for name in component_names},
         signal_stack=[],
@@ -856,6 +854,7 @@ async def test_scan_and_trade_cycle_accepts_a_high_confidence_short_candidate(
 
     monkeypatch.setattr(components.scanner, "iter_candidate_batches", candidate_batches)
     try:
+        await initialize_all(components)
         submitted = await asyncio.wait_for(
             run_scan_and_trade_cycle(components, tracker), timeout=30.0
         )
