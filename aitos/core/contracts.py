@@ -63,11 +63,11 @@ class Event:
 
     def to_wire(self) -> dict[str, Any]:
         """Serialize to a flat dict suitable for Redis Streams (str values)."""
-        import json
+        from aitos.core.json_codec import dumps as json_dumps
 
         return {
             "topic": self.topic,
-            "payload": json.dumps(self.payload, default=str),
+            "payload": json_dumps(self.payload, default=str),
             "event_id": self.event_id,
             "source_module": self.source_module,
             "priority": self.priority.value,
@@ -78,7 +78,7 @@ class Event:
 
     @classmethod
     def from_wire(cls, raw: dict[Any, Any]) -> Event:
-        import json
+        from aitos.core.json_codec import loads as json_loads
 
         def _s(v: Any) -> str:
             return v.decode() if isinstance(v, (bytes, bytearray)) else str(v)
@@ -89,7 +89,7 @@ class Event:
         raw = {_s(k): v for k, v in raw.items()}
 
         payload_raw = raw.get("payload", "{}")
-        payload = json.loads(_s(payload_raw)) if payload_raw else {}
+        payload = json_loads(_s(payload_raw)) if payload_raw else {}
         correlation_id = _s(raw.get("correlation_id", "")) or None
         return cls(
             topic=_s(raw["topic"]),

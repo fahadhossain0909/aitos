@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
-import json
 import os
 import time
 from collections.abc import AsyncIterator, Callable
@@ -15,6 +14,7 @@ from urllib.parse import urlencode
 
 import aiohttp
 
+from aitos.core.json_codec import loads as json_loads
 from aitos.exchange.base import ExchangeAdapter
 from aitos.exchange.connect_raw_dynamic import connect_raw_dynamic
 from aitos.exchange.managed_streams import ManagedOrderBookStream, ManagedStreamSet
@@ -730,7 +730,7 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                                     },
                                 )
                                 first_message = False
-                            envelope = json.loads(raw_message)
+                            envelope = json_loads(raw_message)
                             if direct_stream is not None:
                                 payload, stream_name = envelope, direct_stream
                             else:

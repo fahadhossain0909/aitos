@@ -232,6 +232,124 @@ async def test_postgres_market_and_journal_round_trip():
 
 
 @pytest.mark.asyncio
+async def test_postgres_market_inbox_bulk_registration_and_batch_projection():
+    dsn = os.getenv("AITOS_TEST_POSTGRES_URL")
+    if not dsn:
+        pytest.skip("AITOS_TEST_POSTGRES_URL is not configured")
+
+    token = uuid.uuid4().hex
+    stream_key = f"stream:market.trade.BULK-{token}"
+    group = f"market-inbox-bulk-{token}"
+    market = PostgresMarketDataRepository(dsn)
+    await market.initialize({})
+    deliveries = [
+        {
+            "entry_id": "1-0",
+            "event_id": "bulk-event-1",
+            "payload": {"event_id": "bulk-event-1", "symbol": "BTCUSDT", "price": 100},
+        },
+        {
+            "entry_id": "2-0",
+            "event_id": "bulk-event-2",
+            "payload": {"event_id": "bulk-event-2", "symbol": "ETHUSDT", "price": 200},
+        },
+    ]
+    try:
+        registered = await market.record_market_event_deliveries(
+            stream_key=stream_key,
+            consumer_group=group,
+            deliveries=deliveries,
+        )
+        assert len(registered) == 2
+        assert [item["status"] for item in registered] == ["pending", "pending"]
+        assert [item["duplicate_delivery"] for item in registered] == [False, False]
+
+        retried = await market.record_market_event_deliveries(
+            stream_key=stream_key,
+            consumer_group=group,
+            deliveries=deliveries,
+        )
+        assert [item["entry_id"] for item in retried] == ["1-0", "2-0"]
+        assert [item["duplicate_delivery"] for item in retried] == [False, False]
+
+        duplicate = await market.record_market_event_deliveries(
+            stream_key=stream_key,
+            consumer_group=group,
+            deliveries=[
+                {
+                    "entry_id": "3-0",
+                    "event_id": "bulk-event-1",
+                    "payload": deliveries[0]["payload"],
+                }
+            ],
+        )
+        assert duplicate[0]["duplicate_delivery"] is True
+        assert duplicate[0]["entry_id"] == "1-0"
+
+        with pytest.raises(RuntimeError, match="different payload"):
+            await market.record_market_event_deliveries(
+                stream_key=stream_key,
+                consumer_group=group,
+                deliveries=[
+                    {
+                        "entry_id": "4-0",
+                        "event_id": "bulk-event-1",
+                        "payload": {
+                            "event_id": "bulk-event-1",
+                            "symbol": "BTCUSDT",
+                            "price": 999,
+                        },
+                    }
+                ],
+            )
+
+        batch = await market.create_market_event_batch(
+            stream_key=stream_key,
+            consumer_group=group,
+            entry_ids=["1-0", "2-0"],
+        )
+        assert batch is not None
+        assert batch["expected_count"] == 2
+        claim = await market.claim_market_event_batch(
+            batch_id=batch["batch_id"],
+            lease_owner="bulk-inbox-test",
+            lease_seconds=30,
+        )
+        assert claim is not None
+        assert len(claim["items"]) == 2
+        assert (
+            await market.complete_market_event_batch(
+                batch_id=batch["batch_id"],
+                lease_owner="bulk-inbox-test",
+                lease_fence=claim["lease_fence"],
+            )
+            == 2
+        )
+
+        projected = await market.record_market_event_deliveries(
+            stream_key=stream_key,
+            consumer_group=group,
+            deliveries=deliveries,
+        )
+        assert [item["status"] for item in projected] == ["projected", "projected"]
+    finally:
+        async with market._pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM aitos_market_event_batch_items WHERE stream_key = $1",
+                stream_key,
+            )
+            await conn.execute(
+                "DELETE FROM aitos_market_event_inbox WHERE stream_key = $1",
+                stream_key,
+            )
+            await conn.execute(
+                "DELETE FROM aitos_market_event_batches WHERE stream_key = $1",
+                stream_key,
+            )
+        await market.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeover():
     dsn = os.getenv("AITOS_TEST_POSTGRES_URL")
     if not dsn:

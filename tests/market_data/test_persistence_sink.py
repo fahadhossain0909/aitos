@@ -768,6 +768,111 @@ async def test_durable_inbox_precedes_projection_and_completion_precedes_ack():
         "clickhouse",
         "inbox_projected",
     ]
+    stages = sink.snapshot()["inbox_stage_latency"]
+    assert all(
+        stages[name]["count"] == 1
+        for name in (
+            "registration",
+            "batch_freeze",
+            "claim",
+            "projection",
+            "completion",
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_durable_inbox_bulk_registration_coalesces_before_projection_and_ack():
+    calls = []
+    source_events = [
+        replace(
+            trade_event(203 + index),
+            delivery_context={
+                "stream_key": "aitos:stream:market.trade",
+                "consumer_group": "market-persistence",
+                "entry_id": f"1700000000000-{index + 2}",
+            },
+        )
+        for index in range(2)
+    ]
+
+    class OrderedRepository(FakeRepository):
+        async def save_market_events_versioned(self, events):
+            calls.append("clickhouse")
+            await super().save_market_events_versioned(events)
+
+    class BulkInbox:
+        deliveries = []
+
+        async def record_market_event_deliveries(self, **kwargs):
+            calls.append("inbox_register_bulk")
+            assert kwargs["stream_key"] == "aitos:stream:market.trade"
+            assert kwargs["consumer_group"] == "market-persistence"
+            self.deliveries = kwargs["deliveries"]
+            return [
+                {
+                    "status": "pending",
+                    "entry_id": item["entry_id"],
+                    "batch_id": None,
+                }
+                for item in self.deliveries
+            ]
+
+        async def create_market_event_batch(self, **kwargs):
+            calls.append("batch_freeze")
+            assert kwargs["entry_ids"] == [
+                "1700000000000-2",
+                "1700000000000-3",
+            ]
+            return {"batch_id": "bulk-batch-1"}
+
+        async def claim_market_event_batch(self, **kwargs):
+            calls.append("batch_claim")
+            return {
+                "batch_id": kwargs["batch_id"],
+                "lease_fence": 1,
+                "stream_key": "aitos:stream:market.trade",
+                "consumer_group": "market-persistence",
+                "expected_count": len(self.deliveries),
+                "items": [
+                    {
+                        "entry_id": item["entry_id"],
+                        "event_id": item["event_id"],
+                        "payload": item["payload"],
+                    }
+                    for item in self.deliveries
+                ],
+            }
+
+        async def complete_market_event_batch(self, **kwargs):
+            calls.append("inbox_projected")
+            return len(self.deliveries)
+
+        async def release_market_event_batch(self, **kwargs):
+            return True
+
+    repo = OrderedRepository()
+    sink = make_sink(repo)
+    sink._durable_inbox_repository = BulkInbox()
+    sink._inbox_lease_owner = "bulk-test-worker"
+    worker = asyncio.create_task(sink._worker(0))
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*(sink._persist_before_ack(item) for item in source_events)),
+            timeout=2.0,
+        )
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+    assert calls == [
+        "inbox_register_bulk",
+        "batch_freeze",
+        "batch_claim",
+        "clickhouse",
+        "inbox_projected",
+    ]
+    assert len(repo.versioned_events) == 2
 
 
 @pytest.mark.asyncio

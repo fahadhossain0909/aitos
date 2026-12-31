@@ -435,6 +435,117 @@ class PostgresMarketDataRepository:
             )
         self._last_event_time = occurred_at.isoformat()
 
+    async def record_market_event_deliveries(
+        self,
+        *,
+        stream_key: str,
+        consumer_group: str,
+        deliveries: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Register a coalesced Redis delivery batch in one PostgreSQL transaction.
+
+        Each row is still durable before the worker projects ClickHouse data and
+        before its Redis handler can ACK. Stream-entry identity handles
+        redelivery; event identity suppresses duplicate publications.
+        """
+        self._require_initialized()
+        if not str(stream_key).strip() or not str(consumer_group).strip():
+            raise ValueError("Redis stream and consumer group must be non-empty")
+        if not deliveries:
+            return []
+
+        normalized: list[tuple[str, str, str]] = []
+        entry_ids: list[str] = []
+        event_ids: list[str] = []
+        encoded_payloads: list[str] = []
+        for delivery in deliveries:
+            entry_id = str(delivery.get("entry_id", ""))
+            event_id = str(delivery.get("event_id", ""))
+            payload = delivery.get("payload")
+            if not entry_id.strip() or not event_id.strip():
+                raise ValueError("Redis delivery identity fields must be non-empty")
+            encoded = json.dumps(
+                payload,
+                sort_keys=True,
+                default=str,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+            normalized.append((entry_id, event_id, encoded))
+            entry_ids.append(entry_id)
+            event_ids.append(event_id)
+            encoded_payloads.append(encoded)
+
+        async with self._pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                """
+                INSERT INTO aitos_market_event_inbox
+                    (stream_key, consumer_group, entry_id, event_id, payload)
+                SELECT $1, $2, incoming.entry_id, incoming.event_id,
+                       incoming.payload::jsonb
+                FROM unnest(
+                    $3::text[], $4::text[], $5::text[]
+                ) AS incoming(entry_id, event_id, payload)
+                ON CONFLICT DO NOTHING
+                """,
+                stream_key,
+                consumer_group,
+                entry_ids,
+                event_ids,
+                encoded_payloads,
+            )
+            rows = await conn.fetch(
+                """
+                SELECT stream_key, consumer_group, entry_id, event_id,
+                       payload::text AS payload, status, batch_id, batch_position,
+                       first_seen_at, projected_at
+                FROM aitos_market_event_inbox
+                WHERE stream_key = $1 AND consumer_group = $2
+                  AND (
+                      entry_id = ANY($3::text[])
+                      OR event_id = ANY($4::text[])
+                  )
+                FOR UPDATE
+                """,
+                stream_key,
+                consumer_group,
+                entry_ids,
+                event_ids,
+            )
+            by_entry = {str(row["entry_id"]): row for row in rows}
+            by_event = {str(row["event_id"]): row for row in rows}
+            results: list[dict[str, Any]] = []
+            for entry_id, event_id, encoded in normalized:
+                entry_row = by_entry.get(entry_id)
+                event_row = by_event.get(event_id)
+                if entry_row is not None and entry_row["event_id"] != event_id:
+                    raise RuntimeError(
+                        "Redis stream entry ID was reused for another event"
+                    )
+                if event_row is None:
+                    raise RuntimeError("durable market inbox insert was not observable")
+                if entry_row is not None and str(entry_row["entry_id"]) != str(
+                    event_row["entry_id"]
+                ):
+                    raise RuntimeError(
+                        "Redis delivery identity conflicts with an existing event"
+                    )
+                row = event_row
+                stored_payload = self._decode_payload(row["payload"])
+                stored_encoded = json.dumps(
+                    stored_payload,
+                    sort_keys=True,
+                    default=str,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                )
+                if stored_encoded != encoded:
+                    raise RuntimeError("event_id was reused with a different payload")
+                result = dict(row)
+                result["duplicate_delivery"] = str(row["entry_id"]) != entry_id
+                results.append(result)
+            return results
+
     async def record_market_event_delivery(
         self,
         *,
@@ -444,73 +555,19 @@ class PostgresMarketDataRepository:
         event_id: str,
         payload: dict[str, Any],
     ) -> dict[str, Any]:
-        """Durably register one Redis delivery before acknowledging its source.
-
-        Stream/group/entry identity handles Redis redelivery; event identity
-        suppresses duplicate publications within the same stream/group.
-        Conflicting reuse of either identity fails closed.
-        """
-        self._require_initialized()
-        identity = (stream_key, consumer_group, entry_id, event_id)
-        if any(not str(value).strip() for value in identity):
-            raise ValueError("Redis delivery identity fields must be non-empty")
-        encoded = json.dumps(
-            payload, sort_keys=True, default=str, separators=(",", ":"), allow_nan=False
+        """Compatibility wrapper for a single durable Redis delivery."""
+        results = await self.record_market_event_deliveries(
+            stream_key=stream_key,
+            consumer_group=consumer_group,
+            deliveries=[
+                {
+                    "entry_id": entry_id,
+                    "event_id": event_id,
+                    "payload": payload,
+                }
+            ],
         )
-        async with self._pool.acquire() as conn, conn.transaction():
-            await conn.execute(
-                """
-                INSERT INTO aitos_market_event_inbox
-                    (stream_key, consumer_group, entry_id, event_id, payload)
-                VALUES ($1, $2, $3, $4, $5::jsonb)
-                ON CONFLICT DO NOTHING
-                """,
-                stream_key,
-                consumer_group,
-                entry_id,
-                event_id,
-                encoded,
-            )
-            row = await conn.fetchrow(
-                """
-                SELECT stream_key, consumer_group, entry_id, event_id,
-                       payload::text AS payload, status, batch_id, batch_position,
-                       first_seen_at, projected_at
-                FROM aitos_market_event_inbox
-                WHERE stream_key = $1 AND consumer_group = $2
-                  AND (entry_id = $3 OR event_id = $4)
-                ORDER BY (entry_id = $3) DESC
-                LIMIT 1
-                FOR UPDATE
-                """,
-                stream_key,
-                consumer_group,
-                entry_id,
-                event_id,
-            )
-            if row is None:
-                raise RuntimeError("durable market inbox insert was not observable")
-            if row["entry_id"] == entry_id and row["event_id"] != event_id:
-                raise RuntimeError("Redis stream entry ID was reused for another event")
-            if row["event_id"] != event_id:
-                raise RuntimeError(
-                    "Redis delivery identity conflicts with an existing event"
-                )
-            stored_payload = self._decode_payload(row["payload"])
-            if (
-                json.dumps(
-                    stored_payload,
-                    sort_keys=True,
-                    default=str,
-                    separators=(",", ":"),
-                    allow_nan=False,
-                )
-                != encoded
-            ):
-                raise RuntimeError("event_id was reused with a different payload")
-            result = dict(row)
-            result["duplicate_delivery"] = row["entry_id"] != entry_id
-            return result
+        return results[0]
 
     async def create_market_event_batch(
         self,
@@ -578,34 +635,42 @@ class PostgresMarketDataRepository:
                 consumer_group,
                 len(rows),
             )
-            for ordinal, row in enumerate(rows):
-                entry_id = str(row["entry_id"])
-                await conn.execute(
-                    """
-                    UPDATE aitos_market_event_inbox
-                    SET status = 'batched', batch_id = $4, batch_position = $5,
+            item_rows = await conn.fetch(
+                """
+                WITH requested AS (
+                    SELECT entry_id, (ordinality - 1)::integer AS ordinal
+                    FROM unnest($3::text[]) WITH ORDINALITY
+                         AS requested_entries(entry_id, ordinality)
+                ),
+                updated AS (
+                    UPDATE aitos_market_event_inbox AS inbox
+                    SET status = 'batched',
+                        batch_id = $4,
+                        batch_position = requested.ordinal,
                         updated_at = now()
-                    WHERE stream_key = $1 AND consumer_group = $2
-                      AND entry_id = $3 AND status = 'pending' AND batch_id IS NULL
-                    """,
-                    stream_key,
-                    consumer_group,
-                    entry_id,
-                    batch_id,
-                    ordinal,
+                    FROM requested
+                    WHERE inbox.stream_key = $1
+                      AND inbox.consumer_group = $2
+                      AND inbox.entry_id = requested.entry_id
+                      AND inbox.status = 'pending'
+                      AND inbox.batch_id IS NULL
+                    RETURNING inbox.entry_id, inbox.batch_position
                 )
-                await conn.execute(
-                    """
-                    INSERT INTO aitos_market_event_batch_items
-                        (batch_id, stream_key, consumer_group, entry_id, ordinal)
-                    VALUES ($1, $2, $3, $4, $5)
-                    ON CONFLICT DO NOTHING
-                    """,
-                    batch_id,
-                    stream_key,
-                    consumer_group,
-                    entry_id,
-                    ordinal,
+                INSERT INTO aitos_market_event_batch_items
+                    (batch_id, stream_key, consumer_group, entry_id, ordinal)
+                SELECT $4, $1, $2, updated.entry_id, updated.batch_position
+                FROM updated
+                ON CONFLICT DO NOTHING
+                RETURNING entry_id
+                """,
+                stream_key,
+                consumer_group,
+                entry_ids,
+                batch_id,
+            )
+            if len(item_rows) != len(rows):
+                raise RuntimeError(
+                    "durable market inbox batch membership changed during freeze"
                 )
             return {
                 "batch_id": batch_id,

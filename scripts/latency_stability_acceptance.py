@@ -1,0 +1,686 @@
+#!/usr/bin/env python3
+"""Run a five-minute smoke followed by a thirty-minute latency stability soak."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import statistics
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.request import urlopen
+
+DEFAULT_CONTAINERS = (
+    "aitos-paper-run",
+    "aitos-paper-run-redis",
+    "aitos-paper-run-clickhouse",
+    "aitos-paper-run-neo4j",
+)
+
+
+def _dig(value: Any, *keys: str) -> Any:
+    for key in keys:
+        if not isinstance(value, dict):
+            return None
+        value = value.get(key)
+    return value
+
+
+def _number(value: Any) -> float | None:
+    try:
+        if value is None:
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_size(value: str) -> int | None:
+    units = {
+        "B": 1,
+        "kB": 1000,
+        "KB": 1000,
+        "KiB": 1024,
+        "MB": 1000**2,
+        "MiB": 1024**2,
+        "GB": 1000**3,
+        "GiB": 1024**3,
+        "TB": 1000**4,
+        "TiB": 1024**4,
+    }
+    match = re.match(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([A-Za-z]+)", value)
+    if match is None:
+        return None
+    try:
+        return int(float(match.group(1)) * units[match.group(2)])
+    except (ValueError, KeyError):
+        return None
+
+
+def _read_cpu_counters() -> dict[str, tuple[int, ...]]:
+    result: dict[str, tuple[int, ...]] = {}
+    try:
+        with open("/proc/stat", encoding="ascii") as handle:
+            for line in handle:
+                parts = line.split()
+                if not parts or not parts[0].startswith("cpu"):
+                    continue
+                if parts[0] == "cpu":
+                    continue
+                if not parts[0][3:].isdigit():
+                    continue
+                result[parts[0]] = tuple(int(item) for item in parts[1:])
+    except OSError:
+        return {}
+    return result
+
+
+def _cpu_percent(
+    previous: dict[str, tuple[int, ...]],
+    current: dict[str, tuple[int, ...]],
+) -> dict[str, float]:
+    result: dict[str, float] = {}
+    for cpu, values in current.items():
+        old = previous.get(cpu)
+        if old is None or len(values) < 5 or len(old) < 5:
+            continue
+        total_delta = sum(values) - sum(old)
+        idle_delta = (values[3] + values[4]) - (old[3] + old[4])
+        if total_delta > 0:
+            result[cpu] = round(
+                max(0.0, min(100.0, (total_delta - idle_delta) / total_delta * 100)),
+                2,
+            )
+    return result
+
+
+def _redis_snapshot(container: str) -> dict[str, Any]:
+    info_result = subprocess.run(
+        [
+            "docker",
+            "exec",
+            container,
+            "sh",
+            "-lc",
+            'REDISCLI_AUTH="${REDIS_PASSWORD:-}" redis-cli --raw INFO ALL',
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    info: dict[str, str] = {}
+    for line in info_result.stdout.splitlines():
+        if ":" in line and not line.startswith("#"):
+            key, value = line.split(":", 1)
+            info[key] = value
+
+    slowlog_result = subprocess.run(
+        [
+            "docker",
+            "exec",
+            container,
+            "sh",
+            "-lc",
+            'REDISCLI_AUTH="${REDIS_PASSWORD:-}" redis-cli --json SLOWLOG GET 10',
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    slowlog = json.loads(slowlog_result.stdout or "[]")
+    durations = sorted(
+        float(item[2]) for item in slowlog if isinstance(item, list) and len(item) > 2
+    )
+
+    def command_stat(name: str, field: str) -> float | None:
+        raw = info.get(f"cmdstat_{name}", "")
+        values = dict(part.split("=", 1) for part in raw.split(",") if "=" in part)
+        return _number(values.get(field))
+
+    return {
+        "redis_instantaneous_ops_per_sec": _number(
+            info.get("instantaneous_ops_per_sec")
+        ),
+        "redis_connected_clients": _number(info.get("connected_clients")),
+        "redis_blocked_clients": _number(info.get("blocked_clients")),
+        "redis_used_memory_bytes": _number(info.get("used_memory")),
+        "redis_aof_last_write_status": info.get("aof_last_write_status"),
+        "redis_aof_delayed_fsync": _number(info.get("aof_delayed_fsync")),
+        "redis_aof_pending_bio_fsync": _number(info.get("aof_pending_bio_fsync")),
+        "redis_xadd_usec_per_call": command_stat("xadd", "usec_per_call"),
+        "redis_xreadgroup_usec_per_call": command_stat("xreadgroup", "usec_per_call"),
+        "redis_eval_usec_per_call": command_stat("eval", "usec_per_call"),
+        "redis_slowlog_count": len(durations),
+        "redis_slowlog_max_duration_us": max(durations) if durations else None,
+        "redis_slowlog_p95_duration_us": (
+            durations[min(len(durations) - 1, int((len(durations) - 1) * 0.95))]
+            if durations
+            else None
+        ),
+    }
+
+
+def _container_snapshot(names: tuple[str, ...]) -> dict[str, dict[str, Any]]:
+    inspected = subprocess.run(
+        ["docker", "inspect", *names],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    rows = json.loads(inspected.stdout)
+    stats = subprocess.run(
+        ["docker", "stats", "--no-stream", "--format", "{{json .}}", *names],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    stats_by_name: dict[str, dict[str, Any]] = {}
+    for line in stats.stdout.splitlines():
+        if line.strip():
+            item = json.loads(line)
+            stats_by_name[item.get("Name", "")] = item
+
+    result: dict[str, dict[str, Any]] = {}
+    for item in rows:
+        name = item.get("Name", "").lstrip("/")
+        state = item.get("State", {})
+        health = state.get("Health") or {}
+        stat = stats_by_name.get(name, {})
+        result[name] = {
+            "status": state.get("Status"),
+            "health": health.get("Status", "none"),
+            "restarts": item.get("RestartCount", 0),
+            "oom": bool(state.get("OOMKilled", False)),
+            "cpu_percent": _number(str(stat.get("CPUPerc", "0")).rstrip("%")),
+            "memory_bytes": _parse_size(str(stat.get("MemUsage", "")).split("/")[0]),
+        }
+    return result
+
+
+def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
+    modules = {
+        item.get("module_id"): item.get("details", {})
+        for item in data.get("modules", [])
+        if isinstance(item, dict)
+    }
+    event_bus = modules.get("event-bus", {})
+    ingestion = modules.get("data-ingestion-service", {})
+    scanner = modules.get("opportunity-scanner", {}).get("scan_runtime", {})
+    persistence = ingestion.get("canonical_persistence", {})
+    runtime = event_bus.get("runtime_contention", {})
+    event_loop = runtime.get("event_loop", {})
+    consumer = event_bus.get("consumer", {})
+    publisher = event_bus.get("publisher", {})
+    decoded_cache = event_bus.get("decoded_event_cache", {})
+    market_publish = event_bus.get("market_publish_latency", {})
+    batch_write = persistence.get("batch_write", {})
+    queue_wait = persistence.get("queue_wait", {})
+    scanner_cpu = scanner.get("cpu_allocation", {})
+
+    return {
+        "health_status": data.get("status"),
+        "startup_ready": data.get("startup_ready"),
+        "snapshot_age_seconds": data.get("snapshot_age_seconds"),
+        "event_loop_p50_ms": _number(event_loop.get("p50_ms")),
+        "event_loop_p95_ms": _number(event_loop.get("p95_ms")),
+        "event_loop_p99_ms": _number(event_loop.get("p99_ms")),
+        "event_loop_max_ms": _number(event_loop.get("max_ms")),
+        "event_loop_over_100ms": _number(event_loop.get("over_100ms")),
+        "consumer_read_p95_ms": _number(
+            _dig(consumer, "read_latency", "p95_ms")
+            or _dig(consumer, "read_latency", "p95")
+        ),
+        "consumer_handler_p95_ms": _number(
+            _dig(consumer, "handler_latency", "p95_ms")
+            or _dig(consumer, "handler_latency", "p95")
+        ),
+        "consumer_ack_p95_ms": _number(
+            _dig(consumer, "ack_latency", "p95_ms")
+            or _dig(consumer, "ack_latency", "p95")
+        ),
+        "consumer_semaphore_wait_p95_ms": _number(
+            _dig(consumer, "semaphore_wait", "p95_ms")
+            or _dig(consumer, "semaphore_wait", "p95")
+        ),
+        "publisher_p95_ms": _number(
+            _dig(publisher, "total_latency", "p95_ms")
+            or _dig(publisher, "total_latency", "p95")
+        ),
+        "publisher_redis_execute_p95_ms": _number(
+            _dig(publisher, "redis_execute_latency", "p95_ms")
+            or _dig(publisher, "redis_execute_latency", "p95")
+        ),
+        "decoded_cache_hits": _number(decoded_cache.get("hits")),
+        "decoded_cache_misses": _number(decoded_cache.get("misses")),
+        "decoded_cache_size": _number(decoded_cache.get("size")),
+        "decoded_cache_hit_ratio_pct": (
+            round(
+                float(decoded_cache.get("hits", 0))
+                / max(
+                    1.0,
+                    float(decoded_cache.get("hits", 0))
+                    + float(decoded_cache.get("misses", 0)),
+                )
+                * 100.0,
+                2,
+            )
+            if decoded_cache.get("hits") is not None
+            and decoded_cache.get("misses") is not None
+            else None
+        ),
+        "decode_latency_p95_ms": _number(
+            _dig(decoded_cache, "decode_latency", "p95_ms")
+            or _dig(decoded_cache, "decode_latency", "p95")
+        ),
+        "handler_copy_p95_ms": _number(
+            _dig(decoded_cache, "handler_copy_latency", "p95_ms")
+            or _dig(decoded_cache, "handler_copy_latency", "p95")
+        ),
+        "market_publish_avg_ms": _number(market_publish.get("avg_ms")),
+        "market_publish_max_ms": _number(market_publish.get("max_ms")),
+        "scanner_symbol_p95_ms": _number(_dig(scanner, "symbol_execution", "p95_ms")),
+        "scanner_batch_p95_ms": _number(_dig(scanner, "batch_execution", "p95_ms")),
+        "scanner_timeouts": _number(scanner.get("timeouts")),
+        "scanner_workers": _number(
+            scanner_cpu.get("worker_pool_size", scanner_cpu.get("scanner_workers"))
+        ),
+        "persistence_queue_depth": _number(persistence.get("queue_depth")),
+        "persistence_queue_capacity": _number(persistence.get("queue_capacity")),
+        "persistence_batch_size_min": _number(
+            _dig(persistence, "batch_size_observed", "min")
+        ),
+        "persistence_batch_size_max": _number(
+            _dig(persistence, "batch_size_observed", "max")
+        ),
+        "persistence_workers_configured": _number(
+            persistence.get("workers_configured")
+        ),
+        "persistence_workers_running": _number(persistence.get("workers_running")),
+        "persistence_batch_write_p95_ms": _number(batch_write.get("p95_ms")),
+        "persistence_batch_write_p99_ms": _number(batch_write.get("p99_ms")),
+        "persistence_queue_wait_p95_ms": _number(queue_wait.get("p95_ms")),
+        "inbox_registration_p95_ms": _number(
+            _dig(persistence, "inbox_stage_latency", "registration", "p95_ms")
+        ),
+        "inbox_batch_freeze_p95_ms": _number(
+            _dig(persistence, "inbox_stage_latency", "batch_freeze", "p95_ms")
+        ),
+        "inbox_claim_p95_ms": _number(
+            _dig(persistence, "inbox_stage_latency", "claim", "p95_ms")
+        ),
+        "inbox_projection_p95_ms": _number(
+            _dig(persistence, "inbox_stage_latency", "projection", "p95_ms")
+        ),
+        "inbox_completion_p95_ms": _number(
+            _dig(persistence, "inbox_stage_latency", "completion", "p95_ms")
+        ),
+        "persistence_errors": _number(persistence.get("errors")),
+        "trade_stream_dropped": _number(ingestion.get("trade_stream_dropped")),
+        "trade_persistence_dropped": _number(
+            ingestion.get("trade_persistence_dropped")
+        ),
+        "event_bus_handler_failures": _number(event_bus.get("handler_failures")),
+        "event_bus_dlq_events": _number(event_bus.get("dlq_events")),
+        "event_bus_trimmed_unread": _number(event_bus.get("trimmed_unread_detected")),
+    }
+
+
+def collect_sample(
+    phase: str,
+    health_url: str,
+    containers: tuple[str, ...],
+    previous_cpu: dict[str, tuple[int, ...]],
+) -> tuple[dict[str, Any], dict[str, tuple[int, ...]]]:
+    sampled_at = datetime.now(timezone.utc).isoformat()
+    cpu_now = _read_cpu_counters()
+    sample: dict[str, Any] = {
+        "sampled_at_utc": sampled_at,
+        "phase": phase,
+        "health_http_code": 0,
+        "host_cpu_by_core_percent": _cpu_percent(previous_cpu, cpu_now),
+        "containers": {},
+    }
+    try:
+        with urlopen(health_url, timeout=10) as response:
+            sample["health_http_code"] = response.status
+            data = json.loads(response.read())
+        sample.update(_extract_health(data))
+    except Exception as exc:  # network/JSON failures are recorded as failed samples
+        sample["health_error"] = f"{type(exc).__name__}: {exc}"
+
+    try:
+        sample["containers"] = _container_snapshot(containers)
+    except Exception as exc:
+        sample["container_error"] = f"{type(exc).__name__}: {exc}"
+    redis_container = next(
+        (name for name in containers if "redis" in name.lower()), None
+    )
+    if redis_container is not None:
+        try:
+            sample.update(_redis_snapshot(redis_container))
+        except Exception as exc:
+            sample["redis_error"] = f"{type(exc).__name__}: {exc}"
+    return sample, cpu_now
+
+
+def _median(samples: list[dict[str, Any]], key: str) -> float | None:
+    values = [
+        value for sample in samples if (value := _number(sample.get(key))) is not None
+    ]
+    return statistics.median(values) if values else None
+
+
+def _counter_increased(samples: list[dict[str, Any]], key: str) -> bool:
+    values = [_number(sample.get(key)) for sample in samples]
+    values = [value for value in values if value is not None]
+    return len(values) >= 2 and values[-1] > values[0]
+
+
+def evaluate_samples(
+    samples: list[dict[str, Any]],
+    *,
+    smoke_seconds: int = 300,
+    soak_seconds: int = 1800,
+    interval_seconds: int = 60,
+    require_soak: bool = True,
+) -> dict[str, Any]:
+    smoke = [sample for sample in samples if sample.get("phase") == "smoke"]
+    soak = [sample for sample in samples if sample.get("phase") == "soak"]
+    failures: list[str] = []
+    warnings: list[str] = []
+
+    expected_smoke = max(2, smoke_seconds // interval_seconds)
+    expected_soak = max(2, soak_seconds // interval_seconds)
+    if len(smoke) < expected_smoke:
+        failures.append(
+            f"smoke sample count {len(smoke)} is below expected {expected_smoke}"
+        )
+    if require_soak and len(soak) < expected_soak:
+        failures.append(
+            f"soak sample count {len(soak)} is below expected {expected_soak}"
+        )
+
+    for sample in samples:
+        stamp = sample.get("sampled_at_utc", "unknown")
+        if sample.get("health_http_code") != 200:
+            failures.append(f"health probe failed at {stamp}")
+        if sample.get("startup_ready") is not True:
+            failures.append(f"runtime was not startup-ready at {stamp}")
+        if sample.get("health_status") in ("unhealthy", "failed", "error", "critical"):
+            failures.append(
+                f"overall health was {sample.get('health_status')} at {stamp}"
+            )
+        for key in (
+            "event_loop_p95_ms",
+            "scanner_symbol_p95_ms",
+            "persistence_queue_depth",
+            "persistence_batch_write_p95_ms",
+        ):
+            if sample.get(key) is None:
+                failures.append(f"required metric {key} was missing at {stamp}")
+        if sample.get("container_error"):
+            failures.append(f"container telemetry failed at {stamp}")
+        if sample.get("redis_error"):
+            failures.append(f"Redis telemetry failed at {stamp}")
+        if sample.get("redis_aof_last_write_status") not in (None, "ok"):
+            failures.append(
+                f"Redis AOF write status was {sample.get('redis_aof_last_write_status')} at {stamp}"
+            )
+        for name, state in sample.get("containers", {}).items():
+            if state.get("status") != "running":
+                failures.append(f"{name} was not running at {stamp}")
+            if state.get("health") == "unhealthy":
+                failures.append(f"{name} was unhealthy at {stamp}")
+            if state.get("oom"):
+                failures.append(f"{name} was OOM-killed at {stamp}")
+            if state.get("cpu_percent") is None or state.get("memory_bytes") is None:
+                failures.append(f"{name} resource metrics were missing at {stamp}")
+
+    if samples:
+        initial = samples[0].get("containers", {})
+        final = samples[-1].get("containers", {})
+        for name, state in initial.items():
+            if name in final and final[name].get("restarts") != state.get("restarts"):
+                failures.append(f"{name} restart count changed during validation")
+
+    for key in (
+        "trade_stream_dropped",
+        "trade_persistence_dropped",
+        "event_bus_handler_failures",
+        "event_bus_dlq_events",
+        "event_bus_trimmed_unread",
+        "persistence_errors",
+    ):
+        if _counter_increased(samples, key):
+            failures.append(f"counter increased during validation: {key}")
+
+    event_loop_p95 = _median(soak or smoke, "event_loop_p95_ms")
+    event_loop_p99 = _median(soak or smoke, "event_loop_p99_ms")
+    if event_loop_p95 is None:
+        failures.append("event-loop p95 metric was not reported")
+    elif event_loop_p95 > 100.0:
+        failures.append(
+            f"median event-loop p95 {event_loop_p95:.1f}ms exceeds 100ms target"
+        )
+    if event_loop_p99 is not None and event_loop_p99 > 1500.0:
+        failures.append(
+            f"median event-loop p99 {event_loop_p99:.1f}ms exceeds 1500ms guardrail"
+        )
+
+    if require_soak and len(soak) >= 4:
+        first_window = soak[:5]
+        last_window = soak[-5:]
+        for key, min_increase in (
+            ("event_loop_p95_ms", 20.0),
+            ("publisher_redis_execute_p95_ms", 20.0),
+            ("consumer_handler_p95_ms", 20.0),
+            ("persistence_batch_write_p95_ms", 50.0),
+            ("scanner_symbol_p95_ms", 100.0),
+        ):
+            first = _median(first_window, key)
+            last = _median(last_window, key)
+            if first is not None and last is not None:
+                threshold = max(first * 1.5, first + min_increase)
+                if last > threshold:
+                    failures.append(
+                        f"{key} degraded over time: first-window median "
+                        f"{first:.1f}ms, last-window median {last:.1f}ms"
+                    )
+
+        first_queue = _median(first_window, "persistence_queue_depth")
+        last_queue = _median(last_window, "persistence_queue_depth")
+        if (
+            first_queue is not None
+            and last_queue is not None
+            and last_queue > first_queue + max(10.0, first_queue * 0.5)
+        ):
+            failures.append(
+                f"persistence queue grew over time: {first_queue:.1f} -> {last_queue:.1f}"
+            )
+
+        container_names = set(first_window[0].get("containers", {}))
+        for name in sorted(container_names):
+            first_memory = _median(
+                [
+                    {
+                        "memory": sample.get("containers", {})
+                        .get(name, {})
+                        .get("memory_bytes")
+                    }
+                    for sample in first_window
+                ],
+                "memory",
+            )
+            last_memory = _median(
+                [
+                    {
+                        "memory": sample.get("containers", {})
+                        .get(name, {})
+                        .get("memory_bytes")
+                    }
+                    for sample in last_window
+                ],
+                "memory",
+            )
+            if (
+                first_memory is not None
+                and last_memory is not None
+                and last_memory > first_memory * 1.25
+                and last_memory - first_memory > 256 * 1024 * 1024
+            ):
+                failures.append(
+                    f"{name} memory grew by more than 25% and 256MiB during the soak"
+                )
+
+    for sample in samples:
+        if sample.get("health_status") not in (None, "healthy"):
+            warnings.append(
+                f"overall health status was {sample.get('health_status')} "
+                f"at {sample.get('sampled_at_utc')}"
+            )
+
+    return {
+        "passed": not failures,
+        "failure_count": len(failures),
+        "failures": failures,
+        "warnings": warnings,
+        "sample_count": len(samples),
+        "smoke_samples": len(smoke),
+        "soak_samples": len(soak),
+        "event_loop_p95_median_ms": event_loop_p95,
+        "event_loop_p99_median_ms": event_loop_p99,
+        "scanner_symbol_p95_median_ms": _median(soak or smoke, "scanner_symbol_p95_ms"),
+        "persistence_batch_write_p95_median_ms": _median(
+            soak or smoke, "persistence_batch_write_p95_ms"
+        ),
+        "host_cpu_by_core_last_sample": (
+            samples[-1].get("host_cpu_by_core_percent", {}) if samples else {}
+        ),
+        "redis_ops_per_second_median": _median(
+            soak or smoke, "redis_instantaneous_ops_per_sec"
+        ),
+        "redis_slowlog_max_duration_us": max(
+            (
+                _number(sample.get("redis_slowlog_max_duration_us")) or 0.0
+                for sample in samples
+            ),
+            default=0.0,
+        ),
+    }
+
+
+def run_phase(
+    phase: str,
+    duration_seconds: int,
+    interval_seconds: int,
+    health_url: str,
+    containers: tuple[str, ...],
+    output,
+    samples: list[dict[str, Any]],
+    previous_cpu: dict[str, tuple[int, ...]],
+) -> dict[str, tuple[int, ...]]:
+    deadline = time.monotonic() + duration_seconds
+    while True:
+        sample, previous_cpu = collect_sample(
+            phase, health_url, containers, previous_cpu
+        )
+        samples.append(sample)
+        output.write(json.dumps(sample, sort_keys=True) + "\n")
+        output.flush()
+        print(
+            f"{phase} {sample['sampled_at_utc']} "
+            f"http={sample.get('health_http_code')} "
+            f"event_loop_p95_ms={sample.get('event_loop_p95_ms')} "
+            f"event_loop_p99_ms={sample.get('event_loop_p99_ms')} "
+            f"persistence_p95_ms={sample.get('persistence_batch_write_p95_ms')}",
+            flush=True,
+        )
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(interval_seconds, remaining))
+    return previous_cpu
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--health-url",
+        default="http://127.0.0.1:18092/health",
+    )
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--smoke-seconds", type=int, default=300)
+    parser.add_argument("--soak-seconds", type=int, default=1800)
+    parser.add_argument("--interval-seconds", type=int, default=60)
+    parser.add_argument("--containers", nargs="+", default=list(DEFAULT_CONTAINERS))
+    args = parser.parse_args(argv)
+
+    if min(args.smoke_seconds, args.soak_seconds, args.interval_seconds) <= 0:
+        parser.error("durations and interval must be positive")
+
+    output_path = Path(args.output)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    samples: list[dict[str, Any]] = []
+    previous_cpu = _read_cpu_counters()
+    with output_path.open("w", encoding="utf-8") as output:
+        print(
+            f"Starting {args.smoke_seconds}s smoke followed by "
+            f"{args.soak_seconds}s soak; interval={args.interval_seconds}s; "
+            f"output={output_path}",
+            flush=True,
+        )
+        previous_cpu = run_phase(
+            "smoke",
+            args.smoke_seconds,
+            args.interval_seconds,
+            args.health_url,
+            tuple(args.containers),
+            output,
+            samples,
+            previous_cpu,
+        )
+        smoke_report = evaluate_samples(
+            samples,
+            smoke_seconds=args.smoke_seconds,
+            soak_seconds=args.soak_seconds,
+            interval_seconds=args.interval_seconds,
+            require_soak=False,
+        )
+        if not smoke_report["passed"]:
+            print(json.dumps({"smoke": smoke_report}, indent=2, sort_keys=True))
+            return 1
+
+        run_phase(
+            "soak",
+            args.soak_seconds,
+            args.interval_seconds,
+            args.health_url,
+            tuple(args.containers),
+            output,
+            samples,
+            previous_cpu,
+        )
+
+    report = evaluate_samples(
+        samples,
+        smoke_seconds=args.smoke_seconds,
+        soak_seconds=args.soak_seconds,
+        interval_seconds=args.interval_seconds,
+        require_soak=True,
+    )
+    report["output"] = str(output_path)
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

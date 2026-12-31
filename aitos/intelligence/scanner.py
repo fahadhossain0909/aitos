@@ -654,8 +654,9 @@ class OpportunityScanner(AITOSModule):
         self._last_order_book_sources = {}
         self._last_amt_profile = {}
         self._last_amt_context = {}
-        # Cache only immutable, coherent WebSocket snapshots. REST fallback
-        # inputs are deliberately never cached as live market state.
+        # Cache only candle-derived features: trades and books change on
+        # nearly every scan, while the candle snapshot is stable between closes.
+        # Dynamic order-flow, AMT and footprint features are always recomputed.
         self._feature_bundle_cache: dict[
             str, tuple[tuple[Any, ...], tuple[Any, ...]]
         ] = {}
@@ -854,6 +855,7 @@ class OpportunityScanner(AITOSModule):
                 "entries": len(self._feature_bundle_cache),
                 "hits": self._feature_bundle_cache_hits,
                 "misses": self._feature_bundle_cache_misses,
+                "scope": "stable_candle_features_only",
             },
             # Effective CPU capacity, per-pool worker bounds and cgroup
             # throttling, so scale decisions are observable from /health.
@@ -1547,7 +1549,7 @@ class OpportunityScanner(AITOSModule):
         flow_features_override: Any | None,
         market_source: str,
     ) -> tuple[Any, ...]:
-        """Reuse deterministic features only for an identical live-state snapshot."""
+        """Reuse stable candle features without caching live order-flow state."""
         args = (
             klines,
             trades,
@@ -1564,9 +1566,9 @@ class OpportunityScanner(AITOSModule):
         if market_source != "websocket_live_state":
             return await run_scanner_cpu(compute_scanner_feature_bundle, *args)
 
-        # Content signatures make cache validity independent of scan cadence.
-        # The bounded scanner inputs are small compared with rebuilding AMT,
-        # footprint and order-flow features and serializing them to a process.
+        # Kline-derived indicators are unchanged while the candle snapshot is
+        # unchanged. Avoid rebuilding signatures for every live trade and book
+        # update: those inputs feed the dynamic calculations below, not this cache.
         candle_signature = tuple(
             (
                 candle.open_time,
@@ -1579,92 +1581,40 @@ class OpportunityScanner(AITOSModule):
             )
             for candle in klines
         )
-        trade_signature = tuple(
-            (
-                trade.trade_id,
-                trade.timestamp,
-                trade.price,
-                trade.quantity,
-                getattr(getattr(trade, "side", None), "value", None),
-                getattr(trade, "is_buyer_maker", None),
-            )
-            for trade in trades
-        )
-        book_signature = (
-            getattr(order_book, "last_update_id", None),
-            getattr(order_book, "timestamp", None),
-            tuple(getattr(order_book, "bids", ())),
-            tuple(getattr(order_book, "asks", ())),
-        )
-        flow_signature = (
-            None
-            if flow_features_override is None
-            else tuple(
-                getattr(flow_features_override, name, None)
-                for name in (
-                    "delta",
-                    "cvd",
-                    "buy_ratio",
-                    "aggression",
-                    "vwap",
-                    "bias_score",
-                )
-            )
-        )
-        key_components = (
-            candle_signature,
-            trade_signature,
-            book_signature,
-            flow_signature,
-            tick_size,
-            self._amt_value_area_pct,
-            self._amt_ib_minutes,
-            self._footprint_signal_engine.imbalance_threshold,
-            self._footprint_signal_engine.min_level_volume,
-        )
         lock = self._feature_bundle_locks.setdefault(symbol, asyncio.Lock())
         async with lock:
-            # The previous session profile is a real AMT input. Read it only
-            # after acquiring the symbol lock and include its immutable content
-            # in the cache identity, otherwise an unchanged feed snapshot could
-            # reuse a bundle computed against an older value-area profile.
             previous_profile = self._last_amt_profile.get(symbol)
-            previous_profile_signature = (
-                None
-                if previous_profile is None
-                else (
-                    previous_profile.bins,
-                    previous_profile.poc,
-                    previous_profile.vah,
-                    previous_profile.val,
-                    previous_profile.high,
-                    previous_profile.low,
-                    previous_profile.total_volume,
-                    previous_profile.value_area_volume,
-                    previous_profile.value_area_pct,
-                )
-            )
-            key = (*key_components, previous_profile_signature)
             cached = self._feature_bundle_cache.get(symbol)
-            if cached is not None and cached[0] == key:
-                self._feature_bundle_cache_hits += 1
-                return cached[1]
-            args = (
-                klines,
-                trades,
-                max(100, self._trade_lookback),
-                order_book,
-                previous_profile,
-                tick_size,
-                self._amt_value_area_pct,
-                self._amt_ib_minutes,
-                self._footprint_signal_engine.imbalance_threshold,
-                self._footprint_signal_engine.min_level_volume,
-                flow_features_override,
+            candle_override = (
+                cached[1]
+                if cached is not None and cached[0] == candle_signature
+                else None
             )
-            result = await run_scanner_cpu(compute_scanner_feature_bundle, *args)
-            self._feature_bundle_cache[symbol] = (key, result)
-            self._feature_bundle_cache_misses += 1
+            result = await run_scanner_cpu(
+                compute_scanner_feature_bundle,
+                *args[:4],
+                previous_profile,
+                *args[5:],
+                None,
+                candle_override,
+            )
+            if candle_override is None:
+                # Bundle layout: ATR, volatility, regime, structure, flow,
+                # candle-CVD, AMT, footprint. Cache only the five candle values.
+                candle_features = (
+                    result[0],
+                    result[1],
+                    result[2],
+                    result[3],
+                    result[5],
+                )
+                self._feature_bundle_cache[symbol] = (
+                    candle_signature,
+                    candle_features,
+                )
+                self._feature_bundle_cache_misses += 1
+            else:
+                self._feature_bundle_cache_hits += 1
             return result
 
     async def _scan_symbol_impl(

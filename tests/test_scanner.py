@@ -843,7 +843,7 @@ async def test_scanner_fetches_independent_rest_fallbacks_concurrently(event_bus
 
 
 @pytest.mark.asyncio
-async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
+async def test_feature_bundle_cache_reuses_stable_candles_across_live_state_changes(
     monkeypatch,
 ):
     from types import SimpleNamespace
@@ -859,7 +859,21 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
 
     async def fake_run_scanner_cpu(function, *args):
         calls.append((function, args))
-        return (f"bundle-{len(calls)}",)
+        candle_features = args[-1] if len(args) >= 13 else None
+        if candle_features is None:
+            candle_features = tuple(
+                f"candle-{len(calls)}-{index}" for index in range(5)
+            )
+        return (
+            candle_features[0],
+            candle_features[1],
+            candle_features[2],
+            candle_features[3],
+            f"flow-{len(calls)}",
+            candle_features[4],
+            f"amt-{len(calls)}",
+            f"footprint-{len(calls)}",
+        )
 
     monkeypatch.setattr(scanner_module, "run_scanner_cpu", fake_run_scanner_cpu)
     candle = SimpleNamespace(
@@ -900,8 +914,10 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
     second = await scanner._compute_feature_bundle(
         "BTCUSDT", [candle], [trade], book, 0.01, flow, "websocket_live_state"
     )
-    assert first == second
-    assert len(calls) == 1
+    assert first[:4] == second[:4]
+    assert first[5] == second[5]
+    assert first[4] != second[4]
+    assert len(calls) == 2
 
     changed_trade = SimpleNamespace(
         trade_id=2,
@@ -920,7 +936,7 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
         flow,
         "websocket_live_state",
     )
-    assert len(calls) == 2
+    assert len(calls) == 3
 
     changed_book = SimpleNamespace(
         last_update_id=11,
@@ -955,10 +971,10 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
         flow,
         "websocket_live_state",
     )
-    assert len(calls) == 4
+    assert len(calls) == 5
 
-    # AMT's previous session profile is also a calculation input. Changing it
-    # must invalidate an otherwise identical live market snapshot.
+    # AMT's previous session profile changes dynamic AMT output, but must not
+    # invalidate the independently cached candle-derived indicators.
     from aitos.intelligence.amt.volume_profile import VolumeProfile
 
     scanner._last_amt_profile["BTCUSDT"] = VolumeProfile(
@@ -1001,7 +1017,7 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
         flow,
         "websocket_live_state",
     )
-    assert len(calls) == 6
+    assert len(calls) == 7
 
     # REST recovery data is never promoted into the live snapshot cache.
     await scanner._compute_feature_bundle(
@@ -1010,11 +1026,12 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
     await scanner._compute_feature_bundle(
         "BTCUSDT", [candle], [trade], book, 0.01, flow, "rest_fallback"
     )
-    assert len(calls) == 8
+    assert len(calls) == 9
     assert scanner._scan_runtime_snapshot()["feature_bundle_cache"] == {
         "entries": 1,
-        "hits": 1,
-        "misses": 6,
+        "hits": 5,
+        "misses": 2,
+        "scope": "stable_candle_features_only",
     }
 
 

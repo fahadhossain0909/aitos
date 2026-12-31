@@ -117,6 +117,35 @@ def compute_amt_footprint_features(
     return amt_context, signals
 
 
+def compute_scanner_candle_features(
+    klines: list[Any],
+) -> tuple[Any, Any, Any, Any, float]:
+    """Compute features that change only when the candle snapshot changes."""
+    from aitos.intelligence import indicators
+
+    return (
+        indicators.average_true_range(klines),
+        indicators.atr_percentile(klines),
+        indicators.classify_regime(klines),
+        indicators.analyze_market_structure(klines),
+        indicators.cvd_trend_score(klines),
+    )
+
+
+def compute_scanner_flow_features(
+    trades: list[Any],
+    max_trades: int,
+    flow_features_override: Any | None = None,
+) -> Any:
+    """Compute the trade-dependent order-flow feature without candle work."""
+    if flow_features_override is not None or not trades:
+        return flow_features_override
+
+    from aitos.intelligence.order_flow_engine import OrderFlowEngine
+
+    return OrderFlowEngine(max_trades=max(100, int(max_trades))).replay(trades)
+
+
 def compute_scanner_market_features(
     klines: list[Any],
     trades: list[Any],
@@ -125,30 +154,21 @@ def compute_scanner_market_features(
 ) -> tuple[Any, Any, Any, Any, Any, float]:
     """Compute the scanner's synchronous market-feature bundle off-loop.
 
-    This function is intentionally pure: it receives bounded snapshots and
-    returns immutable feature values. Network I/O, caches, funnel writes and
-    trade/risk decisions remain in the async parent process.
+    Candle-stable indicators and trade-dependent order flow are separate pure
+    kernels. This lets the live scanner reuse unchanged candle features while
+    recalculating the current order-flow state on every scan.
     """
-    from aitos.intelligence import indicators
-    from aitos.intelligence.order_flow_engine import OrderFlowEngine
-
-    atr = indicators.average_true_range(klines)
-    volatility_percentile = indicators.atr_percentile(klines)
-    regime = indicators.classify_regime(klines)
-    market_structure = indicators.analyze_market_structure(klines)
-    flow_features = flow_features_override
-    if flow_features is None and trades:
-        flow_features = OrderFlowEngine(max_trades=max(100, int(max_trades))).replay(
-            trades
-        )
-    candle_cvd = indicators.cvd_trend_score(klines)
+    candle = compute_scanner_candle_features(klines)
+    flow_features = compute_scanner_flow_features(
+        trades, max_trades, flow_features_override
+    )
     return (
-        atr,
-        volatility_percentile,
-        regime,
-        market_structure,
+        candle[0],
+        candle[1],
+        candle[2],
+        candle[3],
         flow_features,
-        candle_cvd,
+        candle[4],
     )
 
 
@@ -165,16 +185,31 @@ def compute_scanner_feature_bundle(
     min_level_volume: float,
     flow_features_override: Any | None = None,
     session_start: Any | None = None,
+    candle_features_override: tuple[Any, Any, Any, Any, float] | None = None,
 ) -> tuple[Any, Any, Any, Any, Any, float, Any, Any]:
-    """Compute all per-symbol CPU features in one process-pool round-trip.
+    """Compute one coherent feature bundle with optional stable-candle reuse.
 
-    The first six values preserve the core market-feature output. AMT/footprint
-    outputs are appended when tick-size and trade inputs exist. This
-    consolidates input serialization and worker scheduling without moving
-    network I/O or mutable scanner state into the worker.
+    The returned tuple keeps the existing eight-value contract. Only the
+    candle-derived features may be reused; live order flow, AMT and footprint
+    are recalculated from the current trade/book snapshot on every scan.
     """
-    core = compute_scanner_market_features(
-        klines, trades, max_trades, flow_features_override
+    candle = (
+        candle_features_override
+        if candle_features_override is not None
+        else compute_scanner_candle_features(klines)
+    )
+    if len(candle) != 5:
+        raise ValueError("candle_features_override must contain five values")
+    flow_features = compute_scanner_flow_features(
+        trades, max_trades, flow_features_override
+    )
+    core = (
+        candle[0],
+        candle[1],
+        candle[2],
+        candle[3],
+        flow_features,
+        candle[4],
     )
     if tick_size is None or not trades:
         return (*core, None, None)

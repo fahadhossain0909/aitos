@@ -87,6 +87,11 @@ class CanonicalMarketDataPersistenceSink:
         self._durable_completion_samples_ms: deque[float] = deque(maxlen=2048)
         self._failed_completion_samples_ms: deque[float] = deque(maxlen=2048)
         self._batch_size_samples: deque[int] = deque(maxlen=2048)
+        self._inbox_register_samples_ms: deque[float] = deque(maxlen=2048)
+        self._inbox_batch_freeze_samples_ms: deque[float] = deque(maxlen=2048)
+        self._inbox_claim_samples_ms: deque[float] = deque(maxlen=2048)
+        self._projection_samples_ms: deque[float] = deque(maxlen=2048)
+        self._inbox_complete_samples_ms: deque[float] = deque(maxlen=2048)
         self._table_write_samples_ms: dict[str, deque[float]] = defaultdict(
             lambda: deque(maxlen=2048)
         )
@@ -279,7 +284,7 @@ class CanonicalMarketDataPersistenceSink:
         return True
 
     async def _persist_before_ack(self, event: MarketEvent) -> None:
-        """Register Redis delivery first; ACK follows ClickHouse and inbox commit."""
+        """Queue the delivery; the worker durably registers and projects it before ACK."""
         if not self._is_persistable_event(event):
             return
         inbox = self._durable_inbox_repository
@@ -287,26 +292,10 @@ class CanonicalMarketDataPersistenceSink:
             context = dict(event.delivery_context or {})
             required = {"stream_key", "consumer_group", "entry_id"}
             if not required.issubset(context):
-                raise RuntimeError(
-                    "Redis delivery identity missing before durable inbox insert"
-                )
-            try:
-                delivery = await inbox.record_market_event_delivery(
-                    stream_key=str(context["stream_key"]),
-                    consumer_group=str(context["consumer_group"]),
-                    entry_id=str(context["entry_id"]),
-                    event_id=str(event.event_id),
-                    payload=market_event_to_wire(event),
-                )
-            except BaseException:
                 self._finalize_book_snapshot(event, persisted=False)
-                raise
-            if delivery.get("status") == "projected":
-                self._finalize_book_snapshot(event, persisted=True)
-                return
-            context["entry_id"] = str(delivery["entry_id"])
-            context["batch_id"] = delivery.get("batch_id")
-            event = replace(event, delivery_context=context)
+                raise RuntimeError(
+                    "Redis delivery identity missing before durable inbox registration"
+                )
         completion = await self._enqueue(event, prevalidated=True)
         if inbox is not None and completion is None:
             raise RuntimeError(
@@ -317,6 +306,8 @@ class CanonicalMarketDataPersistenceSink:
 
             wait_started = time.perf_counter()
             try:
+                # Redis ACK is downstream of this future. The worker commits the
+                # durable inbox row and ClickHouse projection before resolving it.
                 await completion
             finally:
                 record_persistence_wait(time.perf_counter() - wait_started)
@@ -543,10 +534,14 @@ class CanonicalMarketDataPersistenceSink:
         inbox = self._durable_inbox_repository
         claims: list[dict[str, Any]] = []
         if inbox is not None:
-            # Freeze exactly the events already coalesced by this writer worker.
-            # One PostgreSQL batch per Redis stream/group keeps DB round-trips bounded.
+            # Events already carrying a durable batch ID came from a frozen
+            # inbox batch (recovery/retry); do not register them a second time.
+            # Fresh Redis deliveries are bulk-registered once per stream/group.
             grouped: dict[tuple[str, str, str | None], list[MarketEvent]] = defaultdict(
                 list
+            )
+            pending_by_stream_group: dict[tuple[str, str], list[MarketEvent]] = (
+                defaultdict(list)
             )
             for event in events:
                 context = dict(event.delivery_context or {})
@@ -555,13 +550,71 @@ class CanonicalMarketDataPersistenceSink:
                     raise RuntimeError(
                         "durable inbox enabled but event has no Redis delivery identity"
                     )
-                grouped[
-                    (
-                        str(context["stream_key"]),
-                        str(context["consumer_group"]),
-                        str(context["batch_id"]) if context.get("batch_id") else None,
+                stream_key = str(context["stream_key"])
+                consumer_group = str(context["consumer_group"])
+                existing_batch_id = (
+                    str(context["batch_id"]) if context.get("batch_id") else None
+                )
+                if existing_batch_id is not None:
+                    grouped[(stream_key, consumer_group, existing_batch_id)].append(
+                        event
                     )
-                ].append(event)
+                else:
+                    pending_by_stream_group[(stream_key, consumer_group)].append(event)
+
+            for (
+                stream_key,
+                consumer_group,
+            ), batch_events in pending_by_stream_group.items():
+                deliveries = [
+                    {
+                        "entry_id": str(dict(event.delivery_context or {})["entry_id"]),
+                        "event_id": str(event.event_id),
+                        "payload": market_event_to_wire(event),
+                    }
+                    for event in batch_events
+                ]
+                bulk_register = getattr(inbox, "record_market_event_deliveries", None)
+                register_started = time.perf_counter()
+                try:
+                    if callable(bulk_register):
+                        registered = await bulk_register(
+                            stream_key=stream_key,
+                            consumer_group=consumer_group,
+                            deliveries=deliveries,
+                        )
+                    else:
+                        # Compatibility for older repository adapters and test doubles.
+                        registered = []
+                        for delivery in deliveries:
+                            registered.append(
+                                await inbox.record_market_event_delivery(
+                                    stream_key=stream_key,
+                                    consumer_group=consumer_group,
+                                    **delivery,
+                                )
+                            )
+                finally:
+                    self._inbox_register_samples_ms.append(
+                        (time.perf_counter() - register_started) * 1000.0
+                    )
+                if len(registered) != len(batch_events):
+                    raise RuntimeError(
+                        "durable inbox registration returned an incomplete batch"
+                    )
+                for event, delivery in zip(batch_events, registered):
+                    if delivery.get("status") == "projected":
+                        self._finalize_book_snapshot(event, persisted=True)
+                        continue
+                    context = dict(event.delivery_context or {})
+                    context["entry_id"] = str(delivery["entry_id"])
+                    context["batch_id"] = delivery.get("batch_id")
+                    existing_batch_id = (
+                        str(delivery["batch_id"]) if delivery.get("batch_id") else None
+                    )
+                    grouped[(stream_key, consumer_group, existing_batch_id)].append(
+                        replace(event, delivery_context=context)
+                    )
 
             seen_batch_ids: set[str] = set()
             for (
@@ -577,11 +630,17 @@ class CanonicalMarketDataPersistenceSink:
                             for event in batch_events
                         )
                     )
-                    frozen = await inbox.create_market_event_batch(
-                        stream_key=stream_key,
-                        consumer_group=consumer_group,
-                        entry_ids=entry_ids,
-                    )
+                    freeze_started = time.perf_counter()
+                    try:
+                        frozen = await inbox.create_market_event_batch(
+                            stream_key=stream_key,
+                            consumer_group=consumer_group,
+                            entry_ids=entry_ids,
+                        )
+                    finally:
+                        self._inbox_batch_freeze_samples_ms.append(
+                            (time.perf_counter() - freeze_started) * 1000.0
+                        )
                     if frozen is None:
                         raise RuntimeError(
                             "could not freeze exact Redis entries into a durable batch"
@@ -591,11 +650,17 @@ class CanonicalMarketDataPersistenceSink:
                     continue
                 seen_batch_ids.add(batch_id)
                 lease_owner = self._inbox_lease_owner
-                claim = await inbox.claim_market_event_batch(
-                    batch_id=batch_id,
-                    lease_owner=lease_owner,
-                    lease_seconds=120.0,
-                )
+                claim_started = time.perf_counter()
+                try:
+                    claim = await inbox.claim_market_event_batch(
+                        batch_id=batch_id,
+                        lease_owner=lease_owner,
+                        lease_seconds=120.0,
+                    )
+                finally:
+                    self._inbox_claim_samples_ms.append(
+                        (time.perf_counter() - claim_started) * 1000.0
+                    )
                 lease_fence = int(claim["lease_fence"]) if claim is not None else None
                 if claim is None:
                     # Another consumer may already be projecting this fixed batch.
@@ -613,11 +678,17 @@ class CanonicalMarketDataPersistenceSink:
                         )
                         if state == "projected":
                             break
-                        claim = await inbox.claim_market_event_batch(
-                            batch_id=batch_id,
-                            lease_owner=lease_owner,
-                            lease_seconds=120.0,
-                        )
+                        claim_started = time.perf_counter()
+                        try:
+                            claim = await inbox.claim_market_event_batch(
+                                batch_id=batch_id,
+                                lease_owner=lease_owner,
+                                lease_seconds=120.0,
+                            )
+                        finally:
+                            self._inbox_claim_samples_ms.append(
+                                (time.perf_counter() - claim_started) * 1000.0
+                            )
                         lease_fence = (
                             int(claim["lease_fence"]) if claim is not None else None
                         )
@@ -933,14 +1004,26 @@ class CanonicalMarketDataPersistenceSink:
             heartbeat(), name=f"durable-inbox-lease-{batch_id[:12]}"
         )
         try:
-            await self._persist_batch_without_inbox(events)
+            projection_started = time.perf_counter()
+            try:
+                await self._persist_batch_without_inbox(events)
+            finally:
+                self._projection_samples_ms.append(
+                    (time.perf_counter() - projection_started) * 1000.0
+                )
             if lease_lost:
                 raise RuntimeError("durable inbox batch lease renewal was lost")
-            completed = await inbox.complete_market_event_batch(
-                batch_id=batch_id,
-                lease_owner=lease_owner,
-                lease_fence=lease_fence,
-            )
+            completion_started = time.perf_counter()
+            try:
+                completed = await inbox.complete_market_event_batch(
+                    batch_id=batch_id,
+                    lease_owner=lease_owner,
+                    lease_fence=lease_fence,
+                )
+            finally:
+                self._inbox_complete_samples_ms.append(
+                    (time.perf_counter() - completion_started) * 1000.0
+                )
             if int(completed) != int(expected_count):
                 raise RuntimeError("durable inbox projection completion count mismatch")
             return int(completed)
@@ -1119,6 +1202,15 @@ class CanonicalMarketDataPersistenceSink:
             "queue_wait": self._latency_summary(self._queue_wait_samples_ms),
             "batch_fill_wait": self._latency_summary(self._batch_fill_wait_samples_ms),
             "batch_write": self._latency_summary(self._batch_write_samples_ms),
+            "inbox_stage_latency": {
+                "registration": self._latency_summary(self._inbox_register_samples_ms),
+                "batch_freeze": self._latency_summary(
+                    self._inbox_batch_freeze_samples_ms
+                ),
+                "claim": self._latency_summary(self._inbox_claim_samples_ms),
+                "projection": self._latency_summary(self._projection_samples_ms),
+                "completion": self._latency_summary(self._inbox_complete_samples_ms),
+            },
             "durable_completion": self._latency_summary(
                 self._durable_completion_samples_ms
             ),

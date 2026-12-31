@@ -65,6 +65,10 @@ class MarketDataGateway:
         self._queue_wait_samples_ms: deque[float] = deque(maxlen=2048)
         self._batch_fill_samples_ms: deque[float] = deque(maxlen=2048)
         self._publish_retry_batch: deque[MarketEvent] = deque()
+        self._latency_summary_cache_at = 0.0
+        self._latency_summary_cache: dict[str, dict[str, float | int | None]] | None = (
+            None
+        )
 
     def begin_connect(self) -> None:
         self.state = GatewayState.CONNECTING
@@ -621,17 +625,33 @@ class MarketDataGateway:
             "max_ms": round(ordered[-1], 3),
         }
 
+    def _latency_summaries(self) -> dict[str, dict[str, float | int | None]]:
+        """Cache percentile sorting briefly so health snapshots do not sort per call."""
+        now = time.monotonic()
+        cached = self._latency_summary_cache
+        if cached is not None and now - self._latency_summary_cache_at < 1.0:
+            return cached
+        summaries = {
+            "publisher": self._latency_summary(self._publisher_latency_samples_ms),
+            "queue_wait": self._latency_summary(self._queue_wait_samples_ms),
+            "batch_fill": self._latency_summary(self._batch_fill_samples_ms),
+        }
+        self._latency_summary_cache_at = now
+        self._latency_summary_cache = summaries
+        return summaries
+
     def snapshot(self) -> dict[str, object]:
+        summaries = self._latency_summaries()
         snapshot: dict[str, object] = {
             "state": self.state.value,
             "publisher_latency": {
-                **self._latency_summary(self._publisher_latency_samples_ms),
+                **summaries["publisher"],
                 "slow_operations_over_100ms": self._publisher_slow_operations,
                 "slow_threshold_ms": 100.0,
                 "measurement": "one gateway publish call; may contain a multi-event batch",
             },
-            "queue_wait_latency": self._latency_summary(self._queue_wait_samples_ms),
-            "batch_fill_latency": self._latency_summary(self._batch_fill_samples_ms),
+            "queue_wait_latency": dict(summaries["queue_wait"]),
+            "batch_fill_latency": dict(summaries["batch_fill"]),
             "queue_wait_metadata_pending": len(self._queue_enqueued_monotonic),
             "queue": self.queue.snapshot(),
             "publish_retry": {

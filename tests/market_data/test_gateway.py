@@ -144,6 +144,26 @@ async def test_gateway_records_slow_publisher_calls_separately_from_queue_wait()
     assert publisher["measurement"].startswith("one gateway publish call")
 
 
+def test_gateway_snapshot_reuses_latency_summaries_for_one_second(monkeypatch):
+    gateway = MarketDataGateway("binance", "usd_m_futures", lambda _: None)
+    calls = 0
+    original = gateway._latency_summary
+
+    def counted(samples):
+        nonlocal calls
+        calls += 1
+        return original(samples)
+
+    monkeypatch.setattr(gateway, "_latency_summary", counted)
+    gateway.snapshot()
+    gateway.snapshot()
+    assert calls == 3
+
+    gateway._latency_summary_cache_at -= 2.0
+    gateway.snapshot()
+    assert calls == 6
+
+
 @pytest.mark.asyncio
 async def test_gateway_drain_once_returns_false_on_empty_queue() -> None:
     published = []

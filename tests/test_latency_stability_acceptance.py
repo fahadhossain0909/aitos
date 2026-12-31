@@ -1,0 +1,102 @@
+from scripts.latency_stability_acceptance import _parse_size, evaluate_samples
+
+
+CONTAINERS = (
+    "aitos-paper-run",
+    "aitos-paper-run-redis",
+    "aitos-paper-run-clickhouse",
+    "aitos-paper-run-neo4j",
+)
+
+
+def _sample(phase, index, *, event_loop_p95=40.0, dropped=0, memory=1024**3):
+    return {
+        "sampled_at_utc": f"2026-12-31T00:{index:02d}:00+00:00",
+        "phase": phase,
+        "health_http_code": 200,
+        "health_status": "healthy",
+        "startup_ready": True,
+        "event_loop_p95_ms": event_loop_p95,
+        "event_loop_p99_ms": 400.0,
+        "scanner_symbol_p95_ms": 1800.0,
+        "persistence_batch_write_p95_ms": 120.0,
+        "persistence_queue_depth": 0.0,
+        "trade_stream_dropped": dropped,
+        "trade_persistence_dropped": 0,
+        "event_bus_handler_failures": 0,
+        "event_bus_dlq_events": 0,
+        "event_bus_trimmed_unread": 0,
+        "persistence_errors": 0,
+        "containers": {
+            name: {
+                "status": "running",
+                "health": "healthy",
+                "restarts": 0,
+                "oom": False,
+                "memory_bytes": memory,
+                "cpu_percent": 25.0,
+            }
+            for name in CONTAINERS
+        },
+    }
+
+
+def _stable_samples():
+    return [
+        *[_sample("smoke", index) for index in range(5)],
+        *[_sample("soak", index + 5) for index in range(30)],
+    ]
+
+
+def test_parse_docker_memory_sizes():
+    assert _parse_size("1.25GiB / 15.6GiB") == int(1.25 * 1024**3)
+    assert _parse_size("512MiB / 2GiB") == 512 * 1024**2
+    assert _parse_size("1024B / 2GiB") == 1024
+    assert _parse_size("not-a-size") is None
+
+
+def test_stable_smoke_and_soak_pass():
+    report = evaluate_samples(_stable_samples())
+    assert report["passed"] is True
+    assert report["smoke_samples"] == 5
+    assert report["soak_samples"] == 30
+
+
+def test_latency_rising_during_soak_fails_even_when_smoke_passes():
+    samples = _stable_samples()
+    for sample in samples[-5:]:
+        sample["event_loop_p95_ms"] = 90.0
+
+    report = evaluate_samples(samples)
+    assert report["passed"] is False
+    assert any(
+        "event_loop_p95_ms degraded over time" in item for item in report["failures"]
+    )
+
+
+def test_event_loss_counter_increase_fails():
+    samples = _stable_samples()
+    samples[-1]["trade_stream_dropped"] = 1
+
+    report = evaluate_samples(samples)
+    assert report["passed"] is False
+    assert any("trade_stream_dropped" in item for item in report["failures"])
+
+
+def test_container_restart_fails():
+    samples = _stable_samples()
+    samples[-1]["containers"]["aitos-paper-run"]["restarts"] = 1
+
+    report = evaluate_samples(samples)
+    assert report["passed"] is False
+    assert any("restart count changed" in item for item in report["failures"])
+
+
+def test_unbounded_container_memory_growth_fails():
+    samples = _stable_samples()
+    for sample in samples[-5:]:
+        sample["containers"]["aitos-paper-run"]["memory_bytes"] = int(1.5 * 1024**3)
+
+    report = evaluate_samples(samples)
+    assert report["passed"] is False
+    assert any("memory grew" in item for item in report["failures"])
