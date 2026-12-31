@@ -352,9 +352,7 @@ class UniverseMarketContext:
         )
         short_range = float(row.get("range_1m_pct", 0.0))
         volatility = (
-            max(0.0, 10.0 - abs(short_range - 0.25) * 15.0)
-            if short_range > 0
-            else 5.0
+            max(0.0, 10.0 - abs(short_range - 0.25) * 15.0) if short_range > 0 else 5.0
         )
         spread_pct = row.get("spread_pct")
         spread = (

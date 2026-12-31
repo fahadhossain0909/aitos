@@ -110,10 +110,9 @@ def _set_active_scan_stage(stage: str) -> None:
             thread_started = context.get("stage_thread_started_at")
             if thread_started is not None:
                 thread_durations = context.setdefault("stage_thread_cpu_ms", {})
-                thread_durations[previous_stage] = (
-                    thread_durations.get(previous_stage, 0.0)
-                    + max(0.0, (time.thread_time() - float(thread_started)) * 1000.0)
-                )
+                thread_durations[previous_stage] = thread_durations.get(
+                    previous_stage, 0.0
+                ) + max(0.0, (time.thread_time() - float(thread_started)) * 1000.0)
         context["stage"] = stage
         context["stage_started_at"] = now
         context["stage_thread_started_at"] = time.thread_time()
@@ -3913,16 +3912,12 @@ class OpportunityScanner(AITOSModule):
                                 thread_durations = stage_context.setdefault(
                                     "stage_thread_cpu_ms", {}
                                 )
-                                thread_durations[final_stage] = (
-                                    thread_durations.get(final_stage, 0.0)
-                                    + max(
-                                        0.0,
-                                        (
-                                            time.thread_time()
-                                            - float(final_thread_started)
-                                        )
-                                        * 1000.0,
-                                    )
+                                thread_durations[final_stage] = thread_durations.get(
+                                    final_stage, 0.0
+                                ) + max(
+                                    0.0,
+                                    (time.thread_time() - float(final_thread_started))
+                                    * 1000.0,
                                 )
                             for stage_name, cpu_latency_ms in stage_context.get(
                                 "stage_thread_cpu_ms", {}
