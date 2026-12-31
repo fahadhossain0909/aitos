@@ -310,6 +310,13 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
         for value in [_number(summary.get("p95_ms"))]
         if value is not None
     ]
+    scanner_stage_p99_values = [
+        value
+        for stage, summary in scanner_stage_latency.items()
+        if stage != "scanner_start" and isinstance(summary, dict)
+        for value in [_number(summary.get("p99_ms"))]
+        if value is not None
+    ]
     persistence = ingestion.get("canonical_persistence", {})
     batch_fill_wait = persistence.get("batch_fill_wait", {})
     durable_completion = persistence.get("durable_completion", {})
@@ -447,6 +454,9 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
         "scanner_stage_latency": scanner_stage_latency,
         "scanner_stage_p95_max_ms": (
             max(scanner_stage_p95_values) if scanner_stage_p95_values else None
+        ),
+        "scanner_stage_p99_max_ms": (
+            max(scanner_stage_p99_values) if scanner_stage_p99_values else None
         ),
         "scanner_cpu_inline_calls": _number(scanner_cpu_counts.get("inline_calls", 0)),
         "scanner_cpu_process_pool_completed": _number(
@@ -677,6 +687,7 @@ def evaluate_samples(
             "event_loop_p95_ms",
             "scanner_symbol_p95_ms",
             "scanner_stage_p95_max_ms",
+            "scanner_stage_p99_max_ms",
             "scanner_cpu_inline_calls",
             "scanner_cpu_process_pool_completed",
             "persistence_queue_depth",
@@ -691,7 +702,9 @@ def evaluate_samples(
             "persistence_inbox_completion_p95_ms",
             "gateway_publisher_p95_ms",
             "gateway_degraded",
+            "event_loop_max_ms",
             "app_thread_cpu_by_last_cpu_percent",
+            "app_thread_cpu_top",
             "gateway_queue_wait_p95_ms",
             "clickhouse_table_write_p95_ms",
         ):
@@ -730,6 +743,7 @@ def evaluate_samples(
     for key in (
         "trade_stream_dropped",
         "trade_persistence_dropped",
+        "scanner_timeouts",
         "event_bus_handler_failures",
         "event_bus_dlq_events",
         "event_bus_trimmed_unread",
@@ -757,15 +771,29 @@ def evaluate_samples(
         failures.append(
             f"median event-loop p99 {event_loop_p99:.1f}ms exceeds 1500ms guardrail"
         )
+    event_loop_max = _median(soak or smoke, "event_loop_max_ms")
+    if event_loop_max is not None and event_loop_max > 5000.0:
+        failures.append(
+            f"median maximum event-loop lag {event_loop_max:.1f}ms exceeds 5000ms guardrail"
+        )
+    scanner_stage_p99_max = _median(soak or smoke, "scanner_stage_p99_max_ms")
+    if scanner_stage_p99_max is not None and scanner_stage_p99_max > 5000.0:
+        failures.append(
+            f"median scanner stage p99 max {scanner_stage_p99_max:.1f}ms exceeds 5000ms guardrail"
+        )
 
     if require_soak and len(soak) >= 4:
         first_window = soak[:5]
         last_window = soak[-5:]
         for key, min_increase in (
             ("event_loop_p95_ms", 20.0),
+            ("event_loop_p99_ms", 200.0),
+            ("event_loop_max_ms", 1000.0),
+            ("scanner_stage_p99_max_ms", 100.0),
             ("publisher_redis_execute_p95_ms", 20.0),
             ("consumer_handler_p95_ms", 20.0),
             ("persistence_batch_write_p95_ms", 50.0),
+            ("persistence_batch_write_p99_ms", 100.0),
             ("persistence_batch_fill_wait_p95_ms", 20.0),
             ("persistence_durable_completion_p95_ms", 50.0),
             ("persistence_repository_insert_p95_ms", 20.0),
@@ -861,6 +889,9 @@ def evaluate_samples(
         "scanner_symbol_p95_median_ms": _median(soak or smoke, "scanner_symbol_p95_ms"),
         "scanner_stage_p95_max_median_ms": _median(
             soak or smoke, "scanner_stage_p95_max_ms"
+        ),
+        "scanner_stage_p99_max_median_ms": _median(
+            soak or smoke, "scanner_stage_p99_max_ms"
         ),
         "scanner_cpu_inline_calls_last_sample": (
             (soak or smoke)[-1].get("scanner_cpu_inline_calls")

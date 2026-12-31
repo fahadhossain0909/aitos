@@ -31,7 +31,9 @@ not restart containers or mutate trading state.
 
 ## Required observations
 
-- Event-loop lag: p50, p95, p99, max, and count above 100 ms.
+- Event-loop lag: p50, p95, p99, max, and count above 100 ms. A multi-second
+  maximum is a failure even when the median p95 remains healthy; p99 and max
+  must be compared between the first and last five-minute windows.
 - Redis consumer read/handler/ACK latency, publisher Redis execution latency,
   decoded-event cache hit ratio, decode/copy latency, and delivery failures.
 - Redis server ops/sec, connected/blocked clients, XADD/XREADGROUP/EVAL command
@@ -46,9 +48,11 @@ not restart containers or mutate trading state.
   queue wait, batch-write p95/p99, durable-completion p95, per-table repository
   insert p95, durable-inbox registration/batch-freeze/claim/projection/completion
   p95 by stage, worker count, errors, and dropped events.
-- Scanner symbol/batch p95, per-stage p95 (feature bundle,
-  directional/liquidity scoring, multi-timeframe analysis, and depth analysis),
-  timeouts, and effective worker allocation.
+- Scanner symbol/batch p95, per-stage p95/p99 (feature bundle,
+  directional/liquidity scoring, multi-timeframe analysis, terminal rejection
+  persistence, and depth analysis), timeout counts, and effective worker
+  allocation. The generic between-stage p99 is retained to expose uninstrumented
+  synchronous work rather than hiding it.
 - Container CPU, memory, restart count, health state, and OOM state.
 - Host per-core CPU utilization to identify a saturated core hidden by average
   host utilization.
@@ -66,7 +70,9 @@ not restart containers or mutate trading state.
 ## Initial acceptance guardrails
 
 - Median event-loop p95 across the soak must remain below 100 ms.
-- Median event-loop p99 must remain below the 1,500 ms guardrail.
+- Median event-loop p99 must remain below the 1,500 ms guardrail; event-loop
+  maximum lag and scanner-stage p99 maximum must remain below 5,000 ms. No
+  scanner timeout may be added during the soak.
 - No new dropped events, handler failures, DLQ events, unread-stream trimming,
   persistence errors, container restarts, or OOM kills.
 - The median of the final five-minute window must not exceed the first
@@ -96,9 +102,20 @@ per-stage scanner latency; configured pool size is capacity, not utilization.
 
 ## Refactoring policy
 
-- Cache candle-derived scanner features by immutable candle signature.
+- Cache candle-derived scanner features by immutable candle signature and use
+  a timeframe-aware completed-candle cache shared by main-timeframe and
+  multi-timeframe analysis. Do not refetch unchanged completed candles on every
+  scan; refresh at the next completed-candle boundary and preserve stale-data
+  rejection semantics.
 - Recompute trade/order-flow, book-dependent AMT, and footprint features from
   the current live snapshot; never reuse stale dynamic features.
+- Never execute synchronous SQLite, decision-ledger, candidate-outcome, or
+  rejection persistence on the event-loop thread. Offload durable writes and
+  batch related decision records into one transaction without weakening the
+  durability/ACK contract.
+- Preload inline CPU-kernel dependencies during scanner startup so the first
+  live scan does not pay cold-import latency. Keep small kernels inline when
+  process serialization costs more than computation.
 - Bulk-register each coalesced Redis delivery group in one PostgreSQL transaction.
   Keep the source entry pending until the durable inbox registration, ClickHouse
   projection, and fenced inbox completion all succeed.

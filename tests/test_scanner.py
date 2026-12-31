@@ -1,4 +1,6 @@
 import asyncio
+import threading
+import time
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -35,6 +37,66 @@ from aitos.trading.lifecycle import TradeLifecycle
 from tests.test_indicators import make_klines, make_trending_up_klines
 
 NOW = datetime.now(timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_scanner_initialization_warms_inline_cpu_modules(monkeypatch, event_bus):
+    calls = []
+    monkeypatch.setattr(
+        "aitos.intelligence.scanner.warm_scanner_cpu_modules",
+        lambda: calls.append("warmed"),
+    )
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+        tuning=TuningSettings(),
+    )
+    await scanner.initialize({})
+    try:
+        assert calls == ["warmed"]
+    finally:
+        await scanner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_terminal_scan_rejection_persistence_runs_off_event_loop():
+    scanner = object.__new__(OpportunityScanner)
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocking_persistence(_candidate, _reason):
+        started.set()
+        release.wait(timeout=0.5)
+
+    scanner.record_candidate_rejection = blocking_persistence
+    release_timer = threading.Timer(0.3, release.set)
+    release_timer.start()
+    started_at = time.perf_counter()
+    try:
+        task = asyncio.create_task(
+            scanner._record_terminal_scan_rejection(
+                symbol="BTCUSDT",
+                direction=TradeSide.LONG,
+                entry_price=100.0,
+                atr=1.0,
+                regime="TRENDING",
+                score=80.0,
+                reason="mtf_rejected:test",
+            )
+        )
+        await asyncio.sleep(0.05)
+        assert started.is_set()
+        assert not task.done()
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        release.set()
+        await task
+    finally:
+        release.set()
+        release_timer.cancel()
+    assert time.perf_counter() - started_at < 0.2
 
 
 class FakeScannerExchange(ExchangeAdapter):

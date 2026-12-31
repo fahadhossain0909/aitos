@@ -60,6 +60,7 @@ from aitos.intelligence.scanner_cpu import (
     cpu_allocation_snapshot,
     run_scanner_cpu,
     scanner_cpu_execution_snapshot,
+    warm_scanner_cpu_modules,
 )
 from aitos.logging_setup import get_logger
 from aitos.market_data.bus import MarketDataBus
@@ -765,6 +766,9 @@ class OpportunityScanner(AITOSModule):
     async def initialize(self, config: dict[str, Any]) -> None:
         if self._initialized:
             return
+        # Preload inline kernels off-loop: the first scan must not pay import
+        # costs while market-data streams and persistence consumers are live.
+        await asyncio.to_thread(warm_scanner_cpu_modules)
         self._rest_recovery = get_shared_rest_recovery_coordinator()
         await self._exchange.connect()
         await self._live_cache.initialize(direct_market_data=True)
@@ -2118,7 +2122,7 @@ class OpportunityScanner(AITOSModule):
                         reason="mtf_rejected",
                         details={"mtf_reason": mtf_result.decision.reason},
                     )
-                    self._record_terminal_scan_rejection(
+                    await self._record_terminal_scan_rejection(
                         symbol=symbol,
                         direction=direction,
                         entry_price=float(klines[-1].close),
@@ -2164,7 +2168,7 @@ class OpportunityScanner(AITOSModule):
                     accepted=False,
                     reason="mtf_analysis_error",
                 )
-                self._record_terminal_scan_rejection(
+                await self._record_terminal_scan_rejection(
                     symbol=symbol,
                     direction=direction,
                     entry_price=float(klines[-1].close),
@@ -3368,7 +3372,7 @@ class OpportunityScanner(AITOSModule):
     def target_opportunities(self) -> int:
         return self._top_n
 
-    def _record_terminal_scan_rejection(
+    async def _record_terminal_scan_rejection(
         self,
         *,
         symbol: str,
@@ -3401,23 +3405,30 @@ class OpportunityScanner(AITOSModule):
             trace_id=_ACTIVE_SCAN_TRACE_ID.get() or None,
             market_snapshot_version=market_snapshot_version,
         )
-        self.record_candidate_rejection(candidate, reason)
+        # Rejection attribution touches several synchronous SQLite stores. Keep
+        # that durable work off the event loop so a busy ledger cannot stall
+        # WebSocket ingestion, persistence ACKs, or Gateway publication.
+        await _timed_scanner_await(
+            "scanner_terminal_rejection_persistence",
+            symbol,
+            asyncio.to_thread(self.record_candidate_rejection, candidate, reason),
+        )
 
     def record_candidate_rejection(self, candidate: ScanCandidate, reason: str) -> None:
         self._financial_ml.reject_candidate(candidate.candidate_id, reason)
         rejection_id = self._candidate_outcomes.record_rejection(candidate, reason)
         attribution_id = candidate.candidate_id or rejection_id
         if rejection_id:
-            try:
-                self._decision_outcome_ledger.record_decision(
-                    f"{rejection_id}:REJECTION",
-                    entity_id=attribution_id,
-                    symbol=candidate.symbol,
-                    side=candidate.direction.value,
-                    decision_type="REJECTION",
-                    accepted=False,
-                    reason=reason,
-                    payload={
+            decision_records = [
+                {
+                    "decision_id": f"{rejection_id}:REJECTION",
+                    "entity_id": attribution_id,
+                    "symbol": candidate.symbol,
+                    "side": candidate.direction.value,
+                    "decision_type": "REJECTION",
+                    "accepted": False,
+                    "reason": reason,
+                    "payload": {
                         "rejection_id": rejection_id,
                         "trace_id": candidate.trace_id,
                         "composite_score": candidate.composite_score,
@@ -3434,30 +3445,41 @@ class OpportunityScanner(AITOSModule):
                             else {}
                         ),
                     },
-                    candidate_id=candidate.candidate_id,
-                )
-                # Keep the fixed-horizon rejection markout as a separate
-                # outcome entity from Financial-ML barrier labels. Both share
-                # candidate_id, but their labels have different horizons and
-                # must never overwrite one another.
-                self._decision_outcome_ledger.record_decision(
-                    f"{rejection_id}:MARKOUT:900",
-                    entity_id=f"{attribution_id}:MARKOUT:900",
-                    symbol=candidate.symbol,
-                    side=candidate.direction.value,
-                    decision_type="REJECTION",
-                    accepted=False,
-                    reason=reason,
-                    payload={
+                    "candidate_id": candidate.candidate_id,
+                },
+                {
+                    "decision_id": f"{rejection_id}:MARKOUT:900",
+                    "entity_id": f"{attribution_id}:MARKOUT:900",
+                    "symbol": candidate.symbol,
+                    "side": candidate.direction.value,
+                    "decision_type": "REJECTION",
+                    "accepted": False,
+                    "reason": reason,
+                    "payload": {
                         "rejection_id": rejection_id,
                         "candidate_id": candidate.candidate_id,
                         "trace_id": candidate.trace_id,
                         "label_horizon_seconds": 900,
                         "label_kind": "COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
                     },
-                    candidate_id=candidate.candidate_id,
-                    outcome_provenance="COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
+                    "candidate_id": candidate.candidate_id,
+                    "outcome_provenance": "COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
+                },
+            ]
+            try:
+                record_many = getattr(
+                    self._decision_outcome_ledger, "record_decisions", None
                 )
+                if callable(record_many):
+                    record_many(decision_records)
+                else:
+                    # Compatibility for injected legacy ledger adapters.
+                    for record in decision_records:
+                        decision = dict(record)
+                        decision_id = str(decision.pop("decision_id"))
+                        self._decision_outcome_ledger.record_decision(
+                            decision_id, **decision
+                        )
             except Exception:
                 logger.exception(
                     "candidate rejection attribution persistence failed",

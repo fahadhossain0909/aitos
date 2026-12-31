@@ -104,6 +104,26 @@ def scanner_cpu_execution_snapshot() -> dict[str, Any]:
     return {"counts": counts, "timings": timings}
 
 
+def warm_scanner_cpu_modules() -> None:
+    """Import inline CPU kernels before the first live scan.
+
+    The adaptive dispatcher intentionally keeps small kernels inline because
+    process serialization costs more than their normal compute time. Importing
+    their dependencies lazily on the first scan, however, can block the event
+    loop for hundreds of milliseconds. Move that one-time cost into scanner
+    startup without spawning otherwise-idle worker processes.
+    """
+    from aitos.intelligence import indicators
+    from aitos.intelligence.amt.engine import AMTEngine
+    from aitos.intelligence.footprint import FootprintEngine
+    from aitos.intelligence.footprint_signals import FootprintSignalEngine
+    from aitos.intelligence.order_flow_engine import OrderFlowEngine
+
+    # Keep explicit references so static analyzers and import-time side effects
+    # both see the same modules used by the inline feature bundle.
+    _ = (AMTEngine, FootprintEngine, FootprintSignalEngine, indicators, OrderFlowEngine)
+
+
 def cpu_allocation_snapshot() -> dict[str, Any]:
     """Bounded, low-overhead CPU capacity/worker/throttling view for health."""
     allocation = resolve_cpu_allocation()

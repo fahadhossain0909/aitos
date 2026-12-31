@@ -22,6 +22,7 @@ def _sample(phase, index, *, event_loop_p95=40.0, dropped=0, memory=1024**3):
         "startup_ready": True,
         "event_loop_p95_ms": event_loop_p95,
         "event_loop_p99_ms": 400.0,
+        "event_loop_max_ms": 500.0,
         "scanner_symbol_p95_ms": 1800.0,
         "scanner_stage_latency": {
             "scanner_cpu_feature_bundle": {
@@ -33,6 +34,8 @@ def _sample(phase, index, *, event_loop_p95=40.0, dropped=0, memory=1024**3):
             }
         },
         "scanner_stage_p95_max_ms": 20.0,
+        "scanner_stage_p99_max_ms": 25.0,
+        "scanner_timeouts": 0.0,
         "scanner_cpu_inline_calls": 10.0,
         "scanner_cpu_process_pool_completed": 0.0,
         "persistence_batch_write_p95_ms": 120.0,
@@ -138,6 +141,7 @@ def test_extract_health_preserves_scanner_stage_latency():
         metrics["scanner_stage_latency"]["scanner_cpu_feature_bundle"]["p95_ms"] == 20.0
     )
     assert metrics["scanner_stage_p95_max_ms"] == 20.0
+    assert metrics["scanner_stage_p99_max_ms"] == 25.0
     assert metrics["persistence_inbox_registration_p95_ms"] == 12.0
     assert metrics["persistence_inbox_completion_p95_ms"] == 16.0
 
@@ -263,6 +267,36 @@ def test_missing_scanner_stage_metrics_fail_acceptance():
     assert any(
         "scanner_stage_p95_max_ms was missing" in item for item in report["failures"]
     )
+
+
+def test_event_loop_p99_growth_and_long_scanner_tail_fail_soak():
+    samples = _stable_samples()
+    for sample in samples[-5:]:
+        sample["event_loop_p99_ms"] = 700.0
+        sample["scanner_stage_p99_max_ms"] = 25000.0
+        sample["event_loop_max_ms"] = 25000.0
+
+    report = evaluate_samples(samples)
+    assert report["passed"] is False
+    assert any(
+        "event_loop_p99_ms degraded over time" in item for item in report["failures"]
+    )
+    assert any(
+        "scanner_stage_p99_max_ms degraded over time" in item
+        for item in report["failures"]
+    )
+    assert any(
+        "event_loop_max_ms degraded over time" in item for item in report["failures"]
+    )
+
+
+def test_scanner_timeouts_fail_soak():
+    samples = _stable_samples()
+    samples[-1]["scanner_timeouts"] = 1.0
+
+    report = evaluate_samples(samples)
+    assert report["passed"] is False
+    assert "counter increased during validation: scanner_timeouts" in report["failures"]
 
 
 def test_container_restart_fails():

@@ -95,6 +95,79 @@ class DecisionOutcomeLedger:
             self._WAL_INITIALIZED.add(self.database_path)
         return connection
 
+    def record_decisions(self, decisions: list[Mapping[str, Any]]) -> list[bool]:
+        """Atomically append a group of idempotent decisions in one SQLite transaction."""
+        prepared: list[tuple[str, tuple[Any, ...]]] = []
+        for decision in decisions:
+            decision_id = decision.get("decision_id")
+            entity_id = decision.get("entity_id")
+            symbol = decision.get("symbol")
+            side = decision.get("side")
+            decision_type = decision.get("decision_type")
+            if not all(
+                isinstance(value, str) and value.strip()
+                for value in (decision_id, entity_id, symbol, side, decision_type)
+            ):
+                raise ValueError("decision identity fields are required")
+            kind = decision_type.upper()
+            if kind not in self.DECISION_TYPES:
+                raise ValueError(f"unsupported decision_type: {decision_type}")
+            payload = decision.get("payload")
+            if payload is not None and not isinstance(payload, Mapping):
+                raise ValueError("decision payload must be a mapping")
+            timestamp = (
+                decision.get("decision_at") or datetime.now(timezone.utc).isoformat()
+            )
+            body = json.dumps(dict(payload or {}), sort_keys=True, allow_nan=False)
+            values = (
+                entity_id,
+                symbol.upper(),
+                side.upper(),
+                kind,
+                str(timestamp),
+                int(bool(decision.get("accepted"))),
+                str(decision.get("reason", "")),
+                body,
+                decision.get("candidate_id"),
+                decision.get("outcome_provenance"),
+            )
+            prepared.append((decision_id, values))
+
+        if not prepared:
+            return []
+
+        results: list[bool] = []
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                for decision_id, values in prepared:
+                    row = connection.execute(
+                        """SELECT entity_id,symbol,side,decision_type,decision_at,accepted,
+                        reason,payload_json,candidate_id,outcome_provenance
+                        FROM decision_outcomes WHERE decision_id=?""",
+                        (decision_id,),
+                    ).fetchone()
+                    if row is not None:
+                        if tuple(row) != values:
+                            raise ValueError(
+                                "decision_id already exists with different decision data"
+                            )
+                        results.append(False)
+                        continue
+                    connection.execute(
+                        """INSERT INTO decision_outcomes
+                        (decision_id,entity_id,symbol,side,decision_type,decision_at,accepted,
+                         reason,payload_json,candidate_id,outcome_provenance)
+                        VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                        (decision_id, *values),
+                    )
+                    results.append(True)
+                connection.execute("COMMIT")
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
+        return results
+
     def record_decision(
         self,
         decision_id: str,
@@ -110,52 +183,24 @@ class DecisionOutcomeLedger:
         candidate_id: str | None = None,
         outcome_provenance: str | None = None,
     ) -> bool:
-        if not all(
-            isinstance(v, str) and v.strip()
-            for v in (decision_id, entity_id, symbol, side, decision_type)
-        ):
-            raise ValueError("decision identity fields are required")
-        kind = decision_type.upper()
-        if kind not in self.DECISION_TYPES:
-            raise ValueError(f"unsupported decision_type: {decision_type}")
-        timestamp = decision_at or datetime.now(timezone.utc).isoformat()
-        body = json.dumps(dict(payload or {}), sort_keys=True, allow_nan=False)
-        values = (
-            entity_id,
-            symbol.upper(),
-            side.upper(),
-            kind,
-            timestamp,
-            int(bool(accepted)),
-            str(reason),
-            body,
-        )
-        with self._connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute(
-                """SELECT entity_id,symbol,side,decision_type,decision_at,accepted,
-                reason,payload_json,candidate_id,outcome_provenance
-                FROM decision_outcomes WHERE decision_id=?""",
-                (decision_id,),
-            ).fetchone()
-            values = values + (candidate_id, outcome_provenance)
-            if row is not None:
-                if tuple(row) != values:
-                    connection.execute("ROLLBACK")
-                    raise ValueError(
-                        "decision_id already exists with different decision data"
-                    )
-                connection.execute("COMMIT")
-                return False
-            connection.execute(
-                """INSERT INTO decision_outcomes
-                (decision_id,entity_id,symbol,side,decision_type,decision_at,accepted,
-                 reason,payload_json,candidate_id,outcome_provenance)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                (decision_id, *values),
-            )
-            connection.execute("COMMIT")
-            return True
+        """Append one decision using the same atomic/idempotent bulk writer."""
+        return self.record_decisions(
+            [
+                {
+                    "decision_id": decision_id,
+                    "entity_id": entity_id,
+                    "symbol": symbol,
+                    "side": side,
+                    "decision_type": decision_type,
+                    "accepted": accepted,
+                    "reason": reason,
+                    "payload": payload,
+                    "decision_at": decision_at,
+                    "candidate_id": candidate_id,
+                    "outcome_provenance": outcome_provenance,
+                }
+            ]
+        )[0]
 
     def resolve_entity(
         self,

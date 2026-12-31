@@ -52,6 +52,40 @@ def test_decision_ledger_links_gate_entry_hold_exit_to_net_outcome(tmp_path):
     assert ledger.list_decisions(entity_id=entity, unresolved_only=True) == ()
 
 
+def test_decision_ledger_bulk_records_are_atomic_and_idempotent(tmp_path):
+    ledger = DecisionOutcomeLedger(tmp_path / "bulk-decisions.sqlite3")
+    first = {
+        "decision_id": "bulk-1",
+        "entity_id": "candidate-1",
+        "symbol": "BTCUSDT",
+        "side": "LONG",
+        "decision_type": "REJECTION",
+        "accepted": False,
+        "reason": "mtf veto",
+        "payload": {"trace_id": "trace-1"},
+        "decision_at": "2026-12-31T00:00:00+00:00",
+        "candidate_id": "candidate-1",
+    }
+    second = {
+        **first,
+        "decision_id": "bulk-2",
+        "entity_id": "candidate-1:MARKOUT:900",
+        "payload": {"label_horizon_seconds": 900},
+        "outcome_provenance": "COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
+    }
+
+    assert ledger.record_decisions([first, second]) == [True, True]
+    assert ledger.record_decisions([first, second]) == [False, False]
+
+    new_row = {**first, "decision_id": "must-rollback", "entity_id": "rollback"}
+    conflict = {**first, "reason": "different reason"}
+    with pytest.raises(ValueError):
+        ledger.record_decisions([new_row, conflict])
+    assert ledger.list_decisions(entity_id="rollback") == ()
+    assert len(ledger.list_decisions(entity_id="candidate-1")) == 1
+    assert len(ledger.list_decisions(entity_id="candidate-1:MARKOUT:900")) == 1
+
+
 def test_decision_ledger_detects_conflicting_ids_and_outcomes(tmp_path):
     ledger = DecisionOutcomeLedger(tmp_path / "decisions.sqlite3")
     args = dict(
