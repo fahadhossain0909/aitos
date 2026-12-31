@@ -97,7 +97,21 @@ def test_extract_health_preserves_scanner_stage_latency():
                         }
                     }
                 },
-            }
+            },
+            {
+                "module_id": "data-ingestion-service",
+                "details": {
+                    "canonical_persistence": {
+                        "inbox_stage_latency": {
+                            "registration": {"count": 10, "p95_ms": 12.0},
+                            "batch_freeze": {"count": 10, "p95_ms": 13.0},
+                            "claim": {"count": 10, "p95_ms": 14.0},
+                            "projection": {"count": 10, "p95_ms": 15.0},
+                            "completion": {"count": 10, "p95_ms": 16.0},
+                        }
+                    }
+                },
+            },
         ]
     }
 
@@ -106,6 +120,8 @@ def test_extract_health_preserves_scanner_stage_latency():
         metrics["scanner_stage_latency"]["scanner_cpu_feature_bundle"]["p95_ms"] == 20.0
     )
     assert metrics["scanner_stage_p95_max_ms"] == 20.0
+    assert metrics["persistence_inbox_registration_p95_ms"] == 12.0
+    assert metrics["persistence_inbox_completion_p95_ms"] == 16.0
 
 
 def test_parse_docker_memory_sizes():

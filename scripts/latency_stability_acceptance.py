@@ -230,6 +230,12 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
     persistence = ingestion.get("canonical_persistence", {})
     batch_fill_wait = persistence.get("batch_fill_wait", {})
     durable_completion = persistence.get("durable_completion", {})
+    inbox_stage_latency = persistence.get("inbox_stage_latency", {})
+    inbox_registration = inbox_stage_latency.get("registration", {})
+    inbox_batch_freeze = inbox_stage_latency.get("batch_freeze", {})
+    inbox_claim = inbox_stage_latency.get("claim", {})
+    inbox_projection = inbox_stage_latency.get("projection", {})
+    inbox_completion = inbox_stage_latency.get("completion", {})
     batch_size_observed = persistence.get("batch_size_observed", {})
     repository_insert_round_trip = persistence.get("repository_insert_round_trip", {})
     repository_insert_values = (
@@ -416,6 +422,15 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
         "persistence_durable_completion_p95_ms": _number(
             durable_completion.get("p95_ms")
         ),
+        "persistence_inbox_registration_p95_ms": _number(
+            inbox_registration.get("p95_ms")
+        ),
+        "persistence_inbox_batch_freeze_p95_ms": _number(
+            inbox_batch_freeze.get("p95_ms")
+        ),
+        "persistence_inbox_claim_p95_ms": _number(inbox_claim.get("p95_ms")),
+        "persistence_inbox_projection_p95_ms": _number(inbox_projection.get("p95_ms")),
+        "persistence_inbox_completion_p95_ms": _number(inbox_completion.get("p95_ms")),
         "persistence_repository_insert_p95_ms": (
             max(repository_insert_p95_values) if repository_insert_p95_values else None
         ),
@@ -763,6 +778,21 @@ def evaluate_samples(
         ),
         "persistence_durable_completion_p95_median_ms": _median(
             soak or smoke, "persistence_durable_completion_p95_ms"
+        ),
+        "persistence_inbox_registration_p95_median_ms": _median(
+            soak or smoke, "persistence_inbox_registration_p95_ms"
+        ),
+        "persistence_inbox_batch_freeze_p95_median_ms": _median(
+            soak or smoke, "persistence_inbox_batch_freeze_p95_ms"
+        ),
+        "persistence_inbox_claim_p95_median_ms": _median(
+            soak or smoke, "persistence_inbox_claim_p95_ms"
+        ),
+        "persistence_inbox_projection_p95_median_ms": _median(
+            soak or smoke, "persistence_inbox_projection_p95_ms"
+        ),
+        "persistence_inbox_completion_p95_median_ms": _median(
+            soak or smoke, "persistence_inbox_completion_p95_ms"
         ),
         "persistence_repository_insert_p95_median_ms": _median(
             soak or smoke, "persistence_repository_insert_p95_ms"

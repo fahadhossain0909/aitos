@@ -45,7 +45,7 @@ not restart containers or mutate trading state.
 - Persistence queue depth/capacity, observed batch size, batch-fill wait,
   queue wait, batch-write p95/p99, durable-completion p95, per-table repository
   insert p95, durable-inbox registration/batch-freeze/claim/projection/completion
-  latency, worker count, errors, and dropped events.
+  p95 by stage, worker count, errors, and dropped events.
 - Scanner symbol/batch p95, per-stage p95 (feature bundle,
   directional/liquidity scoring, multi-timeframe analysis, and depth analysis),
   timeouts, and effective worker allocation.
