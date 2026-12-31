@@ -34,6 +34,8 @@ not restart containers or mutate trading state.
 - Event-loop lag: p50, p95, p99, max, and count above 100 ms.
 - Redis consumer read/handler/ACK latency, publisher Redis execution latency,
   decoded-event cache hit ratio, decode/copy latency, and delivery failures.
+- Redis server ops/sec, connected/blocked clients, XADD/XREADGROUP/EVAL command
+  execution averages, recent slowlog durations, and AOF write/fsync health.
 - Persistence queue depth/capacity, batch size, queue wait, batch-write p95/p99,
   durable-inbox registration/batch-freeze/claim/projection/completion latency,
   worker count, errors, and dropped events.

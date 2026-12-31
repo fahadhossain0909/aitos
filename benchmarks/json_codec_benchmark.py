@@ -61,16 +61,20 @@ def main() -> None:
     }
     payloads = {"all_ticker_snapshot": ticker, "order_book_snapshot": book}
 
-    print(f"orjson_backend={USING_ORJSON}")
+    print(f"orjson_loads_backend={USING_ORJSON}; dumps_backend=stdlib")
     for name, payload in payloads.items():
-        raw = json.dumps(payload).encode("utf-8")
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         results = {
             "stdlib_loads": _measure(f"{name}-stdlib-loads", lambda: json.loads(raw)),
             "aitos_loads": _measure(f"{name}-aitos-loads", lambda: fast_loads(raw)),
-            "stdlib_dumps": _measure(
-                f"{name}-stdlib-dumps", lambda: json.dumps(payload)
+            "stdlib_dumps_compact": _measure(
+                f"{name}-stdlib-dumps-compact",
+                lambda: json.dumps(payload, separators=(",", ":")),
             ),
-            "aitos_dumps": _measure(f"{name}-aitos-dumps", lambda: fast_dumps(payload)),
+            "aitos_dumps_compact": _measure(
+                f"{name}-aitos-dumps-compact",
+                lambda: fast_dumps(payload, separators=(",", ":")),
+            ),
         }
         print(json.dumps({"payload": name, "results": results}, sort_keys=True))
 

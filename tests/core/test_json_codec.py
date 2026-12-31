@@ -47,7 +47,7 @@ def test_json_codec_supports_sorted_non_string_keys():
     assert json.loads(encoded) == {"1": "one", "2": "two"}
 
 
-def test_json_codec_falls_back_for_explicit_separator_contract():
+def test_json_codec_preserves_compact_separator_contract():
     value = {"a": 1, "b": 2}
     assert dumps(value, separators=(",", ":")) == json.dumps(
         value, separators=(",", ":")
