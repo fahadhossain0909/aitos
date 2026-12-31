@@ -73,6 +73,10 @@ A `/tmp/opencode` root-owned recreation during host maintenance replaced two Cli
 - 5-minute paper smoke (`docs/audit/evidence/smoke-c57d6d8f2cbb.jsonl`): **10/10 healthy probes, 0 degraded, 0 container restarts, 0 OOM**.
 - 30-minute paper soak (`docs/audit/evidence/soak30-c57d6d8f2cbb.jsonl`): see `production-readiness-final.md` for complete results.
 
+## 6.1 Final Docs-Only Commit Semantics
+
+The code verified by smoke and 30-minute soak is `c57d6d8f2cbb207ae089218cdbbfd37517a8bce4` (`aitos:pr285-c57d6d8f2cbb`, digest `sha256:cd262ad11e495a3898b7bcdc1cf70da6f210faeb1cbd388bd100219afc0bd10d`). Subsequent commits after that verification are audit-documentation only; `scripts/reconcile_paper_deployment.sh` is re-run after each commit so the running image tag always equals the current PR #285 head SHA. The authoritative runtime SHA, image digest and UTC timestamp are recorded in `~/.aitos-deploy/paper-deployment.json` and can be cross-checked against `gh api repos/fahadhossain0909/aitos/pulls/285 --jq .head.sha`. Application code in the deployed image is byte-identical to the soak-tested build.
+
 ## 7. CI Status on Final PR Head
 
 All 19 GitHub check-runs for `c57d6d8f2cbb207ae089218cdbbfd37517a8bce4` completed with `conclusion=success`, including `Unit & Integration Tests (3.10/3.11/3.12)`, `Python Formatting Check`, `Lint & Code Quality`, `Formatting and safe lint checks (no writes)`, `Security Scan`, `Docker & Compose Validation`, `CI Results`.
