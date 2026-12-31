@@ -216,3 +216,40 @@ async def test_live_top10_rotation_reaches_every_ranked_challenger():
     top2_cycles = [symbols for stage, symbols in stages if stage == "TOP_2"]
     assert len(top2_cycles) == 9
     assert len({symbols[1] for symbols in top2_cycles}) == 9
+
+
+class RotatingBatchScanner(Scanner):
+    async def _lightweight_rank_symbols(self, *, limit: int):
+        return self._symbols[:limit]
+
+    async def iter_candidate_batches(self):
+        selected = await self._lightweight_rank_symbols(limit=10)
+        yield [
+            SimpleNamespace(
+                symbol=symbol,
+                composite_score=float(100 - int(symbol[1:])),
+                candidate_id=f"candidate-{symbol}",
+                direction=SimpleNamespace(value="LONG"),
+            )
+            for symbol in selected
+        ]
+
+
+@pytest.mark.asyncio
+async def test_paper_iterator_rotates_every_top10_challenger_into_deep_analysis():
+    scanner = RotatingBatchScanner()
+    stages = []
+
+    async def changed(symbols, stage):
+        stages.append((stage, list(symbols)))
+
+    await install_staged_scan(scanner, changed)
+    for _ in range(9):
+        batches = [batch async for batch in scanner.iter_candidate_batches()]
+        assert len(batches) == 1
+        assert len(batches[0]) == 2
+
+    top2_cycles = [symbols for stage, symbols in stages if stage == "TOP_2"]
+    assert len(top2_cycles) == 9
+    assert all(symbols[0] == "S0" for symbols in top2_cycles)
+    assert {symbols[1] for symbols in top2_cycles} == {f"S{i}" for i in range(1, 10)}

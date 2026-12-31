@@ -67,23 +67,77 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
     return ranked
 
 
-def _select_deep_symbols(scanner: Any, top5: list[str]) -> list[str]:
-    """Apply rejection cooldown only at the expensive-analysis admission tier."""
+def _select_deep_symbols(scanner: Any, ranked_top10: list[str]) -> list[str]:
+    """Keep the reference anchor and rotate the second deep slot fairly.
+
+    The previous implementation always returned the first two Top-5 symbols.
+    Stable liquidity rankings therefore starved lower-ranked symbols even
+    when they remained in Top-10. A bounded round-robin cursor gives each
+    Top-10 challenger a deep-analysis turn while preserving rejection
+    cooldowns and the reference-symbol anchor.
+    """
+    ranked = list(dict.fromkeys(ranked_top10))
+    anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
     rotation = getattr(scanner, "_candidate_rotation", None)
     fingerprints = getattr(scanner, "_lightweight_fingerprints", {})
-    anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
-    selected: list[str] = []
-    for symbol in top5:
+    pool = [symbol for symbol in ranked if symbol != anchor]
+    scanner._aitos_deep_rotation_pool_symbols = tuple(pool)
+    selected: list[str] = [anchor] if anchor in ranked else []
+    if not pool:
+        scanner._aitos_deep_rotation_last_symbol = None
+        return selected[:TOP_2]
+
+    cursor = int(getattr(scanner, "_aitos_deep_rotation_cursor", 0)) % len(pool)
+    last_index: int | None = None
+    for offset in range(len(pool)):
+        index = (cursor + offset) % len(pool)
+        symbol = pool[index]
         if (
             rotation is not None
-            and symbol != anchor
             and rotation.should_skip(symbol, fingerprints.get(symbol, ""))
         ):
             continue
         selected.append(symbol)
+        last_index = index
         if len(selected) >= TOP_2:
             break
-    return selected
+
+    if last_index is not None:
+        scanner._aitos_deep_rotation_cursor = (last_index + 1) % len(pool)
+        scanner._aitos_deep_rotation_last_symbol = pool[last_index]
+    else:
+        scanner._aitos_deep_rotation_cursor = cursor
+        scanner._aitos_deep_rotation_last_symbol = None
+    return selected[:TOP_2]
+
+
+def _select_top5_cohort(
+    scanner: Any, ranked_top10: list[str], deep_symbols: list[str]
+) -> list[str]:
+    """Keep the top-ranked core and warm Klines for the rotating challenger."""
+    anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
+    selected: list[str] = []
+
+    def add(symbol: str) -> None:
+        if symbol in ranked_top10 and symbol not in selected and len(selected) < TOP_5:
+            selected.append(symbol)
+
+    add(anchor)
+    for symbol in ranked_top10:
+        if symbol != anchor and len(selected) < TOP_5 - 1:
+            add(symbol)
+    for symbol in deep_symbols:
+        add(symbol)
+    for symbol in ranked_top10:
+        add(symbol)
+    return selected[:TOP_5]
+
+
+def _select_staged_cohort(
+    scanner: Any, ranked_top10: list[str]
+) -> tuple[list[str], list[str]]:
+    deep = _select_deep_symbols(scanner, ranked_top10)
+    return _select_top5_cohort(scanner, ranked_top10, deep), deep
 
 
 async def _enrich_promoted_candidates(scanner: Any, candidates: list[Any]) -> None:
@@ -297,8 +351,7 @@ async def install_staged_scan(
                         extra={"aitos_extra": {"symbol": anchor, "error": str(exc)}},
                     )
             top10_symbols = top25[:TOP_10]
-            top5_symbols = top10_symbols[:TOP_5]
-            deep = _select_deep_symbols(scanner, top5_symbols)
+            top5_symbols, deep = _select_staged_cohort(scanner, top10_symbols)
             scanner._aitos_ranked_top2_symbols = tuple(deep)
             await on_subscription_change(top10_symbols, "TOP_10")
             await on_subscription_change(top5_symbols, "TOP_5")
@@ -450,8 +503,7 @@ async def install_staged_scan(
                 top50 = list(ranked_symbols[:TOP_50])
             top25 = top50[:TOP_25]
             top10 = top25[:TOP_10]
-            top5 = top10[:TOP_5]
-            top2 = _select_deep_symbols(scanner, top5)
+            top5, top2 = _select_staged_cohort(scanner, top10)
             scanner._aitos_ranked_top2_symbols = tuple(top2)
             await on_subscription_change(top50, "TOP_50")
             await on_subscription_change(top25, "TOP_25")
