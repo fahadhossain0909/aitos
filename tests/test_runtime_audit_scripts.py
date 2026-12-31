@@ -59,15 +59,22 @@ def test_paper_run_clean_soak_script_is_valid_and_records_latency_evidence():
     result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     source = script.read_text(encoding="utf-8")
+    acceptance = (ROOT / "scripts" / "latency_stability_acceptance.py").read_text(
+        encoding="utf-8"
+    )
+    assert "latency_stability_acceptance.py" in source
+    assert "--smoke-seconds" in source
+    assert "--soak-seconds" in source
     for token in (
         "event_loop_p95_ms",
-        "semaphore_wait_p95_ms",
+        "consumer_semaphore_wait_p95_ms",
         "scanner_timeouts",
-        "pending_attribution",
-        "redis_aof_status",
+        "persistence_pending_batches",
+        "persistence_pending_rows",
+        "redis_aof_last_write_status",
         "RestartCount",
     ):
-        assert token in source
+        assert token in acceptance
 
 
 def test_audit_shell_helpers_pass_bash_syntax_check():

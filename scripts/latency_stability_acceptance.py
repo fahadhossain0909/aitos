@@ -324,6 +324,8 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
             _dig(persistence, "inbox_stage_latency", "completion", "p95_ms")
         ),
         "persistence_errors": _number(persistence.get("errors")),
+        "persistence_pending_batches": _number(persistence.get("pending_batches")),
+        "persistence_pending_rows": _number(persistence.get("pending_rows")),
         "trade_stream_dropped": _number(ingestion.get("trade_stream_dropped")),
         "trade_persistence_dropped": _number(
             ingestion.get("trade_persistence_dropped")
