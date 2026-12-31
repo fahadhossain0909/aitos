@@ -328,6 +328,7 @@ class EventBus(AITOSModule):
             )
             latency_ms = (time.monotonic() - start) * 1000
             status = ModuleStatus.HEALTHY
+            self._last_error = None
             persistence = await self._redis_persistence_snapshot()
             if persistence.get("error"):
                 # AOF/RDB failures block writes (MISCONF) while PING still

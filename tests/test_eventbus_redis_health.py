@@ -126,3 +126,29 @@ async def test_health_survives_unsupported_persistence_info():
     persistence = status.details["redis_persistence"]
     assert persistence["available"] is False
     assert persistence["error_type"] == "RuntimeError"
+
+
+@pytest.mark.asyncio
+async def test_health_clears_previous_error_after_stream_pressure_recovers():
+    bus = EventBus(_Redis())
+    bus._last_error = "previous market-data backlog"
+
+    async def pressure_snapshot(*, max_groups=8):
+        return {
+            "groups_observed": 1,
+            "unread_count": 0,
+            "pending_count": 0,
+            "pending_count_exact": True,
+            "oldest_unread_age_seconds": 0.0,
+            "oldest_pending_idle_seconds": 0.0,
+            "oldest_available_age_seconds": 0.0,
+            "max_age_seconds": 0.0,
+            "trimmed_ahead_groups": 0,
+            "trimmed_streams": [],
+        }
+
+    bus.queue_pressure_snapshot = pressure_snapshot
+    status = await bus.health_check()
+
+    assert status.status is ModuleStatus.HEALTHY
+    assert status.details["last_error"] is None
