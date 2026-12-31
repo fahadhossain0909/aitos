@@ -75,7 +75,7 @@ jobs:
             CLICKHOUSE_USER="${CLICKHOUSE_USER:-default}"
             CLICKHOUSE_PASSWORD="$(docker exec "$CLICKHOUSE_CONTAINER" printenv CLICKHOUSE_PASSWORD 2>/dev/null || true)"
             [ -n "$DATA_ROOT" ] && [ -d "$DATA_ROOT" ] || { echo '::error::Staging data root is missing.'; exit 1; }
-            [ -x "$REPO_DIR/scripts/paper_run_clean_soak.sh" ] || { echo "::error::Paper soak script is missing: $REPO_DIR/scripts/paper_run_clean_soak.sh"; exit 1; }
+            [ -f "$REPO_DIR/scripts/paper_run_clean_soak.sh" ] || { echo "::error::Paper soak script is missing: $REPO_DIR/scripts/paper_run_clean_soak.sh"; exit 1; }
 
             echo '=== Staging storage mode and boot-disk reserve ==='
             root_uuid="$(findmnt -rn -o UUID --target / | head -n1)"
@@ -122,7 +122,7 @@ jobs:
             AITOS_SOAK_SMOKE_SECONDS=300 \
             AITOS_SOAK_DURATION_SECONDS=1800 \
             AITOS_SOAK_INTERVAL_SECONDS=60 \
-            AITOS_SOAK_HEALTH_URL=http://127.0.0.1:18092/health \
+            AITOS_SOAK_HEALTH_URL=http://127.0.0.1:18090/health \
             AITOS_SOAK_CONTAINERS="$PAPER_CONTAINER $REDIS_CONTAINER $CLICKHOUSE_CONTAINER $NEO4J_CONTAINER" \
             AITOS_SOAK_OUTPUT="/home/aitos/aitos-paper-run-clean/latency-soak-$(date -u +%Y%m%dT%H%M%SZ).jsonl" \
             bash "$REPO_DIR/scripts/paper_run_clean_soak.sh"
