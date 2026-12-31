@@ -86,7 +86,7 @@ async def resolve_live_universe(
         # staged ranker. This is a discovery universe, not a subscription list:
         # live trades, klines and books are still promoted in bounded tiers.
         core_set = set(core_candidates)
-        selected = core_candidates + sorted(eligible - core_set)
+        selected = core_candidates + sorted(eligible.keys() - core_set)
         selected = list(dict.fromkeys(selected))[
             : max(1, min(5000, int(discovery_limit)))
         ]
