@@ -70,6 +70,13 @@ def _configured_bool(name: str, default: bool) -> bool:
     return default
 
 
+def _persistence_worker_configuration(cpu_worker_budget: int) -> tuple[int, int]:
+    """Size async persistence fan-out from available compute without oversubscribing."""
+    budget = max(1, int(cpu_worker_budget))
+    workers = min(4, budget)
+    return workers, min(32, max(8, workers * 8))
+
+
 class DataIngestionService(_LegacyDataIngestionService):
     """Legacy-compatible facade backed by bounded canonical market-data runtimes."""
 
@@ -183,6 +190,11 @@ class DataIngestionService(_LegacyDataIngestionService):
             historical_orderbook_levels = (
                 get_settings().tuning.storage.historical_orderbook_levels
             )
+            persistence_workers, persistence_max_in_flight = (
+                _persistence_worker_configuration(
+                    get_settings().tuning.hardware.cpu_worker_budget
+                )
+            )
             self._canonical_persistence = CanonicalMarketDataPersistenceSink(
                 self._event_bus,
                 self._repository,
@@ -190,17 +202,11 @@ class DataIngestionService(_LegacyDataIngestionService):
                 book_interval_seconds=1.0,
                 historical_orderbook_levels=historical_orderbook_levels,
                 historical_trade_symbols=DEEP_HISTORICAL_SYMBOLS,
-                # The persistence workers are async I/O consumers, but each
-                # independent drainer can split a short Redis burst into singleton
-                # batches. Scale conservatively with the compute budget so workers
-                # can coalesce deliveries before opening durable inbox transactions.
-                workers=max(
-                    1,
-                    min(4, get_settings().tuning.hardware.cpu_worker_budget // 2),
-                ),
-                # Keep durable Redis deliveries bounded while the worker batches
-                # register and project each coalesced group before source ACK.
-                consumer_max_in_flight=8,
+                # Persistence is async I/O; use the available worker budget to
+                # overlap durable inbox and projection writes. Bound in-flight
+                # deliveries proportionally so each worker can still form batches.
+                workers=persistence_workers,
+                consumer_max_in_flight=persistence_max_in_flight,
             )
             if self._deep_history_enabled:
                 deep_adapter = BinanceCanonicalMarketDataAdapter(

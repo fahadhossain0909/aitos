@@ -7,6 +7,7 @@ import pytest
 from aitos.core.contracts import Event
 from aitos.data.ingestion import (
     DataIngestionService,
+    _persistence_worker_configuration,
     kline_topic,
     orderbook_topic,
     trade_topic,
@@ -217,3 +218,16 @@ async def test_trade_cursor_is_not_advanced_when_live_state_update_fails(event_b
     assert service._trade_parse_errors == 1
 
     await service.shutdown(grace_period_seconds=2.0)
+
+
+@pytest.mark.parametrize(
+    ("cpu_worker_budget", "expected_workers", "expected_in_flight"),
+    [(1, 1, 8), (2, 2, 16), (4, 4, 32), (8, 4, 32)],
+)
+def test_persistence_worker_fanout_scales_with_cpu_budget(
+    cpu_worker_budget, expected_workers, expected_in_flight
+):
+    assert _persistence_worker_configuration(cpu_worker_budget) == (
+        expected_workers,
+        expected_in_flight,
+    )
