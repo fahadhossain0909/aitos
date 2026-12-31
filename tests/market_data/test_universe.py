@@ -125,7 +125,7 @@ async def test_resolve_live_universe_can_return_full_metadata_eligible_discovery
 
 
 @pytest.mark.asyncio
-async def test_live_universe_hard_caps_all_eligible_symbols_at_api_key_limit():
+async def test_full_discovery_universe_is_separate_from_50_symbol_subscription_limit():
     class Metadata:
         status = "TRADING"
         contract_type = "PERPETUAL"
@@ -134,15 +134,16 @@ async def test_live_universe_hard_caps_all_eligible_symbols_at_api_key_limit():
 
     class Exchange:
         async def fetch_exchange_info(self, symbols=None):
-            return {f"S{i:02d}USDT": Metadata() for i in range(60)}
+            return {f"S{i:02d}USDT": Metadata() for i in range(600)}
 
     symbols = await resolve_live_universe(
         Exchange(),
         core_symbols=(),
         min_contract_age_days=0,
-        universe_limit=100,
+        universe_limit=50,
+        discovery_limit=5000,
         include_all_eligible=True,
     )
 
-    assert len(symbols) == 50
-    assert symbols == [f"S{i:02d}USDT" for i in range(50)]
+    assert len(symbols) == 600
+    assert symbols == [f"S{i:02d}USDT" for i in range(600)]

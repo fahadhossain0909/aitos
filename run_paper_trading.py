@@ -479,6 +479,7 @@ async def _run_paper_trading(cleanup: AsyncExitStack) -> None:
         min_contract_age_days=settings.tuning.scanner.min_contract_age_days,
         dynamic_limit=settings.tuning.scanner.dynamic_universe_limit,
         universe_limit=settings.tuning.scanner.universe_limit,
+        discovery_limit=settings.tuning.scanner.discovery_universe_limit,
         include_all_eligible=True,
     )
     logger.info(

@@ -54,13 +54,15 @@ async def resolve_live_universe(
     min_contract_age_days: int = 30,
     dynamic_limit: int = 35,
     universe_limit: int = MAX_SYMBOLS_PER_API_KEY,
+    discovery_limit: int = 5000,
     include_all_eligible: bool = False,
 ) -> list[str]:
-    """Return core contracts plus a small, liquid, metadata-eligible dynamic set.
+    """Return eligible contracts for discovery or a bounded subscription set.
 
-    When ticker statistics are available, non-core listings must pass both
-    quote-volume and trade-count floors. A ticker endpoint failure fails closed
-    for non-core symbols instead of falling back to alphabetical selection.
+    ``include_all_eligible`` supplies the metadata-eligible discovery universe
+    (up to ``discovery_limit``). It does not subscribe to every symbol. Runtime
+    market-data subscriptions remain bounded by ``universe_limit`` (50/API key).
+    When disabled, the legacy liquidity-filtered subscription selection applies.
     """
     # Binance API-key symbol tracking is a hard ceiling, not a tuning hint.
     # Clamp here as defence in depth even if a stale profile or caller requests
@@ -86,7 +88,7 @@ async def resolve_live_universe(
         selected = core_candidates + sorted(
             symbol for symbol in eligible if symbol not in set(core_candidates)
         )
-        selected = list(dict.fromkeys(selected))[:universe_limit]
+        selected = list(dict.fromkeys(selected))[: max(1, min(5000, int(discovery_limit)))]
         if not selected:
             raise RuntimeError(
                 "exchange returned no eligible, trusted USDT perpetual symbols"

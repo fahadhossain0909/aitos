@@ -46,6 +46,9 @@ class ScannerTuning(BaseModel):
     universe_mode: UniverseMode = "all_eligible"
     # Binance API-key symbol tracking is capped at 50 across all scanner tiers.
     universe_limit: int = Field(default=50, ge=1, le=50)
+    # Full eligible discovery is sourced from the all-market ticker stream;
+    # only the dynamically selected Top-50 receives per-symbol subscriptions.
+    discovery_universe_limit: int = Field(default=5000, ge=50, le=5000)
     refresh_interval_seconds: float = Field(default=10.0, gt=0, le=3600)
     symbol_allowlist: tuple[str, ...] = Field(default=(), max_length=50)
     core_symbols: tuple[str, ...] = DEFAULT_CORE_FUTURES_SYMBOLS
@@ -248,6 +251,11 @@ def _env_overrides() -> dict[str, Any]:
         "AITOS_TUNING_SCANNER_TOP_N": ("scanner", "top_n", int),
         "AITOS_TUNING_SCANNER_UNIVERSE_MODE": ("scanner", "universe_mode", str),
         "AITOS_TUNING_SCANNER_UNIVERSE_LIMIT": ("scanner", "universe_limit", int),
+        "AITOS_TUNING_SCANNER_DISCOVERY_UNIVERSE_LIMIT": (
+            "scanner",
+            "discovery_universe_limit",
+            int,
+        ),
         "AITOS_TUNING_SCANNER_REFRESH_INTERVAL_SECONDS": (
             "scanner",
             "refresh_interval_seconds",

@@ -259,3 +259,31 @@ async def test_paper_iterator_rotates_every_top10_challenger_into_deep_analysis(
     assert all(symbols[0] == "S0" for symbols in top2_cycles)
     assert {symbols[1] for symbols in top2_cycles} == {f"S{i}" for i in range(1, 10)}
     assert all(set(deep) <= set(top5) for top5, deep in zip(top5_cycles, top2_cycles))
+
+
+@pytest.mark.asyncio
+async def test_full_discovery_universe_ranks_symbols_outside_initial_subscription_top50():
+    scanner = Scanner()
+    scanner._symbols = [f"S{i}" for i in range(50)]
+    scanner._aitos_discovery_symbols = [f"S{i}" for i in range(60)]
+
+    class NewOpportunityUniverse(LiveUniverse):
+        async def snapshot(self):
+            rows = await super().snapshot()
+            rows["S59"]["quote_volume_24h"] = 1e14
+            return rows
+
+    scanner._aitos_universe_market_context = NewOpportunityUniverse()
+    stages = []
+
+    async def changed(symbols, stage):
+        stages.append((stage, list(symbols)))
+
+    await install_staged_scan(scanner, changed)
+    await scanner.scan_all()
+
+    top50 = next(symbols for stage, symbols in stages if stage == "TOP_50")
+    assert len(top50) == 50
+    assert "S59" in top50
+    assert "S49" not in top50
+    assert "S59" in scanner._aitos_deep_rotation_pool_symbols

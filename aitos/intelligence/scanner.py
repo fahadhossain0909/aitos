@@ -618,6 +618,10 @@ class OpportunityScanner(AITOSModule):
             configured_symbols = [
                 symbol for symbol in configured_symbols if symbol.upper() in allowed
             ]
+        # Discovery covers all eligible contracts; only _symbols is subscribed.
+        self._aitos_discovery_symbols = configured_symbols[
+            : scanner_tuning.discovery_universe_limit
+        ]
         self._symbols = configured_symbols[: scanner_tuning.universe_limit]
         self._symbol_set = {symbol.upper() for symbol in self._symbols}
         self._timeframe = timeframe

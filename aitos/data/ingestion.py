@@ -255,9 +255,15 @@ class DataIngestionService(_LegacyDataIngestionService):
 
         async def on_stage(symbols: list[str], stage: str) -> None:
             if stage == "TOP_50":
-                await ingestion.update_live_trade_symbols(symbols)
+                active_symbols = list(dict.fromkeys(s.upper() for s in symbols if s))
+                scanner._symbols = active_symbols[: scanner._tuning.scanner.universe_limit]
+                scanner._symbol_set = {symbol.upper() for symbol in scanner._symbols}
+                live_cache = getattr(scanner, "_live_cache", None)
+                if live_cache is not None:
+                    live_cache.update_symbols(scanner._symbols)
+                await ingestion.update_live_trade_symbols(scanner._symbols)
                 if ingestion._auxiliary_runtime is not None:
-                    await ingestion._auxiliary_runtime.update_symbols(symbols)
+                    await ingestion._auxiliary_runtime.update_symbols(scanner._symbols)
             elif stage == "TOP_5":
                 await ingestion.update_live_kline_symbols(symbols)
             elif stage == "TOP_2":

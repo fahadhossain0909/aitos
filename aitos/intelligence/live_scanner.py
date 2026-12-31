@@ -158,6 +158,14 @@ class LiveScannerCache:
         self._subscriptions: list[Subscription] = []
         self._initialized = False
 
+    def update_symbols(self, symbols: list[str] | tuple[str, ...]) -> None:
+        """Replace active symbol allowlist and prune dropped live-state caches."""
+        normalized = {str(symbol).upper() for symbol in symbols if symbol}
+        self._symbols = normalized
+        for symbol in tuple(self._state):
+            if symbol not in normalized:
+                self._state.pop(symbol, None)
+
     def _cache(self, symbol: str) -> LiveSymbolCache:
         symbol = symbol.upper()
         if symbol not in self._state:

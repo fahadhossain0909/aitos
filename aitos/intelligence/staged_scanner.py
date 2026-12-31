@@ -29,7 +29,9 @@ SubscriptionCallback = Callable[[list[str], str], Awaitable[None]]
 
 async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, float]]:
     """Rank configured symbols and preserve the scanner's cooldown policy."""
-    allowed = set(scanner._symbols)
+    allowed = set(
+        getattr(scanner, "_aitos_discovery_symbols", scanner._symbols)
+    )
     anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
     fingerprints = getattr(scanner, "_lightweight_fingerprints", None)
     if fingerprints is None:
