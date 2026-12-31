@@ -510,3 +510,35 @@ async def test_queue_pressure_prioritizes_market_trade_groups():
     await bus.queue_pressure_snapshot(max_groups=1)
 
     assert redis.stream_order == ["stream:market.trade.BTCUSDT"]
+
+
+@pytest.mark.asyncio
+async def test_idle_consumer_pruning_only_removes_old_records_without_pending_entries():
+    class ConsumerRedis(PendingRedis):
+        def __init__(self):
+            super().__init__()
+            self.deleted = []
+
+        async def xinfo_consumers(self, stream, group):
+            return [
+                {"name": "current", "pending": 0, "idle": 99_000_000},
+                {"name": "stale-idle", "pending": 0, "idle": 3_700_000},
+                {"name": "stale-pending", "pending": 1, "idle": 99_000_000},
+                {"name": "recent", "pending": 0, "idle": 1_000},
+            ]
+
+        async def xgroup_delconsumer(self, stream, group, consumer):
+            self.deleted.append((stream, group, consumer))
+            return 1
+
+    redis = ConsumerRedis()
+    bus = EventBus(redis)
+
+    await bus._prune_idle_consumer_records(
+        "stream:market.trade", "market-persistence", "current"
+    )
+
+    assert redis.deleted == [
+        ("stream:market.trade", "market-persistence", "stale-idle")
+    ]
+    assert bus._stale_consumer_records_pruned == 1

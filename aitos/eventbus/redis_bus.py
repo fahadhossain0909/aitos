@@ -97,6 +97,7 @@ PENDING_RECLAIM_MAX_PAGES = 2
 # check timeout while tolerating transient scheduling bursts.
 REDIS_HEALTH_PING_TIMEOUT_SECONDS = 1.5
 LIVE_CONSUMER_CLEANUP_IDLE_MS = 60_000
+IDLE_CONSUMER_RECORD_PRUNE_IDLE_MS = 3_600_000
 MAX_EVENTBUS_IN_FLIGHT = 32
 
 STREAM_MAXLEN_DEFAULTS = {
@@ -279,6 +280,7 @@ class EventBus(AITOSModule):
         self._acked_events = 0
         self._handler_failures = 0
         self._handler_timeouts = 0
+        self._stale_consumer_records_pruned = 0
         self._retry_events = 0
         self._dlq_events = 0
         self._group_create_busy = 0
@@ -386,6 +388,7 @@ class EventBus(AITOSModule):
                 "acked_events": self._acked_events,
                 "handler_failures": self._handler_failures,
                 "handler_timeouts": self._handler_timeouts,
+                "stale_consumer_records_pruned": self._stale_consumer_records_pruned,
                 "market_data_handler_timeout_seconds": MARKET_DATA_HANDLER_TIMEOUT_SECONDS,
                 "retry_events": self._retry_events,
                 "dlq_events": self._dlq_events,
@@ -1157,6 +1160,9 @@ class EventBus(AITOSModule):
             await self._ensure_group(
                 stream_key, group, start_id=start_id, reset_existing=live_only
             )
+            await self._prune_idle_consumer_records(
+                stream_key, group, consumer_name
+            )
             if live_only:
                 await self._cleanup_idle_live_consumers(
                     stream_key, group, consumer_name
@@ -1369,6 +1375,58 @@ class EventBus(AITOSModule):
                 (time.perf_counter() - read_started) * 1000.0
             )
         return reclaimed
+
+    async def _prune_idle_consumer_records(
+        self, stream_key: str, group: str, active_consumer: str
+    ) -> None:
+        """Remove old consumer identities only when they own no pending entries."""
+        try:
+            consumers = await self._redis.xinfo_consumers(stream_key, group)
+            pruned: list[str] = []
+            for item in consumers:
+                name = item.get("name", item.get(b"name"))
+                if isinstance(name, bytes):
+                    name = name.decode()
+                try:
+                    pending = int(item.get("pending", item.get(b"pending", 0)))
+                    idle = int(item.get("idle", item.get(b"idle", -1)))
+                except (TypeError, ValueError):
+                    continue
+                if (
+                    not name
+                    or name == active_consumer
+                    or pending != 0
+                    or idle < IDLE_CONSUMER_RECORD_PRUNE_IDLE_MS
+                ):
+                    continue
+                await self._redis.xgroup_delconsumer(stream_key, group, name)
+                self._stale_consumer_records_pruned += 1
+                pruned.append(name)
+            if pruned:
+                logger.info(
+                    "pruned idle Redis consumer records without pending entries",
+                    extra={
+                        "aitos_extra": {
+                            "stream": stream_key,
+                            "group": group,
+                            "count": len(pruned),
+                            "consumers": pruned[:20],
+                        }
+                    },
+                )
+        except (AttributeError, NotImplementedError):
+            return
+        except Exception as exc:
+            logger.warning(
+                "idle Redis consumer record pruning failed",
+                extra={
+                    "aitos_extra": {
+                        "stream": stream_key,
+                        "group": group,
+                        "error": str(exc),
+                    }
+                },
+            )
 
     async def _cleanup_idle_live_consumers(
         self, stream_key: str, group: str, active_consumer: str
