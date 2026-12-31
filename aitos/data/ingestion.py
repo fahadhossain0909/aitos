@@ -39,7 +39,7 @@ LIVE_ORDERBOOK_LEVELS = 1000
 LIVE_ORDERBOOK_FALLBACK_LEVELS = 100
 LIVE_DEEP_ANCHOR = "BTCUSDT"
 LIVE_DEEP_NON_BTC = 2
-LIVE_KLINE_SYMBOLS = 5
+LIVE_KLINE_SYMBOLS = 6
 LIVE_KLINE_TIMEFRAME = "1m"
 AUXILIARY_SYMBOLS = 50
 
@@ -303,9 +303,10 @@ class DataIngestionService(_LegacyDataIngestionService):
     async def update_live_kline_symbols(
         self, symbols: list[str] | tuple[str, ...]
     ) -> bool:
-        normalized = list(dict.fromkeys(s.upper() for s in symbols if s))[
-            :LIVE_KLINE_SYMBOLS
-        ]
+        candidates = [s.upper() for s in symbols if s]
+        if LIVE_DEEP_ANCHOR in {s.upper() for s in self._symbols}:
+            candidates = [LIVE_DEEP_ANCHOR, *candidates]
+        normalized = list(dict.fromkeys(candidates))[:LIVE_KLINE_SYMBOLS]
         if self._canonical_runtime is None:
             return False
         changed = await self._canonical_runtime.update_kline_symbols(normalized)

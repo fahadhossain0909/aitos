@@ -42,17 +42,16 @@ def test_staged_subscriptions_follow_the_iterator_used_by_paper_runtime() -> Non
         batches = [batch async for batch in scanner.iter_candidate_batches()]
         assert len(batches) == 1
         assert [candidate.symbol for batch in batches for candidate in batch] == [
-            "BTCUSDT",
             "ETHUSDT",
+            "SOLUSDT",
         ]
-        assert notifications[:5] == [
+        assert notifications == [
             (["BTCUSDT", "ETHUSDT", "SOLUSDT"], "TOP_50"),
             (["BTCUSDT", "ETHUSDT", "SOLUSDT"], "TOP_25"),
-            (["BTCUSDT", "ETHUSDT", "SOLUSDT"], "TOP_10"),
-            (["BTCUSDT", "ETHUSDT", "SOLUSDT"], "TOP_5"),
-            (["BTCUSDT", "ETHUSDT"], "TOP_2"),
+            (["ETHUSDT", "SOLUSDT"], "TOP_10"),
+            (["ETHUSDT", "SOLUSDT"], "TOP_5"),
+            (["ETHUSDT", "SOLUSDT"], "TOP_2"),
         ]
-        assert notifications[5:] == [(["ETHUSDT", "BTCUSDT"], "TOP_2")]
 
     asyncio.run(run())
 
@@ -69,7 +68,7 @@ def test_staged_subscription_hook_installation_is_idempotent() -> None:
         await install_staged_scan(scanner, on_subscription_change)
         selected = await scanner._lightweight_rank_symbols(limit=10)
 
-        assert selected == ["BTCUSDT", "ETHUSDT"]
+        assert selected == ["ETHUSDT", "SOLUSDT"]
         assert calls == ["TOP_50", "TOP_25", "TOP_10", "TOP_5", "TOP_2"]
 
     asyncio.run(run())

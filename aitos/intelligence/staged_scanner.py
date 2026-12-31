@@ -273,13 +273,14 @@ async def install_staged_scan(
                         extra={"aitos_extra": {"symbol": anchor, "error": str(exc)}},
                     )
             ranked_symbols = [symbol for symbol, _ in ranked]
-            top10_symbols = ([anchor] if anchor in top25 else []) + [
+            non_anchor_top25 = [
                 symbol
                 for symbol in ranked_symbols
                 if symbol in top25 and symbol != anchor
-            ][: TOP_10 - (1 if anchor in top25 else 0)]
+            ]
+            top10_symbols = non_anchor_top25[:TOP_10]
             top5_symbols = top10_symbols[:TOP_5]
-            deep = top10_symbols[:TOP_2]
+            deep = top5_symbols[:TOP_2]
             await on_subscription_change(top10_symbols, "TOP_10")
             await on_subscription_change(top5_symbols, "TOP_5")
             await on_subscription_change(deep, "TOP_2")
@@ -359,9 +360,7 @@ async def install_staged_scan(
         # Subscribe the ranked tiers first, then spend expensive analysis only
         # on the final Top-2 candidates.
         non_anchor = [symbol for symbol in top25 if symbol != anchor]
-        top10 = ([anchor] if anchor in top25 else []) + non_anchor[
-            : TOP_10 - (1 if anchor in top25 else 0)
-        ]
+        top10 = non_anchor[:TOP_10]
         top5 = top10[:TOP_5]
         deep_symbols = top5[:TOP_2]
         await on_subscription_change(top10, "TOP_10")
@@ -440,9 +439,10 @@ async def install_staged_scan(
                 if anchor in scanner._symbols and anchor not in top50:
                     top50 = [anchor, *top50[: TOP_50 - 1]]
             top25 = top50[:TOP_25]
-            top10 = top25[:TOP_10]
+            top10 = [symbol for symbol in top25 if symbol != anchor][:TOP_10]
             top5 = top10[:TOP_5]
             top2 = top5[:TOP_2]
+            scanner._aitos_ranked_top2_symbols = tuple(top2)
             await on_subscription_change(top50, "TOP_50")
             await on_subscription_change(top25, "TOP_25")
             await on_subscription_change(top10, "TOP_10")
@@ -458,6 +458,7 @@ async def install_staged_scan(
         async def _iter_candidate_batches_with_subscriptions(*args: Any, **kwargs: Any):
             scanner._last_candidate_count = 0
             scanner._last_candidate_symbols = ()
+            scanner._aitos_ranked_top2_symbols = ()
             batches: list[list[Any]] = []
             candidates: list[Any] = []
             async for batch in original_iter_candidate_batches(*args, **kwargs):
@@ -475,7 +476,14 @@ async def install_staged_scan(
                 scanner._last_candidate_symbols = tuple(
                     sorted({item.symbol for item in top2})
                 )
-                await on_subscription_change([item.symbol for item in top2], "TOP_2")
+                # The ranked Top-2 subscription was applied before scanning.
+                # Do not shrink it to only candidates that survived scan_symbol():
+                # a rejected/stale candidate must remain subscribed so its live
+                # order book can recover and be reconsidered on the next cycle.
+                if not getattr(scanner, "_aitos_ranked_top2_symbols", ()):
+                    await on_subscription_change(
+                        [item.symbol for item in top2], "TOP_2"
+                    )
 
                 def candidate_key(item: Any) -> str:
                     return str(

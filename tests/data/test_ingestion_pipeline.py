@@ -1,6 +1,8 @@
+import asyncio
 from datetime import date, datetime, timezone
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 from aitos.data.incremental import (
     DownloadItem,
@@ -90,3 +92,50 @@ def test_existing_partition_skips_raw_download(tmp_path: Path):
     result = DatasetIngestionPipeline(downloader, parquet_root, {}).run([item])
     assert result.downloaded == ()
     assert result.written == ()
+
+
+def test_live_kline_and_orderbook_subscriptions_keep_anchor_separate_from_candidates():
+    from aitos.data.ingestion import DataIngestionService, LIVE_KLINE_SYMBOLS
+
+    class Runtime:
+        def __init__(self):
+            self.kline_symbols = []
+            self.orderbook_symbols = []
+
+        async def update_kline_symbols(self, symbols):
+            self.kline_symbols = list(symbols)
+            return True
+
+        async def update_orderbook_symbols(self, symbols):
+            self.orderbook_symbols = list(symbols)
+            return True
+
+    async def run():
+        runtime = Runtime()
+        service = SimpleNamespace(
+            _symbols=["BTCUSDT", "ETHUSDT", "SOLUSDT"],
+            _canonical_runtime=runtime,
+            _live_kline_symbols=[],
+        )
+        changed = await DataIngestionService.update_live_kline_symbols(
+            service,
+            ["ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "ADAUSDT"],
+        )
+        assert changed is True
+        assert runtime.kline_symbols == [
+            "BTCUSDT",
+            "ETHUSDT",
+            "SOLUSDT",
+            "XRPUSDT",
+            "BNBUSDT",
+            "ADAUSDT",
+        ]
+        assert len(runtime.kline_symbols) == LIVE_KLINE_SYMBOLS == 6
+
+        changed = await DataIngestionService.update_live_deep_orderbooks(
+            service, ["FXSUSDT", "XRPUSDT"]
+        )
+        assert changed is True
+        assert runtime.orderbook_symbols == ["BTCUSDT", "FXSUSDT", "XRPUSDT"]
+
+    asyncio.run(run())

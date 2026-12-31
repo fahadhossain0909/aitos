@@ -98,12 +98,12 @@ async def test_live_universe_path_uses_tickers_then_deep_scans_top_two_only():
     assert len(scanner.scan_calls) == 2
     assert len(result) == 2
     assert scanner._last_candidate_count == 2
-    assert scanner._last_candidate_symbols == ("S0", "S1")
+    assert scanner._last_candidate_symbols == ("S2", "S3")
     assert [s for s, _ in stages] == ["TOP_50", "TOP_25", "TOP_10", "TOP_5", "TOP_2"]
     assert stages[0][1][0] == "S0"
     assert len(stages[2][1]) == 10
     assert len(stages[3][1]) == 5
-    assert stages[-1][1] == ["S0", "S1"]
+    assert stages[-1][1] == ["S2", "S3"]
 
 
 class BatchScanner(Scanner):
@@ -111,16 +111,17 @@ class BatchScanner(Scanner):
         raise AssertionError("legacy candle-based universe ranking must not run")
 
     async def iter_candidate_batches(self):
-        candidates = [
+        selected = await self._lightweight_rank_symbols(limit=10)
+        yield [
             SimpleNamespace(
-                symbol=f"S{i}",
-                composite_score=float(i),
-                candidate_id=f"candidate-{i}",
+                symbol=symbol,
+                composite_score=float(index),
+                candidate_id=f"candidate-{symbol[1:]}",
                 direction=SimpleNamespace(value="LONG"),
             )
-            for i in range(4)
+            for index, symbol in enumerate(selected)
+            if symbol == "S3"
         ]
-        yield candidates
 
 
 @pytest.mark.asyncio
@@ -133,21 +134,16 @@ async def test_runtime_batch_path_uses_live_rank_and_enriches_only_promoted_top_
 
     await install_staged_scan(scanner, changed)
     scanner._candidate_rotation = Cooldown()
-    selected = await scanner._lightweight_rank_symbols(limit=10)
     batches = [batch async for batch in scanner.iter_candidate_batches()]
 
-    assert selected[:2] == ["S0", "S2"]
     assert len(batches) == 1
-    assert scanner._last_candidate_count == 2
-    assert scanner._last_candidate_symbols == ("S2", "S3")
-    assert scanner._aitos_historical_intelligence.calls == ["S3", "S2"]
+    assert scanner._aitos_ranked_top2_symbols == ("S2", "S3")
+    assert scanner._last_candidate_count == 1
+    assert scanner._last_candidate_symbols == ("S3",)
+    assert scanner._aitos_historical_intelligence.calls == ["S3"]
+    assert stages[-1] == ("TOP_2", ["S2", "S3"])
     by_symbol = {item.symbol: item for item in batches[0]}
     assert by_symbol["S3"]._aitos_historical_context["available"] is False
-    assert by_symbol["S2"]._aitos_historical_context["available"] is False
-    assert (
-        by_symbol["S0"]._aitos_historical_context["reason"]
-        == "not_promoted_for_deep_history"
-    )
 
 
 class EmptyBatchScanner(Scanner):

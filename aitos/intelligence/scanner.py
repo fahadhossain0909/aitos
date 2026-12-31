@@ -951,6 +951,9 @@ class OpportunityScanner(AITOSModule):
             details={
                 "last_candidate_count": self._last_candidate_count,
                 "last_candidate_symbols": list(self._last_candidate_symbols),
+                "ranked_top2_symbols": list(
+                    getattr(self, "_aitos_ranked_top2_symbols", ())
+                ),
                 "scan_runtime": self._scan_runtime_snapshot(),
                 "background_work": self.background_work_snapshot(),
                 "symbols_tracked": len(self._symbols),
