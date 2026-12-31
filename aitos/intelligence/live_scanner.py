@@ -6,12 +6,12 @@ import asyncio
 import math
 import time
 from collections import OrderedDict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 
 from aitos.core.contracts import Event
-from aitos.core.immutable import freeze_value
+from aitos.core.immutable import FrozenDict, FrozenList, freeze_value
 from aitos.eventbus.consumer_fencing import assert_current_consumer_fence
 from aitos.eventbus.redis_bus import EventBus, Subscription
 from aitos.intelligence.order_flow_engine import OrderFlowEngine
@@ -180,18 +180,10 @@ class LiveScannerCache:
             if getattr(state, "order_flow", None) is not None
             else None
         )
+        # Nested book/depth structures are frozen once when they enter the
+        # canonical cache. Rebuilding the same recursive immutable copies for
+        # every scanner pass used to consume the event-loop thread under load.
         order_book = state.order_book
-        if order_book is not None and order_book.depth_event is not None:
-            # The dataclass is frozen, but its nested event mapping is not.
-            # Freeze a detached copy so consumers cannot mutate canonical state.
-            order_book = OrderBookSnapshot(
-                symbol=order_book.symbol,
-                bids=order_book.bids,
-                asks=order_book.asks,
-                last_update_id=order_book.last_update_id,
-                timestamp=order_book.timestamp,
-                depth_event=freeze_value(order_book.depth_event),
-            )
         return LiveMarketSnapshot(
             symbol=normalized,
             version=state.version,
@@ -206,9 +198,7 @@ class LiveScannerCache:
             last_book_trace_id=state.last_book_trace_id,
             last_trade_event_id=state.last_trade_event_id,
             last_book_event_id=state.last_book_event_id,
-            depth_event_history=tuple(
-                freeze_value(event) for event in state.depth_event_history
-            ),
+            depth_event_history=tuple(state.depth_event_history),
             awaiting_book_recovery=bool(state.awaiting_book_recovery),
             book_sequence_gaps=int(state.book_sequence_gaps),
         )
@@ -558,13 +548,18 @@ class LiveScannerCache:
             state.depth_history_gap_at_ms = int(book.timestamp.timestamp() * 1000)
         else:
             state.awaiting_book_recovery = False
+        depth_payload = book.depth_event
+        if depth_payload is not None and not isinstance(
+            depth_payload, (FrozenDict, FrozenList)
+        ):
+            book = replace(book, depth_event=freeze_value(depth_payload))
         state.order_book = book
         if book.depth_event:
             event_payload = dict(book.depth_event)
             if depth_sequence_gap:
                 event_payload["sequence_gap"] = True
             depth_event = state.trade_depth_matcher.add_depth_event(event_payload)
-            state.depth_event_history.append(depth_event)
+            state.depth_event_history.append(freeze_value(depth_event))
         state.last_book_at = received_at
         state.last_book_source_at = book.timestamp
         state.last_book_received_at = received_at
@@ -760,13 +755,18 @@ class LiveScannerCache:
             state.depth_history_gap_at_ms = int(book.timestamp.timestamp() * 1000)
         else:
             state.awaiting_book_recovery = False
+        depth_payload = book.depth_event
+        if depth_payload is not None and not isinstance(
+            depth_payload, (FrozenDict, FrozenList)
+        ):
+            book = replace(book, depth_event=freeze_value(depth_payload))
         state.order_book = book
         if book.depth_event:
             event_payload = dict(book.depth_event)
             if depth_sequence_gap:
                 event_payload["sequence_gap"] = True
             depth_event = state.trade_depth_matcher.add_depth_event(event_payload)
-            state.depth_event_history.append(depth_event)
+            state.depth_event_history.append(freeze_value(depth_event))
         state.last_book_at = received_at
         state.last_book_source_at = event.event_time
         state.last_book_received_at = received_at

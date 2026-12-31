@@ -515,8 +515,15 @@ async def test_immutable_snapshot_detaches_and_freezes_nested_depth_payloads():
     assert book.depth_event["reductions"][0]["quantity"] == 1.0
     state = cache.snapshot("BTCUSDT")
     assert state is not None
-    assert state.order_book is book
+    assert state.order_book is not book
+    assert state.order_book.depth_event is not book.depth_event
     assert state.order_book.depth_event["reductions"][0]["quantity"] == 1.0
+    # Immutable nested state is reused across scans instead of deep-copied
+    # recursively on the event-loop thread for every snapshot.
+    next_snapshot = cache.snapshot_immutable("BTCUSDT")
+    assert next_snapshot is not None
+    assert next_snapshot.order_book is snapshot.order_book
+    assert next_snapshot.depth_event_history[0] is snapshot.depth_event_history[0]
 
 
 @pytest.mark.asyncio
