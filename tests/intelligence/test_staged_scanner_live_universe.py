@@ -213,8 +213,6 @@ async def test_live_top10_rotation_reaches_every_ranked_challenger():
     assert scanner.scan_calls.count("S0") == 9
     assert set(scanner.scan_calls) == {f"S{i}" for i in range(10)}
     assert len(scanner.scan_calls) == 18
-    top2_cycles = [
-        symbols for stage, symbols in stages if stage == "TOP_2"
-    ]
+    top2_cycles = [symbols for stage, symbols in stages if stage == "TOP_2"]
     assert len(top2_cycles) == 9
     assert len({symbols[1] for symbols in top2_cycles}) == 9

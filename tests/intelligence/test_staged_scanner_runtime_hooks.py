@@ -72,8 +72,16 @@ def test_staged_subscription_hook_installation_is_idempotent() -> None:
         assert first == ["BTCUSDT", "ETHUSDT"]
         assert second == ["BTCUSDT", "SOLUSDT"]
         assert calls == [
-            "TOP_50", "TOP_25", "TOP_10", "TOP_5", "TOP_2",
-            "TOP_50", "TOP_25", "TOP_10", "TOP_5", "TOP_2",
+            "TOP_50",
+            "TOP_25",
+            "TOP_10",
+            "TOP_5",
+            "TOP_2",
+            "TOP_50",
+            "TOP_25",
+            "TOP_10",
+            "TOP_5",
+            "TOP_2",
         ]
 
     asyncio.run(run())
