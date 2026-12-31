@@ -81,3 +81,44 @@ async def test_resolve_live_universe_adds_only_liquid_dynamic_perpetuals():
             ]
 
     assert await resolve_live_universe(Exchange()) == ["BTCUSDT", "ALPHAUSDT"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_live_universe_can_return_full_metadata_eligible_discovery_set():
+    class Metadata:
+        def __init__(self, onboard_date=0):
+            self.status = "TRADING"
+            self.contract_type = "PERPETUAL"
+            self.quote_asset = "USDT"
+            self.onboard_date = onboard_date
+
+    class Exchange:
+        async def fetch_exchange_info(self, symbols=None):
+            return {
+                "BTCUSDT": Metadata(),
+                "ALPHAUSDT": Metadata(),
+                "BETAUSDT": Metadata(),
+                "NEWUSDT": Metadata(9_999_999_999_999),
+                "QUARTERUSDT": type(
+                    "Quarterly",
+                    (),
+                    {
+                        "status": "TRADING",
+                        "contract_type": "CURRENT_QUARTER",
+                        "quote_asset": "USDT",
+                        "onboard_date": 0,
+                    },
+                )(),
+            }
+
+        async def fetch_24h_tickers(self):
+            raise AssertionError("full discovery must not pre-filter by 24h volume")
+
+    symbols = await resolve_live_universe(
+        Exchange(),
+        min_contract_age_days=30,
+        universe_limit=5000,
+        include_all_eligible=True,
+    )
+
+    assert symbols == ["BTCUSDT", "ALPHAUSDT", "BETAUSDT"]

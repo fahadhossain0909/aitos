@@ -53,6 +53,7 @@ async def resolve_live_universe(
     min_contract_age_days: int = 30,
     dynamic_limit: int = 35,
     universe_limit: int = 100,
+    include_all_eligible: bool = False,
 ) -> list[str]:
     """Return core contracts plus a small, liquid, metadata-eligible dynamic set.
 
@@ -72,6 +73,19 @@ async def resolve_live_universe(
         )
     }
     core_candidates = [s for s in core_symbols if s in eligible]
+    if include_all_eligible:
+        # Keep the complete metadata-eligible contract set available to the
+        # staged ranker. This is a discovery universe, not a subscription list:
+        # live trades, klines and books are still promoted in bounded tiers.
+        selected = core_candidates + sorted(
+            symbol for symbol in eligible if symbol not in set(core_candidates)
+        )
+        selected = list(dict.fromkeys(selected))[: max(1, universe_limit)]
+        if not selected:
+            raise RuntimeError(
+                "exchange returned no eligible, trusted USDT perpetual symbols"
+            )
+        return selected
     core = list(core_candidates)
     ticker_method = getattr(exchange, "fetch_24h_tickers", None)
     dynamic: list[tuple[str, float]] = []

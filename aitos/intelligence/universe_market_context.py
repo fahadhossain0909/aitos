@@ -12,7 +12,7 @@ import asyncio
 import json
 import math
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from concurrent.futures import Executor
 from typing import Any
 
@@ -99,6 +99,9 @@ class UniverseMarketContext:
         self.ttl_seconds = max(5, ttl_seconds)
         self.max_symbols = max(50, max_symbols)
         self._memory: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        # Bounded per-symbol price history derives short-horizon opportunity
+        # features from the existing all-market ticker stream without REST fan-out.
+        self._price_history: dict[str, deque[tuple[float, float]]] = {}
         # Rows stay as dicts until flush: JSON serialization is a flush-time
         # cost, not a per-ticker cost on the market-data hot path.
         self._pending: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -198,6 +201,21 @@ class UniverseMarketContext:
     ) -> None:
         for symbol, row in rows:
             self.metrics["ticker_events"] += 1
+            history = self._price_history.get(symbol)
+            if history is None:
+                history = deque(maxlen=360)
+                self._price_history[symbol] = history
+            timestamp = float(row["timestamp"])
+            price = float(row["last_price"])
+            if history and timestamp < history[-1][0]:
+                # Out-of-order ticker frames must not corrupt rolling returns.
+                continue
+            if not history or timestamp > history[-1][0]:
+                history.append((timestamp, price))
+            cutoff = timestamp - 300.0
+            while len(history) > 2 and history[0][0] < cutoff:
+                history.popleft()
+            row.update(self._short_term_features(history, timestamp, price))
             self._memory[symbol] = row
             self._memory.move_to_end(symbol)
             while len(self._memory) > self.max_symbols:
@@ -280,15 +298,77 @@ class UniverseMarketContext:
         return result
 
     @staticmethod
+    def _short_term_features(
+        history: deque[tuple[float, float]], timestamp: float, price: float
+    ) -> dict[str, float]:
+        def baseline(seconds: float) -> float:
+            target = timestamp - seconds
+            value = 0.0
+            for observed_at, observed_price in history:
+                if observed_at <= target:
+                    value = observed_price
+                else:
+                    break
+            return value
+
+        def range_pct(seconds: float) -> float:
+            cutoff = timestamp - seconds
+            values = [
+                observed_price
+                for observed_at, observed_price in history
+                if observed_at >= cutoff
+            ]
+            if len(values) < 2 or price <= 0:
+                return 0.0
+            return max(0.0, (max(values) - min(values)) / price * 100.0)
+
+        price_1m = baseline(60.0)
+        price_5m = baseline(300.0)
+        return {
+            "momentum_1m_pct": (
+                (price / price_1m - 1.0) * 100.0 if price_1m > 0 else 0.0
+            ),
+            "momentum_5m_pct": (
+                (price / price_5m - 1.0) * 100.0 if price_5m > 0 else 0.0
+            ),
+            "range_1m_pct": range_pct(60.0),
+            "range_5m_pct": range_pct(300.0),
+        }
+
+    @staticmethod
     def score(row):
-        """Approximate the legacy median-quote-activity screen from 24h tickers."""
+        """Rank liquid contracts using liquidity, short-horizon movement and spread."""
         quote_volume = max(0.0, float(row.get("quote_volume_24h", 0.0)))
         if quote_volume <= 0:
             return -1.0
-        average_quote_activity = quote_volume / 1440.0
-        range_pct = max(0.0, float(row.get("range_pct_24h", 0.0)))
-        stability = 1.0 / (1.0 + range_pct)
-        return round(average_quote_activity * stability, 6)
+        trade_count = max(0.0, float(row.get("trade_count_24h", 0.0)))
+        liquidity = min(10.0, max(0.0, (math.log10(quote_volume) - 5.0) * 2.5))
+        activity = min(10.0, math.log10(trade_count + 1.0) * 1.25)
+        momentum = min(
+            10.0,
+            abs(float(row.get("momentum_1m_pct", 0.0))) * 10.0
+            + abs(float(row.get("momentum_5m_pct", 0.0))) * 2.0,
+        )
+        short_range = float(row.get("range_1m_pct", 0.0))
+        volatility = (
+            max(0.0, 10.0 - abs(short_range - 0.25) * 15.0)
+            if short_range > 0
+            else 5.0
+        )
+        spread_pct = row.get("spread_pct")
+        spread = (
+            5.0
+            if spread_pct is None
+            else max(0.0, min(10.0, 10.0 - max(0.0, float(spread_pct)) * 200.0))
+        )
+        return round(
+            0.35 * liquidity
+            + 0.25 * momentum
+            + 0.15 * volatility
+            + 0.15 * spread
+            + 0.10 * activity,
+            6,
+        )
 
     async def rank(self):
         rows = await self.snapshot()

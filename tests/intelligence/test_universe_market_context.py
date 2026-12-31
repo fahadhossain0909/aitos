@@ -231,3 +231,41 @@ async def test_started_flush_loop_batches_ticker_updates_into_one_pipeline():
         assert len(await service.snapshot()) == 3
     finally:
         await service.stop()
+
+
+def test_short_term_ticker_history_produces_momentum_and_range_features():
+    service = UniverseMarketContext()
+    service._apply_ticker_rows(
+        [("ALTUSDT", {"timestamp": 1_000.0, "last_price": 100.0})]
+    )
+    service._apply_ticker_rows(
+        [("ALTUSDT", {"timestamp": 1_060.0, "last_price": 101.0})]
+    )
+    service._apply_ticker_rows(
+        [("ALTUSDT", {"timestamp": 1_300.0, "last_price": 103.0})]
+    )
+
+    row = service._memory["ALTUSDT"]
+    assert row["momentum_1m_pct"] == pytest.approx(1.0)
+    assert row["momentum_5m_pct"] == pytest.approx(3.0)
+    assert row["range_1m_pct"] == pytest.approx(0.0)
+    assert row["range_5m_pct"] > 0.0
+
+
+def test_universe_score_rewards_short_term_opportunity_without_ignoring_liquidity():
+    base = {
+        "quote_volume_24h": 100_000_000.0,
+        "trade_count_24h": 100_000,
+        "spread_pct": 0.005,
+        "momentum_1m_pct": 0.0,
+        "momentum_5m_pct": 0.0,
+        "range_1m_pct": 0.25,
+    }
+    moving = {
+        **base,
+        "momentum_1m_pct": 0.3,
+        "momentum_5m_pct": 0.8,
+        "range_1m_pct": 0.4,
+    }
+
+    assert UniverseMarketContext.score(moving) > UniverseMarketContext.score(base)

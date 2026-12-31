@@ -47,7 +47,10 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
         fingerprints[symbol] = (
             f"{round(float(row.get('last_price', 0.0)), 10)}:"
             f"{round(float(row.get('change_pct_24h', 0.0)), 5)}:"
-            f"{round(float(row.get('quote_volume_24h', 0.0)), 2)}"
+            f"{round(float(row.get('quote_volume_24h', 0.0)), 2)}:"
+            f"{round(float(row.get('momentum_1m_pct', 0.0)), 5)}:"
+            f"{round(float(row.get('momentum_5m_pct', 0.0)), 5)}:"
+            f"{round(float(row.get('range_1m_pct', 0.0)), 5)}"
         )
         if (
             rotation is not None
