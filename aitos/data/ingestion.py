@@ -39,6 +39,7 @@ LIVE_ORDERBOOK_LEVELS = 1000
 LIVE_ORDERBOOK_FALLBACK_LEVELS = 100
 LIVE_DEEP_ANCHOR = "BTCUSDT"
 LIVE_DEEP_NON_BTC = 2
+LIVE_TRADE_SYMBOLS = 50
 LIVE_KLINE_SYMBOLS = 6
 LIVE_KLINE_TIMEFRAME = "1m"
 AUXILIARY_SYMBOLS = 50
@@ -277,7 +278,7 @@ class DataIngestionService(_LegacyDataIngestionService):
         candidates = [s.upper() for s in symbols if s]
         if LIVE_DEEP_ANCHOR in {s.upper() for s in self._symbols}:
             candidates = [LIVE_DEEP_ANCHOR, *candidates]
-        normalized = list(dict.fromkeys(candidates))
+        normalized = list(dict.fromkeys(candidates))[:LIVE_TRADE_SYMBOLS]
         if self._canonical_runtime is None or normalized == self._live_trade_symbols:
             return False
         previous = list(self._live_trade_symbols)

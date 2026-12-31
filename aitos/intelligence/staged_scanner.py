@@ -254,10 +254,7 @@ async def install_staged_scan(
                 scanner._last_candidate_symbols = ()
                 return []
             anchor = scanner._reference_symbol or "BTCUSDT"
-            scores = dict(ranked)
             top50 = [symbol for symbol, _ in ranked[:TOP_50]]
-            if anchor in scores and anchor not in top50:
-                top50 = [anchor, *top50[: TOP_50 - 1]]
             await on_subscription_change(top50, "TOP_50")
             top25 = top50[:TOP_25]
             await on_subscription_change(top25, "TOP_25")
@@ -272,15 +269,10 @@ async def install_staged_scan(
                         "live-universe reference candle unavailable",
                         extra={"aitos_extra": {"symbol": anchor, "error": str(exc)}},
                     )
-            ranked_symbols = [symbol for symbol, _ in ranked]
-            non_anchor_top25 = [
-                symbol
-                for symbol in ranked_symbols
-                if symbol in top25 and symbol != anchor
-            ]
-            top10_symbols = non_anchor_top25[:TOP_10]
+            top10_symbols = top25[:TOP_10]
             top5_symbols = top10_symbols[:TOP_5]
             deep = top5_symbols[:TOP_2]
+            scanner._aitos_ranked_top2_symbols = tuple(deep)
             await on_subscription_change(top10_symbols, "TOP_10")
             await on_subscription_change(top5_symbols, "TOP_5")
             await on_subscription_change(deep, "TOP_2")
@@ -336,8 +328,6 @@ async def install_staged_scan(
             )
             if score >= 0
         ][:TOP_50]
-        if anchor in symbols and anchor not in top50:
-            top50 = [anchor, *top50[: TOP_50 - 1]]
         await on_subscription_change(top50, "TOP_50")
 
         medium_scores = {
@@ -353,16 +343,14 @@ async def install_staged_scan(
             )
             if score >= 0
         ][:TOP_25]
-        if anchor in top50 and anchor not in top25:
-            top25 = [anchor, *top25[: TOP_25 - 1]]
         await on_subscription_change(top25, "TOP_25")
 
         # Subscribe the ranked tiers first, then spend expensive analysis only
         # on the final Top-2 candidates.
-        non_anchor = [symbol for symbol in top25 if symbol != anchor]
-        top10 = non_anchor[:TOP_10]
+        top10 = top25[:TOP_10]
         top5 = top10[:TOP_5]
         deep_symbols = top5[:TOP_2]
+        scanner._aitos_ranked_top2_symbols = tuple(deep_symbols)
         await on_subscription_change(top10, "TOP_10")
         await on_subscription_change(top5, "TOP_5")
         await on_subscription_change(deep_symbols, "TOP_2")
@@ -417,13 +405,10 @@ async def install_staged_scan(
 
         async def _rank_and_subscribe(*args: Any, **kwargs: Any) -> list[str]:
             universe = getattr(scanner, "_aitos_universe_market_context", None)
-            anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
             if universe is not None:
                 ranked = await _rank_live_universe(scanner, universe)
                 ranked_symbols = [symbol for symbol, _score in ranked]
                 top50 = ranked_symbols[:TOP_50]
-                if anchor in ranked_symbols and anchor not in top50:
-                    top50 = [anchor, *top50[: TOP_50 - 1]]
             else:
                 rank_args = list(args)
                 rank_kwargs = dict(kwargs)
@@ -436,10 +421,8 @@ async def install_staged_scan(
                     *rank_args, **rank_kwargs
                 )
                 top50 = list(ranked_symbols[:TOP_50])
-                if anchor in scanner._symbols and anchor not in top50:
-                    top50 = [anchor, *top50[: TOP_50 - 1]]
             top25 = top50[:TOP_25]
-            top10 = [symbol for symbol in top25 if symbol != anchor][:TOP_10]
+            top10 = top25[:TOP_10]
             top5 = top10[:TOP_5]
             top2 = top5[:TOP_2]
             scanner._aitos_ranked_top2_symbols = tuple(top2)
