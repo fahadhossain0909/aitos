@@ -725,6 +725,72 @@ class PostgresMarketDataRepository:
             )
         return [dict(row) for row in rows]
 
+    async def purge_projected_market_event_history(
+        self, *, retention_seconds: float = 86_400.0, batch_limit: int = 2_000
+    ) -> dict[str, int]:
+        """Delete only fully projected inbox batches older than the replay window.
+
+        ClickHouse is the historical projection. PostgreSQL inbox rows are a
+        bounded delivery/recovery journal, not a second permanent event store.
+        Pending, batched, leased, failed, and dead-letter records are never
+        eligible for retention cleanup.
+        """
+        self._require_initialized()
+        retention = max(3_600.0, min(30 * 86_400.0, float(retention_seconds)))
+        limit = max(1, min(10_000, int(batch_limit)))
+        async with self._pool.acquire() as conn, conn.transaction():
+            rows = await conn.fetch(
+                """
+                SELECT batch_id
+                FROM aitos_market_event_batches
+                WHERE state = 'projected'
+                  AND projected_at < now() - ($1 * interval '1 second')
+                ORDER BY projected_at, batch_id
+                LIMIT $2
+                FOR UPDATE SKIP LOCKED
+                """,
+                retention,
+                limit,
+            )
+            batch_ids = [str(row["batch_id"]) for row in rows]
+            if not batch_ids:
+                return {
+                    "batches_deleted": 0,
+                    "batch_items_deleted": 0,
+                    "inbox_rows_deleted": 0,
+                }
+
+            item_result = await conn.execute(
+                "DELETE FROM aitos_market_event_batch_items WHERE batch_id = ANY($1::text[])",
+                batch_ids,
+            )
+            inbox_result = await conn.execute(
+                """DELETE FROM aitos_market_event_inbox
+                WHERE batch_id = ANY($1::text[]) AND status = 'projected'
+                  AND projected_at < now() - ($2 * interval '1 second')""",
+                batch_ids,
+                retention,
+            )
+            batch_result = await conn.execute(
+                """DELETE FROM aitos_market_event_batches
+                WHERE batch_id = ANY($1::text[]) AND state = 'projected'
+                  AND projected_at < now() - ($2 * interval '1 second')""",
+                batch_ids,
+                retention,
+            )
+
+        def affected(result: str) -> int:
+            try:
+                return int(result.rsplit(" ", 1)[-1])
+            except (TypeError, ValueError):
+                return 0
+
+        return {
+            "batches_deleted": affected(batch_result),
+            "batch_items_deleted": affected(item_result),
+            "inbox_rows_deleted": affected(inbox_result),
+        }
+
     async def get_market_event_batch_state(self, *, batch_id: str) -> str | None:
         """Read a batch state so duplicate Redis deliveries can observe completion."""
         self._require_initialized()

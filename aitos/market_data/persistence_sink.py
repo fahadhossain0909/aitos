@@ -111,6 +111,14 @@ class CanonicalMarketDataPersistenceSink:
         self._subscriptions: list[Subscription] = []
         self._workers: list[asyncio.Task] = []
         self._durable_inbox_recovery_task: asyncio.Task | None = None
+        self._durable_inbox_cleanup_task: asyncio.Task | None = None
+        self._durable_inbox_cleanup_runs = 0
+        self._durable_inbox_cleanup_batches = 0
+        self._durable_inbox_cleanup_rows = 0
+        self._durable_inbox_cleanup_errors = 0
+        self._durable_inbox_cleanup_last_error: str | None = None
+        self._durable_inbox_cleanup_last_success: float | None = None
+        self._durable_inbox_cleanup_last_duration_ms: float | None = None
         self._durable_inbox_recovery_batches = 0
         self._durable_inbox_recovery_events = 0
         self._durable_inbox_recovery_errors = 0
@@ -144,7 +152,7 @@ class CanonicalMarketDataPersistenceSink:
             from aitos.data.postgres_repository import PostgresMarketDataRepository
 
             self._durable_inbox_repository = PostgresMarketDataRepository(
-                postgres_dsn, min_size=1, max_size=3
+                postgres_dsn, min_size=1, max_size=5
             )
             await self._durable_inbox_repository.initialize({})
             self._owns_durable_inbox_repository = True
@@ -185,9 +193,19 @@ class CanonicalMarketDataPersistenceSink:
                 self._durable_inbox_recovery_loop(),
                 name="durable-market-inbox-recovery",
             )
+            self._durable_inbox_cleanup_task = asyncio.create_task(
+                self._durable_inbox_cleanup_loop(),
+                name="durable-market-inbox-retention-cleanup",
+            )
         self._initialized = True
 
     async def shutdown(self) -> None:
+        if self._durable_inbox_cleanup_task is not None:
+            self._durable_inbox_cleanup_task.cancel()
+            await asyncio.gather(
+                self._durable_inbox_cleanup_task, return_exceptions=True
+            )
+            self._durable_inbox_cleanup_task = None
         if self._durable_inbox_recovery_task is not None:
             self._durable_inbox_recovery_task.cancel()
             await asyncio.gather(
@@ -240,6 +258,60 @@ class CanonicalMarketDataPersistenceSink:
             self._durable_inbox_repository = None
             self._owns_durable_inbox_repository = False
         self._initialized = False
+
+    async def _durable_inbox_cleanup_loop(self) -> None:
+        """Incrementally prune only projected delivery history outside replay retention."""
+        repository = self._durable_inbox_repository
+        if repository is None:
+            return
+        retention_seconds = self._positive_env_float(
+            "AITOS_DURABLE_INBOX_RETENTION_SECONDS", 86_400.0
+        )
+        interval_seconds = self._positive_env_float(
+            "AITOS_DURABLE_INBOX_CLEANUP_INTERVAL_SECONDS", 900.0
+        )
+        batch_limit = self._bounded_env_int(
+            "AITOS_DURABLE_INBOX_CLEANUP_BATCH_SIZE", 2_000, minimum=1, maximum=10_000
+        )
+        max_batches = self._bounded_env_int(
+            "AITOS_DURABLE_INBOX_CLEANUP_MAX_BATCHES", 25, minimum=1, maximum=500
+        )
+        while True:
+            started = time.perf_counter()
+            deleted_batches = 0
+            deleted_items = 0
+            deleted_rows = 0
+            try:
+                for _ in range(max_batches):
+                    result = await repository.purge_projected_market_event_history(
+                        retention_seconds=retention_seconds,
+                        batch_limit=batch_limit,
+                    )
+                    count = int(result.get("batches_deleted", 0))
+                    if count <= 0:
+                        break
+                    deleted_batches += count
+                    deleted_items += int(result.get("batch_items_deleted", 0))
+                    deleted_rows += int(result.get("inbox_rows_deleted", 0))
+                    # Yield to ACK-critical persistence/recovery work between
+                    # bounded transactions; retention cleanup is background work.
+                    await asyncio.sleep(0.05)
+                self._durable_inbox_cleanup_runs += 1
+                self._durable_inbox_cleanup_batches += deleted_batches
+                self._durable_inbox_cleanup_rows += deleted_rows
+                self._durable_inbox_cleanup_last_duration_ms = round(
+                    (time.perf_counter() - started) * 1000.0, 3
+                )
+                self._durable_inbox_cleanup_last_success = time.time()
+                self._durable_inbox_cleanup_last_error = None
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._durable_inbox_cleanup_errors += 1
+                self._durable_inbox_cleanup_last_error = (
+                    f"{type(exc).__name__}: {str(exc)[:300]}"
+                )
+            await asyncio.sleep(interval_seconds)
 
     async def _wait(self, subscription: Subscription) -> None:
         try:
@@ -957,6 +1029,14 @@ class CanonicalMarketDataPersistenceSink:
             return default
         return value if value > 0 and value < float("inf") else default
 
+    @staticmethod
+    def _bounded_env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
+        try:
+            value = int(os.getenv(name, str(default)))
+        except (TypeError, ValueError):
+            return default
+        return max(minimum, min(maximum, value))
+
     async def _project_claimed_market_event_batch(
         self,
         *,
@@ -1195,6 +1275,17 @@ class CanonicalMarketDataPersistenceSink:
                 "recovery_errors": self._durable_inbox_recovery_errors,
                 "recovery_last_error": self._durable_inbox_recovery_last_error,
                 "recovery_last_success": self._durable_inbox_recovery_last_success,
+                "cleanup_running": (
+                    self._durable_inbox_cleanup_task is not None
+                    and not self._durable_inbox_cleanup_task.done()
+                ),
+                "cleanup_runs": self._durable_inbox_cleanup_runs,
+                "cleanup_batches_deleted": self._durable_inbox_cleanup_batches,
+                "cleanup_inbox_rows_deleted": self._durable_inbox_cleanup_rows,
+                "cleanup_errors": self._durable_inbox_cleanup_errors,
+                "cleanup_last_error": self._durable_inbox_cleanup_last_error,
+                "cleanup_last_success": self._durable_inbox_cleanup_last_success,
+                "cleanup_last_duration_ms": self._durable_inbox_cleanup_last_duration_ms,
             },
             "queue_depth": self._pending_queue_depth(),
             "queue_capacity": self._queue.maxsize,

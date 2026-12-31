@@ -269,6 +269,25 @@ def test_missing_scanner_stage_metrics_fail_acceptance():
     )
 
 
+def test_persistence_histogram_warmup_is_allowed_only_for_first_two_smoke_samples():
+    samples = _stable_samples()
+    missing = (
+        "persistence_batch_write_p95_ms",
+        "persistence_durable_completion_p95_ms",
+        "persistence_inbox_batch_freeze_p95_ms",
+    )
+    for key in missing:
+        samples[0][key] = None
+        samples[1][key] = None
+    report = evaluate_samples(samples)
+    assert report["passed"] is True
+
+    samples[2][missing[0]] = None
+    report = evaluate_samples(samples)
+    assert report["passed"] is False
+    assert any(missing[0] in item for item in report["failures"])
+
+
 def test_event_loop_p99_growth_and_long_scanner_tail_fail_soak():
     samples = _stable_samples()
     for sample in samples[-5:]:

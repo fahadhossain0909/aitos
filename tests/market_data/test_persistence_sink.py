@@ -910,6 +910,53 @@ async def test_required_durable_inbox_fails_closed_without_market_repository(
 
 
 @pytest.mark.asyncio
+async def test_durable_inbox_cleanup_is_bounded_and_reports_only_projected_rows(
+    monkeypatch,
+):
+    class CleanupInbox:
+        def __init__(self):
+            self.calls = []
+            self.finished = asyncio.Event()
+
+        async def purge_projected_market_event_history(
+            self, *, retention_seconds, batch_limit
+        ):
+            self.calls.append((retention_seconds, batch_limit))
+            if len(self.calls) == 1:
+                return {
+                    "batches_deleted": 2,
+                    "batch_items_deleted": 4,
+                    "inbox_rows_deleted": 4,
+                }
+            self.finished.set()
+            return {
+                "batches_deleted": 0,
+                "batch_items_deleted": 0,
+                "inbox_rows_deleted": 0,
+            }
+
+    monkeypatch.setenv("AITOS_DURABLE_INBOX_RETENTION_SECONDS", "86400")
+    monkeypatch.setenv("AITOS_DURABLE_INBOX_CLEANUP_INTERVAL_SECONDS", "900")
+    monkeypatch.setenv("AITOS_DURABLE_INBOX_CLEANUP_BATCH_SIZE", "5")
+    monkeypatch.setenv("AITOS_DURABLE_INBOX_CLEANUP_MAX_BATCHES", "3")
+    sink = CanonicalMarketDataPersistenceSink(object(), None)
+    inbox = CleanupInbox()
+    sink._durable_inbox_repository = inbox
+    task = asyncio.create_task(sink._durable_inbox_cleanup_loop())
+    try:
+        await asyncio.wait_for(inbox.finished.wait(), timeout=1)
+        assert inbox.calls == [(86400.0, 5), (86400.0, 5)]
+        snapshot = sink.snapshot()["durable_inbox"]
+        assert snapshot["cleanup_runs"] == 1
+        assert snapshot["cleanup_batches_deleted"] == 2
+        assert snapshot["cleanup_inbox_rows_deleted"] == 4
+        assert snapshot["cleanup_errors"] == 0
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_durable_inbox_recovery_projects_stored_payload_and_completes():
     calls = []
     source_event = trade_event(901)

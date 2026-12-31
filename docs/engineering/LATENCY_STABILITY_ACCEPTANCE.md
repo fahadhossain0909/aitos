@@ -48,6 +48,12 @@ not restart containers or mutate trading state.
   queue wait, batch-write p95/p99, durable-completion p95, per-table repository
   insert p95, durable-inbox registration/batch-freeze/claim/projection/completion
   p95 by stage, worker count, errors, and dropped events.
+- PostgreSQL durable-inbox table/index sizes, projected versus pending/batched/
+  dead-letter row counts, dead tuples, autovacuum progress, and cleanup totals.
+  The inbox is a delivery/recovery journal, not the permanent market-history
+  store. Only fully projected rows and their completed batch metadata may be
+  pruned after the 24-hour replay-retention window; pending, batched, leased,
+  failed, and dead-letter rows must never be removed by retention cleanup.
 - Scanner symbol/batch p95, per-stage p95/p99 (feature bundle,
   directional/liquidity scoring, multi-timeframe analysis, terminal rejection
   persistence, and depth analysis), timeout counts, and effective worker
@@ -82,7 +88,9 @@ not restart containers or mutate trading state.
   last five-minute windows.
 - Missing scanner-stage, durable-inbox-stage, CPU-execution, or container
   per-thread telemetry, and incomplete sample windows, are failed acceptance,
-  not a pass. Any degraded Gateway state is also a failed acceptance.
+  not a pass. Any degraded Gateway state is also a failed acceptance. The first
+  two smoke samples may omit the three persistence histograms that have not yet
+  observed a completed batch; those metrics become mandatory thereafter.
 
 These guardrails are operational gates, not a claim that every latency path has
 the same target. Scanner and persistence latencies are tracked for regression
@@ -126,6 +134,11 @@ per-stage scanner latency; configured pool size is capacity, not utilization.
 - Optimize JSON decoding/encoding only with wire-compatibility tests.
 - Keep latency percentile sorting and health telemetry bounded so monitoring
   does not become a hot-path bottleneck.
+- Prune only fully projected PostgreSQL inbox/batch metadata in small bounded
+  transactions after 24 hours. Keep ClickHouse as the historical projection;
+  never use inbox cleanup to delete source events that have not been durably
+  projected. Yield between cleanup batches so ACK-critical workers retain pool
+  and event-loop priority.
 - Compare replay outputs before and after any change to AMT, OFI, CVD,
   footprint, liquidity, structure, or risk calculations. Performance changes
   must not alter trading decisions.

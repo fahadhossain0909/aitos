@@ -55,6 +55,7 @@ async def test_postgres_market_and_journal_round_trip():
             (6, "canonical_oms_outbox_leases"),
             (7, "canonical_postgres_protection_recovery"),
             (8, "durable_market_event_inbox_and_batches"),
+            (9, "durable_market_inbox_projected_retention_indexes"),
         ]
         assert len(migration_rows[0]["checksum"]) == 64
         initial = Kline(
@@ -513,6 +514,46 @@ async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeov
                 "event-1",
             )
         assert count == 1
+        pending = await market.record_market_event_delivery(
+            stream_key=stream_key,
+            consumer_group=group,
+            entry_id="3-0",
+            event_id="event-pending",
+            payload={"event_id": "event-pending", "symbol": "ETHUSDT"},
+        )
+        assert pending["status"] == "pending"
+        async with market._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE aitos_market_event_batches SET projected_at = now() - interval '2 days' "
+                "WHERE batch_id = $1",
+                batch["batch_id"],
+            )
+            await conn.execute(
+                "UPDATE aitos_market_event_inbox SET projected_at = now() - interval '2 days' "
+                "WHERE stream_key = $1 AND consumer_group = $2 AND entry_id = '1-0'",
+                stream_key,
+                group,
+            )
+        purged = await market.purge_projected_market_event_history(
+            retention_seconds=86_400, batch_limit=10
+        )
+        assert purged == {
+            "batches_deleted": 1,
+            "batch_items_deleted": 1,
+            "inbox_rows_deleted": 1,
+        }
+        assert (
+            await market.get_market_event_batch_state(batch_id=batch["batch_id"])
+            is None
+        )
+        async with market._pool.acquire() as conn:
+            remaining = await conn.fetchrow(
+                "SELECT status FROM aitos_market_event_inbox "
+                "WHERE stream_key = $1 AND consumer_group = $2 AND entry_id = '3-0'",
+                stream_key,
+                group,
+            )
+        assert remaining is not None and remaining["status"] == "pending"
     finally:
         async with market._pool.acquire() as conn:
             await conn.execute(

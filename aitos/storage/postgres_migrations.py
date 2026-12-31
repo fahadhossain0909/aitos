@@ -481,6 +481,22 @@ MIGRATIONS = (
             """,
         ),
     ),
+    Migration(
+        version=9,
+        name="durable_market_inbox_projected_retention_indexes",
+        statements=(
+            """
+            CREATE INDEX IF NOT EXISTS idx_aitos_market_inbox_projected_retention
+            ON aitos_market_event_inbox (projected_at, batch_id)
+            WHERE status = 'projected'
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_aitos_market_batches_projected_retention
+            ON aitos_market_event_batches (projected_at, batch_id)
+            WHERE state = 'projected'
+            """,
+        ),
+    ),
 )
 
 

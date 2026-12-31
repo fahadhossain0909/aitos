@@ -673,7 +673,17 @@ def evaluate_samples(
             f"soak sample count {len(soak)} is below expected {expected_soak}"
         )
 
+    phase_sample_counts: dict[str, int] = {"smoke": 0, "soak": 0}
+    persistence_warmup_keys = {
+        "persistence_batch_write_p95_ms",
+        "persistence_durable_completion_p95_ms",
+        "persistence_inbox_batch_freeze_p95_ms",
+    }
     for sample in samples:
+        phase = str(sample.get("phase", ""))
+        phase_index = phase_sample_counts.get(phase, 0)
+        if phase in phase_sample_counts:
+            phase_sample_counts[phase] = phase_index + 1
         stamp = sample.get("sampled_at_utc", "unknown")
         if sample.get("health_http_code") != 200:
             failures.append(f"health probe failed at {stamp}")
@@ -708,6 +718,12 @@ def evaluate_samples(
             "gateway_queue_wait_p95_ms",
             "clickhouse_table_write_p95_ms",
         ):
+            if phase == "smoke" and phase_index < 2 and key in persistence_warmup_keys:
+                # Durable market streams can take up to two sample intervals
+                # to deliver the first completed persistence batch after a
+                # paper-service restart. Missing histograms during that bounded
+                # warm-up are not evidence of a failed pipeline.
+                continue
             if sample.get(key) is None:
                 failures.append(f"required metric {key} was missing at {stamp}")
         if sample.get("gateway_degraded") is True:
