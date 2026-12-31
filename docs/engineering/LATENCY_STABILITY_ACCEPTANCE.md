@@ -42,9 +42,10 @@ not restart containers or mutate trading state.
   state, and the last degradation stage (including REST fallback).
 - ClickHouse table-write p95/max, pending rows, failed rows, and errors; compare
   these with container CPU/memory and the gateway's client-side timings.
-- Persistence queue depth/capacity, batch size, queue wait, batch-write p95/p99,
-  durable-inbox registration/batch-freeze/claim/projection/completion latency,
-  worker count, errors, and dropped events.
+- Persistence queue depth/capacity, observed batch size, batch-fill wait,
+  queue wait, batch-write p95/p99, durable-completion p95, per-table repository
+  insert p95, durable-inbox registration/batch-freeze/claim/projection/completion
+  latency, worker count, errors, and dropped events.
 - Scanner symbol/batch p95, timeouts, and effective worker allocation.
 - Container CPU, memory, restart count, health state, and OOM state.
 - Host per-core CPU utilization to identify a saturated core hidden by average

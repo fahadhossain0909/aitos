@@ -216,6 +216,29 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
     ingestion = modules.get("data-ingestion-service", {})
     scanner = modules.get("opportunity-scanner", {}).get("scan_runtime", {})
     persistence = ingestion.get("canonical_persistence", {})
+    batch_fill_wait = persistence.get("batch_fill_wait", {})
+    durable_completion = persistence.get("durable_completion", {})
+    batch_size_observed = persistence.get("batch_size_observed", {})
+    repository_insert_round_trip = persistence.get("repository_insert_round_trip", {})
+    repository_insert_values = (
+        [
+            value
+            for value in repository_insert_round_trip.values()
+            if isinstance(value, dict)
+        ]
+        if isinstance(repository_insert_round_trip, dict)
+        else []
+    )
+    repository_insert_p95_values = [
+        value
+        for value in (_number(item.get("p95_ms")) for item in repository_insert_values)
+        if value is not None
+    ]
+    repository_insert_max_values = [
+        value
+        for value in (_number(item.get("max_ms")) for item in repository_insert_values)
+        if value is not None
+    ]
     auxiliary_market_data = ingestion.get("auxiliary_market_data", {})
     gateway = (
         auxiliary_market_data.get("gateway", {})
@@ -357,6 +380,16 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
         "persistence_errors": _number(persistence.get("errors")),
         "persistence_pending_batches": _number(persistence.get("pending_batches")),
         "persistence_pending_rows": _number(persistence.get("pending_rows")),
+        "persistence_batch_fill_wait_p95_ms": _number(batch_fill_wait.get("p95_ms")),
+        "persistence_durable_completion_p95_ms": _number(
+            durable_completion.get("p95_ms")
+        ),
+        "persistence_repository_insert_p95_ms": (
+            max(repository_insert_p95_values) if repository_insert_p95_values else None
+        ),
+        "persistence_repository_insert_max_ms": (
+            max(repository_insert_max_values) if repository_insert_max_values else None
+        ),
         "gateway_publisher_p95_ms": _number(gateway_publisher_latency.get("p95_ms")),
         "gateway_publisher_max_ms": _number(gateway_publisher_latency.get("max_ms")),
         "gateway_queue_wait_p95_ms": _number(gateway_queue_wait_latency.get("p95_ms")),
@@ -493,6 +526,9 @@ def evaluate_samples(
             "scanner_symbol_p95_ms",
             "persistence_queue_depth",
             "persistence_batch_write_p95_ms",
+            "persistence_batch_fill_wait_p95_ms",
+            "persistence_durable_completion_p95_ms",
+            "persistence_repository_insert_p95_ms",
             "gateway_publisher_p95_ms",
             "gateway_queue_wait_p95_ms",
             "clickhouse_table_write_p95_ms",
@@ -563,6 +599,9 @@ def evaluate_samples(
             ("publisher_redis_execute_p95_ms", 20.0),
             ("consumer_handler_p95_ms", 20.0),
             ("persistence_batch_write_p95_ms", 50.0),
+            ("persistence_batch_fill_wait_p95_ms", 20.0),
+            ("persistence_durable_completion_p95_ms", 50.0),
+            ("persistence_repository_insert_p95_ms", 20.0),
             ("scanner_symbol_p95_ms", 100.0),
             ("gateway_publisher_p95_ms", 20.0),
             ("gateway_queue_wait_p95_ms", 10.0),
@@ -662,6 +701,15 @@ def evaluate_samples(
         "scanner_symbol_p95_median_ms": _median(soak or smoke, "scanner_symbol_p95_ms"),
         "persistence_batch_write_p95_median_ms": _median(
             soak or smoke, "persistence_batch_write_p95_ms"
+        ),
+        "persistence_batch_fill_wait_p95_median_ms": _median(
+            soak or smoke, "persistence_batch_fill_wait_p95_ms"
+        ),
+        "persistence_durable_completion_p95_median_ms": _median(
+            soak or smoke, "persistence_durable_completion_p95_ms"
+        ),
+        "persistence_repository_insert_p95_median_ms": _median(
+            soak or smoke, "persistence_repository_insert_p95_ms"
         ),
         "gateway_publisher_p95_median_ms": _median(
             soak or smoke, "gateway_publisher_p95_ms"

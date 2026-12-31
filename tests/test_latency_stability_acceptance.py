@@ -19,6 +19,9 @@ def _sample(phase, index, *, event_loop_p95=40.0, dropped=0, memory=1024**3):
         "event_loop_p99_ms": 400.0,
         "scanner_symbol_p95_ms": 1800.0,
         "persistence_batch_write_p95_ms": 120.0,
+        "persistence_batch_fill_wait_p95_ms": 50.0,
+        "persistence_durable_completion_p95_ms": 80.0,
+        "persistence_repository_insert_p95_ms": 60.0,
         "persistence_queue_depth": 0.0,
         "gateway_publisher_p95_ms": 50.0,
         "gateway_queue_wait_p95_ms": 5.0,
@@ -85,6 +88,19 @@ def test_latency_rising_during_soak_fails_even_when_smoke_passes():
     assert report["passed"] is False
     assert any(
         "event_loop_p95_ms degraded over time" in item for item in report["failures"]
+    )
+
+
+def test_durable_persistence_completion_latency_rising_fails():
+    samples = _stable_samples()
+    for sample in samples[-5:]:
+        sample["persistence_durable_completion_p95_ms"] = 250.0
+
+    report = evaluate_samples(samples)
+    assert report["passed"] is False
+    assert any(
+        "persistence_durable_completion_p95_ms degraded over time" in item
+        for item in report["failures"]
     )
 
 
