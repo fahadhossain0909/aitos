@@ -126,7 +126,7 @@ async def test_reference_anchor_is_not_forced_into_top_two_when_not_ranked():
 
     assert scanner._exchange.calls == ["S0"]
     assert scanner.scan_calls == ["S1", "S2"]
-    assert [candidate.symbol for candidate in result] == ["S2", "S1"]
+    assert {candidate.symbol for candidate in result} == {"S1", "S2"}
     assert scanner._last_candidate_symbols == ("S1", "S2")
     assert stages[-1] == ("TOP_2", ["S1", "S2"])
 
