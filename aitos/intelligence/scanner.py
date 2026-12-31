@@ -941,6 +941,16 @@ class OpportunityScanner(AITOSModule):
             for symbol in self._symbols
             if (state := self._live_cache.snapshot(symbol)) is not None
         }
+        expected_live_book_symbols = set(
+            getattr(self, "_aitos_ranked_top2_symbols", ())
+        )
+        if self._reference_symbol and self._reference_symbol in self._symbol_set:
+            expected_live_book_symbols.add(self._reference_symbol)
+        observed_live_book_symbols = {
+            symbol
+            for symbol, state in live_states.items()
+            if state.order_book is not None
+        }
         return HealthStatus(
             module_id=self.module_id,
             status=(
@@ -957,6 +967,19 @@ class OpportunityScanner(AITOSModule):
                 "scan_runtime": self._scan_runtime_snapshot(),
                 "background_work": self.background_work_snapshot(),
                 "symbols_tracked": len(self._symbols),
+                "universe_snapshot_symbols": int(
+                    getattr(self, "_last_universe_snapshot_count", 0)
+                ),
+                "universe_ranked_symbols": int(
+                    getattr(self, "_last_universe_ranked_count", 0)
+                ),
+                "ranked_top50_symbols": list(
+                    getattr(self, "_last_universe_ranked_top50_symbols", ())
+                ),
+                "ranked_top25_symbols": list(
+                    getattr(self, "_last_universe_ranked_top25_symbols", ())
+                ),
+                "expected_live_book_symbols": sorted(expected_live_book_symbols),
                 "footprint_tick_sizes_loaded": len(self._footprint_tick_sizes),
                 # AMT is computed in the CPU worker pool via
                 # compute_amt_footprint_features() and cached in
@@ -996,15 +1019,8 @@ class OpportunityScanner(AITOSModule):
                         > self._live_state_stale_seconds
                     )
                 ],
-                "missing_live_book_symbols_count": max(
-                    0,
-                    len(self._symbols)
-                    - sum(
-                        1
-                        for symbol in self._symbols
-                        if live_states.get(symbol.upper()) is not None
-                        and live_states[symbol.upper()].order_book is not None
-                    ),
+                "missing_live_book_symbols_count": len(
+                    expected_live_book_symbols - observed_live_book_symbols
                 ),
                 "book_sequence_gaps_by_symbol": {
                     symbol: int(state.book_sequence_gaps)

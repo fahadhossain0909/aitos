@@ -59,7 +59,16 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
         ):
             continue
         ranked.append((symbol, score))
-    return sorted(ranked, key=lambda item: (-item[1], item[0]))
+    ranked.sort(key=lambda item: (-item[1], item[0]))
+    scanner._last_universe_snapshot_count = len(snapshots)
+    scanner._last_universe_ranked_count = len(ranked)
+    scanner._last_universe_ranked_top50_symbols = tuple(
+        symbol for symbol, _score in ranked[:TOP_50]
+    )
+    scanner._last_universe_ranked_top25_symbols = tuple(
+        symbol for symbol, _score in ranked[:TOP_25]
+    )
+    return ranked
 
 
 async def _enrich_promoted_candidates(scanner: Any, candidates: list[Any]) -> None:
