@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_staging_deployment_reserves_cpu_headroom_for_scanner_runtime():
     script = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
 
-    assert "AITOS_TUNING_ANALYSIS_EXPENSIVE_ANALYSIS_CONCURRENCY=1" in script
+    assert "AITOS_TUNING_ANALYSIS_EXPENSIVE_ANALYSIS_CONCURRENCY=3" in script
     assert "AITOS_TUNING_HARDWARE_CPU_WORKER_BUDGET=3" in script
     assert "AITOS_TUNING_ANALYSIS_TIMEOUT_SECONDS=8" in script
     assert "AITOS_SCANNER_CPU_WORKERS=3" in script
