@@ -119,7 +119,11 @@ def _select_top5_cohort(
     selected: list[str] = []
 
     def add(symbol: str) -> None:
-        if symbol in ranked_top10 and symbol not in selected and len(selected) < TOP_5:
+        if (
+            symbol in ranked_top10
+            and symbol not in selected
+            and len(selected) < TOP_5
+        ):
             selected.append(symbol)
 
     add(anchor)

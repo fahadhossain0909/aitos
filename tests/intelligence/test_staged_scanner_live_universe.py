@@ -252,4 +252,6 @@ async def test_paper_iterator_rotates_every_top10_challenger_into_deep_analysis(
     top2_cycles = [symbols for stage, symbols in stages if stage == "TOP_2"]
     assert len(top2_cycles) == 9
     assert all(symbols[0] == "S0" for symbols in top2_cycles)
-    assert {symbols[1] for symbols in top2_cycles} == {f"S{i}" for i in range(1, 10)}
+    assert {symbols[1] for symbols in top2_cycles} == {
+        f"S{i}" for i in range(1, 10)
+    }
