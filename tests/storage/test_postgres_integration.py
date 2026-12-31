@@ -56,7 +56,15 @@ async def test_postgres_market_and_journal_round_trip():
             (7, "canonical_postgres_protection_recovery"),
             (8, "durable_market_event_inbox_and_batches"),
             (9, "durable_market_inbox_projected_retention_indexes"),
+            (10, "durable_market_inbox_projected_batch_lookup_index"),
         ]
+        async with market._pool.acquire() as conn:
+            index_exists = await conn.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM pg_indexes "
+                "WHERE schemaname = 'public' "
+                "AND indexname = 'idx_aitos_market_inbox_projected_batch')"
+            )
+        assert index_exists is True
         assert len(migration_rows[0]["checksum"]) == 64
         initial = Kline(
             symbol=symbol,

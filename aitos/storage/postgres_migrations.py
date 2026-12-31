@@ -497,6 +497,17 @@ MIGRATIONS = (
             """,
         ),
     ),
+    Migration(
+        version=10,
+        name="durable_market_inbox_projected_batch_lookup_index",
+        statements=(
+            """
+            CREATE INDEX IF NOT EXISTS idx_aitos_market_inbox_projected_batch
+            ON aitos_market_event_inbox (batch_id)
+            WHERE status = 'projected'
+            """,
+        ),
+    ),
 )
 
 
