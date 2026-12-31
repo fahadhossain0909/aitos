@@ -246,7 +246,7 @@ def test_short_term_ticker_history_produces_momentum_and_range_features():
     )
 
     row = service._memory["ALTUSDT"]
-    assert row["momentum_1m_pct"] == pytest.approx(1.0)
+    assert row["momentum_1m_pct"] == pytest.approx((103.0 / 101.0 - 1.0) * 100.0)
     assert row["momentum_5m_pct"] == pytest.approx(3.0)
     assert row["range_1m_pct"] == pytest.approx(0.0)
     assert row["range_5m_pct"] > 0.0

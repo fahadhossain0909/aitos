@@ -483,7 +483,7 @@ async def connect_raw_dynamic(
                     )
                 if termination_class == "recv_timeout":
                     transport["recv_timeout_count"] = (
-                        int(transport["recv_timeout_count"]) + 1
+                        int(transport.get("recv_timeout_count", 0)) + 1
                     )
                     stream_stats["recv_timeout_count"] = (
                         int(stream_stats.get("recv_timeout_count", 0)) + 1
