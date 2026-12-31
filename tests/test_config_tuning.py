@@ -213,3 +213,17 @@ def test_risk_ceilings_are_centralized_and_cannot_be_relaxed(monkeypatch):
     monkeypatch.setenv("AITOS_TUNING_RISK_MAX_RISK_PER_TRADE_PCT", "1.5")
     with pytest.raises(ValidationError):
         load_tuning_settings(profile="balanced", mode="paper")
+
+
+def test_allowlist_mode_cannot_exceed_api_key_symbol_cap():
+    with pytest.raises(ValidationError):
+        TuningSettings.model_validate(
+            {
+                "profile": "balanced",
+                "mode": "paper",
+                "scanner": {
+                    "universe_mode": "allowlist",
+                    "symbol_allowlist": [f"S{i:02d}USDT" for i in range(51)],
+                },
+            }
+        )

@@ -47,7 +47,7 @@ class ScannerTuning(BaseModel):
     # Binance API-key symbol tracking is capped at 50 across all scanner tiers.
     universe_limit: int = Field(default=50, ge=1, le=50)
     refresh_interval_seconds: float = Field(default=10.0, gt=0, le=3600)
-    symbol_allowlist: tuple[str, ...] = ()
+    symbol_allowlist: tuple[str, ...] = Field(default=(), max_length=50)
     core_symbols: tuple[str, ...] = DEFAULT_CORE_FUTURES_SYMBOLS
     min_quote_volume_usd: float = Field(default=10_000_000.0, ge=0)
     min_trade_count: int = Field(default=10_000, ge=0)
