@@ -200,16 +200,12 @@ def _capital_gate_diagnostics(
     for item in getattr(decision, "rationale", ()) or ():
         if item.startswith("opportunity_age_seconds="):
             try:
-                diagnostics["opportunity_age_seconds"] = float(
-                    item.split("=", 1)[1]
-                )
+                diagnostics["opportunity_age_seconds"] = float(item.split("=", 1)[1])
             except (TypeError, ValueError):
                 pass
         elif item.startswith("opportunity_decay_factor="):
             try:
-                diagnostics["opportunity_decay_factor"] = float(
-                    item.split("=", 1)[1]
-                )
+                diagnostics["opportunity_decay_factor"] = float(item.split("=", 1)[1])
             except (TypeError, ValueError):
                 pass
         elif item.startswith("gross_return="):

@@ -374,10 +374,7 @@ class CapitalGateway:
         # used to erase the actual rejection reason here.  authorize_opportunity()
         # then fell back to evaluating the *un-decayed* estimate and reported
         # the misleading generic "opportunity not allocated" reason.
-        ranked = [
-            self.objective.evaluate(estimate)
-            for estimate in eligible_estimates
-        ]
+        ranked = [self.objective.evaluate(estimate) for estimate in eligible_estimates]
         ranked = [
             replace(
                 decision,
