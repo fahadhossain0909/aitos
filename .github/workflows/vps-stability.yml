@@ -68,12 +68,14 @@ jobs:
             CLICKHOUSE_CONTAINER="${AITOS_CLICKHOUSE_CONTAINER:-aitos-paper-run-clickhouse}"
             NEO4J_CONTAINER="${AITOS_NEO4J_CONTAINER:-aitos-paper-run-neo4j}"
             DATA_ROOT="${AITOS_DATA_ROOT:-/home/aitos/aitos-paper-run-clean/data}"
+            REPO_DIR="${AITOS_REPO_DIR:-$HOME/aitos-pr285}"
             DATA_UUID="${AITOS_DATA_DISK_UUID:-}"
             REDIS_PASSWORD="$(docker exec "$REDIS_CONTAINER" printenv REDIS_PASSWORD 2>/dev/null || true)"
             CLICKHOUSE_USER="$(docker exec "$CLICKHOUSE_CONTAINER" printenv CLICKHOUSE_USER 2>/dev/null || true)"
             CLICKHOUSE_USER="${CLICKHOUSE_USER:-default}"
             CLICKHOUSE_PASSWORD="$(docker exec "$CLICKHOUSE_CONTAINER" printenv CLICKHOUSE_PASSWORD 2>/dev/null || true)"
             [ -n "$DATA_ROOT" ] && [ -d "$DATA_ROOT" ] || { echo '::error::Staging data root is missing.'; exit 1; }
+            [ -x "$REPO_DIR/scripts/paper_run_clean_soak.sh" ] || { echo "::error::Paper soak script is missing: $REPO_DIR/scripts/paper_run_clean_soak.sh"; exit 1; }
 
             echo '=== Staging storage mode and boot-disk reserve ==='
             root_uuid="$(findmnt -rn -o UUID --target / | head -n1)"
@@ -113,8 +115,8 @@ jobs:
             docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$NEO4J_CONTAINER" | grep -Eq '^(healthy|running)$'
 
             echo '=== Paper runtime APIs ==='
-            curl -fsS --max-time 10 http://127.0.0.1:18092/health
-            curl -fsS --max-time 10 http://127.0.0.1:18092/metrics >/dev/null
+            curl -fsS --max-time 10 http://127.0.0.1:18090/health
+            curl -fsS --max-time 10 http://127.0.0.1:18090/metrics >/dev/null
 
             echo '=== Five-minute smoke followed by 30-minute latency stability soak ==='
             AITOS_SOAK_SMOKE_SECONDS=300 \
@@ -123,7 +125,7 @@ jobs:
             AITOS_SOAK_HEALTH_URL=http://127.0.0.1:18092/health \
             AITOS_SOAK_CONTAINERS="$PAPER_CONTAINER $REDIS_CONTAINER $CLICKHOUSE_CONTAINER $NEO4J_CONTAINER" \
             AITOS_SOAK_OUTPUT="/home/aitos/aitos-paper-run-clean/latency-soak-$(date -u +%Y%m%dT%H%M%SZ).jsonl" \
-            bash /home/aitos/aitos-paper-run-clean/scripts/paper_run_clean_soak.sh
+            bash "$REPO_DIR/scripts/paper_run_clean_soak.sh"
 
             echo '=== Recent scanner activity (observational) ==='
             docker logs --since 60m "$PAPER_CONTAINER" 2>&1 | grep -E 'live scanner freshness|paper signal diagnostics|scanner score breakdown|scanner ranking decision|trade candidate' | tail -n 80 || true

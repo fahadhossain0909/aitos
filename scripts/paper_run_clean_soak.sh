@@ -4,7 +4,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-HEALTH_URL="${AITOS_SOAK_HEALTH_URL:-http://127.0.0.1:18092/health}"
+HEALTH_URL="${AITOS_SOAK_HEALTH_URL:-http://127.0.0.1:18090/health}"
 OUTPUT="${AITOS_SOAK_OUTPUT:-/home/aitos/aitos-paper-run-clean/latency-soak-$(date -u +%Y%m%dT%H%M%SZ).jsonl}"
 SMOKE_SECONDS="${AITOS_SOAK_SMOKE_SECONDS:-300}"
 SOAK_SECONDS="${AITOS_SOAK_DURATION_SECONDS:-1800}"
