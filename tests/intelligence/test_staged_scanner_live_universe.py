@@ -106,9 +106,6 @@ async def test_live_universe_path_uses_tickers_then_deep_scans_top_two_only():
     assert stages[-1][1] == ["S0", "S1"]
 
 
-
-
-
 @pytest.mark.asyncio
 async def test_reference_anchor_is_not_forced_into_top_two_when_not_ranked():
     class LowRankAnchorUniverse(LiveUniverse):
