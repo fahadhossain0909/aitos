@@ -68,7 +68,7 @@ jobs:
             CLICKHOUSE_CONTAINER="${AITOS_CLICKHOUSE_CONTAINER:-aitos-paper-run-clickhouse}"
             NEO4J_CONTAINER="${AITOS_NEO4J_CONTAINER:-aitos-paper-run-neo4j}"
             DATA_ROOT="${AITOS_DATA_ROOT:-/home/aitos/aitos-paper-run-clean/data}"
-            REPO_DIR="${AITOS_REPO_DIR:-$HOME/aitos-pr285}"
+            REPO_DIR="${AITOS_REPO_DIR:-$HOME/aitos-pr285-deploy}"
             DATA_UUID="${AITOS_DATA_DISK_UUID:-}"
             REDIS_PASSWORD="$(docker exec "$REDIS_CONTAINER" printenv REDIS_PASSWORD 2>/dev/null || true)"
             CLICKHOUSE_USER="$(docker exec "$CLICKHOUSE_CONTAINER" printenv CLICKHOUSE_USER 2>/dev/null || true)"
