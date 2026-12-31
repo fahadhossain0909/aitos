@@ -42,7 +42,6 @@ def test_runtime_audit_script_does_not_abort_on_redis_diagnostic_scan_failure():
         'done < <(docker exec -e REDISCLI_AUTH="$REDISCLI_AUTH" "$REDIS_CONTAINER" redis-cli --raw --scan'
         in text
     )
-    assert '2>/dev/null || true)' in text
     assert "2>/dev/null || true)" in text
     assert "Redis maxmemory: unlimited" in text
     assert "=== Audit result ===" in text
