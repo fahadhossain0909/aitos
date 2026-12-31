@@ -18,6 +18,8 @@ STATE_DIR="${AITOS_DEPLOY_STATE_DIR:-${HOME}/.aitos-deploy}"
 DEPLOY_STATE="${STATE_DIR}/paper-deployment.json"
 ROLLBACK_STATE="${STATE_DIR}/paper-rollback.json"
 EXPECTED_SHA="${AITOS_EXPECTED_SHA:-}"
+VERIFIED_PR_HEAD_SHA="${AITOS_VERIFIED_PR_HEAD_SHA:-}"
+VERIFIED_PR_TREE_SHA="${AITOS_VERIFIED_PR_TREE_SHA:-}"
 SERVICE="aitos-paper"
 CONTAINER="aitos-paper-run"
 HEALTH_URL="${AITOS_HEALTH_URL:-http://127.0.0.1:18090/health}"
@@ -40,16 +42,25 @@ HEAD_SHA="$(git rev-parse HEAD)"
 if [[ -n "$EXPECTED_SHA" && "$HEAD_SHA" != "$EXPECTED_SHA" ]]; then
   die "checkout HEAD $HEAD_SHA != expected $EXPECTED_SHA"
 fi
-TARGET_SHORT_SHA="${HEAD_SHA:0:12}"
-TARGET_TAG="aitos:pr285-${TARGET_SHORT_SHA}"
-
 # Require a clean checkout before building/deploying; never ship dirt.
 if [[ -n "$(git status --porcelain=v1 --untracked-files=no)" ]]; then
   die "git checkout has uncommitted tracked changes; commit or stash before deploying"
 fi
-log "target commit $HEAD_SHA (tag $TARGET_TAG)"
 
+SOURCE_SHA="$HEAD_SHA"
 verify_expected_pr_head() {
+  if [[ -n "$VERIFIED_PR_HEAD_SHA" || -n "$VERIFIED_PR_TREE_SHA" ]]; then
+    [[ -n "$VERIFIED_PR_HEAD_SHA" && -n "$VERIFIED_PR_TREE_SHA" ]] || die "both AITOS_VERIFIED_PR_HEAD_SHA and AITOS_VERIFIED_PR_TREE_SHA are required"
+    [[ "$VERIFIED_PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || die "verified PR head SHA is not a full Git SHA"
+    [[ "$VERIFIED_PR_TREE_SHA" =~ ^[0-9a-f]{40}$ ]] || die "verified PR tree SHA is not a full Git SHA"
+    local local_tree_sha
+    local_tree_sha="$(git rev-parse "${HEAD_SHA}^{tree}")"
+    [[ "$local_tree_sha" == "$VERIFIED_PR_TREE_SHA" ]] || die "local checkout tree $local_tree_sha != GitHub-verified PR tree $VERIFIED_PR_TREE_SHA"
+    SOURCE_SHA="$VERIFIED_PR_HEAD_SHA"
+    log "PR #285 head verified via connected GitHub integration: $SOURCE_SHA (matching tree $local_tree_sha)"
+    return
+  fi
+
   if command -v gh >/dev/null 2>&1; then
     local pr_head=""
     # GitHub's PR head index can lag a fast push by a few seconds.
@@ -68,13 +79,17 @@ verify_expected_pr_head() {
 }
 verify_expected_pr_head
 
+TARGET_SHORT_SHA="${SOURCE_SHA:0:12}"
+TARGET_TAG="aitos:pr285-${TARGET_SHORT_SHA}"
+log "target source commit $SOURCE_SHA (local build HEAD $HEAD_SHA; tag $TARGET_TAG)"
+
 # ---------------------------------------------------------------------------
 # 2. Ensure the immutable image exists and resolve its digest
 # ---------------------------------------------------------------------------
 if ! docker image inspect "$TARGET_TAG" >/dev/null 2>&1; then
   [[ "$BUILD_IF_MISSING" == "1" ]] || die "image $TARGET_TAG missing and build disabled"
-  log "building immutable image $TARGET_TAG from verified commit $HEAD_SHA"
-  docker build --pull=false --tag "$TARGET_TAG" --label "aitos.commit.sha=$HEAD_SHA" "$REPO_DIR"
+  log "building immutable image $TARGET_TAG from verified PR source $SOURCE_SHA (local build HEAD $HEAD_SHA)"
+  docker build --pull=false --tag "$TARGET_TAG" --label "aitos.commit.sha=$SOURCE_SHA" --label "aitos.build.head.sha=$HEAD_SHA" "$REPO_DIR"
 fi
 TARGET_DIGEST="$(docker image inspect "$TARGET_TAG" --format '{{index .RepoDigests 0}}' 2>/dev/null || true)"
 TARGET_ID="$(docker image inspect "$TARGET_TAG" --format '{{.Id}}')"
@@ -180,11 +195,12 @@ sys.exit(0 if d.get("status") == "healthy" and d.get("startup_ready") is True an
 
 record_deployment() {
   local tag="$1" digest="$2" outcome="$3"
-  python3 - "$DEPLOY_STATE" "$HEAD_SHA" "$tag" "$digest" "$outcome" "$RUNNING_ID" "$PREVIOUS_TAG" <<'PY'
+  python3 - "$DEPLOY_STATE" "$SOURCE_SHA" "$HEAD_SHA" "$tag" "$digest" "$outcome" "$RUNNING_ID" "$PREVIOUS_TAG" <<'PY'
 import json, pathlib, sys
-path, sha, tag, digest, outcome, prev_id, prev_tag = sys.argv[1:8]
+path, sha, build_head_sha, tag, digest, outcome, prev_id, prev_tag = sys.argv[1:9]
 payload = {
     "commit_sha": sha,
+    "build_head_sha": build_head_sha,
     "image_tag": tag,
     "image_digest": digest,
     "outcome": outcome,
