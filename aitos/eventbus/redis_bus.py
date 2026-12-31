@@ -700,12 +700,28 @@ class EventBus(AITOSModule):
             for topic in self._known_topics:
                 if fnmatch.fnmatch(topic, subscription.topic_pattern):
                     pairs.add((_stream_key(topic), subscription.group))
-                    if len(pairs) >= max_groups:
-                        break
-            if len(pairs) >= max_groups:
-                break
         if not pairs:
             return None
+        priority = {
+            "market.trade": 0,
+            "market.book.snapshot": 1,
+            "market.kline": 2,
+            "market.ticker": 3,
+        }
+
+        def pair_priority(pair: tuple[str, str]) -> tuple[int, str, str]:
+            topic = pair[0].removeprefix("stream:")
+            rank = next(
+                (
+                    value
+                    for prefix, value in priority.items()
+                    if topic.startswith(prefix)
+                ),
+                10,
+            )
+            return rank, pair[0], pair[1]
+
+        ordered_pairs = sorted(pairs, key=pair_priority)[:max_groups]
 
         now_ms = int(time.time() * 1000)
         groups_observed = 0
@@ -718,7 +734,7 @@ class EventBus(AITOSModule):
         oldest_available_ms = 0
         trimmed_ahead_groups = 0
         trimmed_streams: list[str] = []
-        for stream_key, group in pairs:
+        for stream_key, group in ordered_pairs:
             try:
                 groups = await self._redis.xinfo_groups(stream_key)
                 group_info = next(
