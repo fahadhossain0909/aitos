@@ -511,9 +511,7 @@ class CanonicalMarketDataPersistenceSink:
                     "started_monotonic": write_started_at,
                     "batch_size": len(batch),
                     "symbols": sorted({item.symbol for item in batch}),
-                    "event_types": sorted(
-                        {item.event_type.value for item in batch}
-                    ),
+                    "event_types": sorted({item.event_type.value for item in batch}),
                     "event_ids": [item.event_id for item in batch],
                 }
                 self._batch_fill_wait_samples_ms.append(
