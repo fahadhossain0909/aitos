@@ -343,3 +343,14 @@ def test_reconcile_deployment_accepts_git_worktrees_and_requires_healthy_baselin
     assert "AITOS_ALLOW_DEGRADED_PREVIOUS_PAPER" in script
     assert '"$RUNNING_STATE" != "true:healthy"' in script
     assert "previous paper container is not healthy" in script
+
+
+def test_runtime_audit_supports_clean_run_container_names_and_optional_services():
+    script = (ROOT / "scripts" / "paper_runtime_audit.sh").read_text(encoding="utf-8")
+
+    assert 'PAPER_CONTAINER="${AITOS_PAPER_CONTAINER:-aitos-paper}"' in script
+    assert 'REDIS_CONTAINER="${AITOS_REDIS_CONTAINER:-aitos-redis}"' in script
+    assert 'CLICKHOUSE_CONTAINER="${AITOS_CLICKHOUSE_CONTAINER:-aitos-clickhouse}"' in script
+    assert 'NEO4J_CONTAINER="${AITOS_NEO4J_CONTAINER:-aitos-neo4j}"' in script
+    assert 'read -r -a REQUIRED_CONTAINERS <<< "$AITOS_REQUIRED_CONTAINERS"' in script
+    assert 'docker cp "$PAPER_CONTAINER":/tmp/aitos-cpu-profile.pstats' in script
