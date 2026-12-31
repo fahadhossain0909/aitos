@@ -330,3 +330,15 @@ def test_ci_runs_postgres_compose_first_boot_and_redeploy_smoke():
     assert "docker compose --profile live restart postgres" in workflow
     assert 'PGPASSWORD="$POSTGRES_PASSWORD"' in workflow
     assert "POSTGRES_DATA_DIR=/tmp/aitos-ci-postgres-" in workflow
+
+
+def test_reconcile_deployment_accepts_git_worktrees_and_requires_healthy_baseline():
+    script = (ROOT / "scripts" / "reconcile_paper_deployment.sh").read_text(
+        encoding="utf-8"
+    )
+
+    assert 'REPO_DIR="${AITOS_REPO_DIR:-${HOME}/aitos-pr285-deploy}"' in script
+    assert '[[ -e "$REPO_DIR/.git" ]]' in script
+    assert "AITOS_ALLOW_DEGRADED_PREVIOUS_PAPER" in script
+    assert '"$RUNNING_STATE" != "true:healthy"' in script
+    assert "previous paper container is not healthy" in script

@@ -10,7 +10,7 @@
 #   * fully idempotent: no recreation when running digest already matches
 set -Eeuo pipefail
 
-REPO_DIR="${AITOS_REPO_DIR:-/home/aitos/aitos-pr285}"
+REPO_DIR="${AITOS_REPO_DIR:-${HOME}/aitos-pr285-deploy}"
 STACK_DIR="${AITOS_STACK_DIR:-/home/aitos/aitos-paper-run-clean}"
 COMPOSE_FILE="${STACK_DIR}/docker-compose.yml"
 OVERRIDE_FILE="${STACK_DIR}/image-override.yml"
@@ -32,7 +32,7 @@ die() { printf '[reconcile] ERROR: %s\n' "$*" >&2; exit 1; }
 
 mkdir -p "$STATE_DIR"
 [[ -f "$COMPOSE_FILE" ]] || die "compose file missing: $COMPOSE_FILE"
-[[ -d "$REPO_DIR/.git" ]] || die "git checkout missing: $REPO_DIR"
+[[ -e "$REPO_DIR/.git" ]] || die "git checkout missing: $REPO_DIR"
 
 # ---------------------------------------------------------------------------
 # 1. Establish the verified target commit
@@ -126,6 +126,11 @@ else
   RUNNING_STATE="absent:none"
 fi
 log "running container image=$RUNNING_ID state=$RUNNING_STATE"
+
+ALLOW_DEGRADED_PREVIOUS_PAPER="${AITOS_ALLOW_DEGRADED_PREVIOUS_PAPER:-false}"
+if [[ -n "$RUNNING_ID" && "$RUNNING_STATE" != "true:healthy" && "$ALLOW_DEGRADED_PREVIOUS_PAPER" != "true" ]]; then
+  die "previous paper container is not healthy ($RUNNING_STATE); set AITOS_ALLOW_DEGRADED_PREVIOUS_PAPER=true only after reviewing the degraded baseline"
+fi
 
 if [[ "$RUNNING_ID" == "$TARGET_ID" && "$RUNNING_STATE" == "true:healthy" ]]; then
   log "already reconciled to $TARGET_DIGEST; no recreation required"
