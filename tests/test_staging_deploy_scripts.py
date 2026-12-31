@@ -339,6 +339,7 @@ def test_reconcile_deployment_accepts_git_worktrees_and_requires_healthy_baselin
 
     assert 'REPO_DIR="${AITOS_REPO_DIR:-${HOME}/aitos-pr285-deploy}"' in script
     assert '[[ -e "$REPO_DIR/.git" ]]' in script
+    assert "git status --porcelain=v1 --untracked-files=all" in script
     assert "AITOS_ALLOW_DEGRADED_PREVIOUS_PAPER" in script
     assert '"$RUNNING_STATE" != "true:healthy"' in script
     assert "previous paper container is not healthy" in script

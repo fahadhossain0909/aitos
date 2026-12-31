@@ -43,7 +43,7 @@ if [[ -n "$EXPECTED_SHA" && "$HEAD_SHA" != "$EXPECTED_SHA" ]]; then
   die "checkout HEAD $HEAD_SHA != expected $EXPECTED_SHA"
 fi
 # Require a clean checkout before building/deploying; never ship dirt.
-if [[ -n "$(git status --porcelain=v1 --untracked-files=no)" ]]; then
+if [[ -n "$(git status --porcelain=v1 --untracked-files=all)" ]]; then
   die "git checkout has uncommitted tracked changes; commit or stash before deploying"
 fi
 
