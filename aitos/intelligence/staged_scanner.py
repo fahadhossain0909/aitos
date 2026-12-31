@@ -64,6 +64,9 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
     scanner._last_universe_ranked_top10_symbols = tuple(
         symbol for symbol, _score in ranked[:TOP_10]
     )
+    scanner._last_universe_ranked_top5_symbols = tuple(
+        symbol for symbol, _score in ranked[:TOP_5]
+    )
     return ranked
 
 
@@ -348,6 +351,8 @@ async def install_staged_scan(
                     )
             top10_symbols = top25[:TOP_10]
             top5_symbols, deep = _select_staged_cohort(scanner, top10_symbols)
+            scanner._aitos_ranked_top10_symbols = tuple(top10_symbols)
+            scanner._aitos_ranked_top5_symbols = tuple(top5_symbols)
             scanner._aitos_ranked_top2_symbols = tuple(deep)
             await on_subscription_change(top10_symbols, "TOP_10")
             await on_subscription_change(top5_symbols, "TOP_5")

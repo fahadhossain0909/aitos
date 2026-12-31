@@ -1000,6 +1000,9 @@ class OpportunityScanner(AITOSModule):
                 "ranked_top10_symbols": list(
                     getattr(self, "_last_universe_ranked_top10_symbols", ())
                 ),
+                "ranked_top5_symbols": list(
+                    getattr(self, "_last_universe_ranked_top5_symbols", ())
+                ),
                 "deep_rotation": {
                     "cursor": int(getattr(self, "_aitos_deep_rotation_cursor", 0)),
                     "pool_size": len(
