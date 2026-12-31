@@ -63,7 +63,7 @@
       "scanner": {
         "top_n": 5,
         "universe_mode": "all_eligible",
-        "universe_limit": 100,
+        "universe_limit": 50,
         "refresh_interval_seconds": 30
       },
       "analysis": {
@@ -121,7 +121,7 @@
       "scanner": {
         "top_n": 5,
         "universe_mode": "all_eligible",
-        "universe_limit": 200,
+        "universe_limit": 50,
         "refresh_interval_seconds": 30
       },
       "analysis": {

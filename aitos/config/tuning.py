@@ -44,8 +44,8 @@ class ScannerTuning(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     top_n: int = Field(default=5, ge=1, le=1000)
     universe_mode: UniverseMode = "all_eligible"
-    # Discovery covers all eligible contracts; staged subscriptions remain bounded.
-    universe_limit: int = Field(default=5000, ge=1, le=5000)
+    # Binance API-key symbol tracking is capped at 50 across all scanner tiers.
+    universe_limit: int = Field(default=50, ge=1, le=50)
     refresh_interval_seconds: float = Field(default=10.0, gt=0, le=3600)
     symbol_allowlist: tuple[str, ...] = ()
     core_symbols: tuple[str, ...] = DEFAULT_CORE_FUTURES_SYMBOLS

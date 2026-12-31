@@ -39,7 +39,7 @@ def test_dead_candle_and_liquidity_guard_defaults_and_env_overrides(monkeypatch)
 def test_low_resource_profile_reduces_workload():
     low = load_tuning_settings(profile="low_resource", mode="paper")
     balanced = load_tuning_settings(profile="balanced", mode="paper")
-    assert low.scanner.universe_limit < balanced.scanner.universe_limit
+    assert low.scanner.universe_limit == balanced.scanner.universe_limit == 50
     assert low.analysis.expensive_analysis_concurrency == 1
     assert low.positions.max_positions_per_symbol == 1
 
