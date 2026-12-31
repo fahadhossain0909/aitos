@@ -1160,9 +1160,7 @@ class EventBus(AITOSModule):
             await self._ensure_group(
                 stream_key, group, start_id=start_id, reset_existing=live_only
             )
-            await self._prune_idle_consumer_records(
-                stream_key, group, consumer_name
-            )
+            await self._prune_idle_consumer_records(stream_key, group, consumer_name)
             if live_only:
                 await self._cleanup_idle_live_consumers(
                     stream_key, group, consumer_name
