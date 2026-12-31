@@ -166,7 +166,7 @@ def _capital_gate_diagnostics(
         )
     except (TypeError, ValueError, ArithmeticError):
         estimate = None
-    return {
+    diagnostics = {
         "expected_net_edge_pct": decision.expected_net_edge_pct,
         "total_cost_pct": decision.total_cost_pct,
         "composite_score": decision.composite_score,
@@ -194,6 +194,32 @@ def _capital_gate_diagnostics(
         "candidate_id": consensus.get("candidate_id"),
         "opportunity_id": opportunity.opportunity_id,
     }
+    # The decision uses the age-decayed estimate. Preserve those exact inputs
+    # beside the un-decayed opportunity estimate so a rejection can be
+    # attributed to freshness/decay rather than misread as an allocation bug.
+    for item in getattr(decision, "rationale", ()) or ():
+        if item.startswith("opportunity_age_seconds="):
+            try:
+                diagnostics["opportunity_age_seconds"] = float(
+                    item.split("=", 1)[1]
+                )
+            except (TypeError, ValueError):
+                pass
+        elif item.startswith("opportunity_decay_factor="):
+            try:
+                diagnostics["opportunity_decay_factor"] = float(
+                    item.split("=", 1)[1]
+                )
+            except (TypeError, ValueError):
+                pass
+        elif item.startswith("gross_return="):
+            try:
+                diagnostics["decayed_expected_gross_return_pct"] = float(
+                    item.split("=", 1)[1].removesuffix("%")
+                )
+            except (TypeError, ValueError):
+                pass
+    return diagnostics
 
 
 def _portfolio_consensus(portfolio: Any, opportunity: Opportunity) -> dict[str, Any]:

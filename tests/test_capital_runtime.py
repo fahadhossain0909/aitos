@@ -207,6 +207,46 @@ def test_gateway_decays_expected_edge_and_confidence_with_opportunity_age(monkey
     assert any("opportunity_age_seconds=15.000" in item for item in stale.rationale)
 
 
+def test_gateway_preserves_rejection_reason_after_opportunity_decay(monkeypatch):
+    import aitos.intelligence.capital_gateway as gateway_module
+    from aitos.intelligence.capital_runtime import _capital_gate_diagnostics
+
+    gateway = CapitalGateway(
+        controls=CapitalControlConfig(
+            opportunity_max_age_seconds=60.0,
+            opportunity_decay_half_life_seconds=15.0,
+        )
+    )
+    opportunity = make_opportunity(take_profit_levels=[101.0])
+    monkeypatch.setattr(gateway_module, "opportunity_age_seconds", lambda _: 30.0)
+
+    decision, allocation = gateway.authorize_opportunity(
+        10_000.0,
+        opportunity,
+        fee_bps=10.0,
+        slippage_bps=5.0,
+        funding_bps=0.0,
+    )
+
+    assert decision.eligible is False
+    assert "net_edge_below_minimum" in decision.rejection_reasons
+    assert allocation is None
+    assert "opportunity_age_seconds=30.000" in decision.rationale
+    assert "opportunity_decay_factor=0.250000" in decision.rationale
+
+    diagnostics = _capital_gate_diagnostics(
+        gateway=gateway,
+        opportunity=opportunity,
+        decision=decision,
+        fee_bps=10.0,
+        slippage_bps=5.0,
+        funding_bps=0.0,
+    )
+    assert diagnostics["opportunity_age_seconds"] == pytest.approx(30.0)
+    assert diagnostics["opportunity_decay_factor"] == pytest.approx(0.25)
+    assert diagnostics["decayed_expected_gross_return_pct"] == pytest.approx(0.25)
+
+
 def test_opportunity_decay_half_life_must_be_positive():
     with pytest.raises(ValueError, match="opportunity_decay_half_life_seconds"):
         CapitalControlConfig(opportunity_decay_half_life_seconds=0.0)

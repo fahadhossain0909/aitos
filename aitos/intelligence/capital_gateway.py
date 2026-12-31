@@ -369,7 +369,15 @@ class CapitalGateway:
                 )
                 continue
             eligible_estimates.append(estimate)
-        ranked = self.objective.rank(eligible_estimates)
+        # Keep every post-decay objective decision for diagnostics.  The
+        # rank() helper intentionally returns only eligible decisions, which
+        # used to erase the actual rejection reason here.  authorize_opportunity()
+        # then fell back to evaluating the *un-decayed* estimate and reported
+        # the misleading generic "opportunity not allocated" reason.
+        ranked = [
+            self.objective.evaluate(estimate)
+            for estimate in eligible_estimates
+        ]
         ranked = [
             replace(
                 decision,
@@ -381,6 +389,7 @@ class CapitalGateway:
             )
             for decision in ranked
         ]
+        ranked.sort(key=lambda decision: decision.composite_score, reverse=True)
         decisions.extend(ranked)
         allocations = self.allocator.allocate(
             equity_usd, ranked, max_positions=max_positions
