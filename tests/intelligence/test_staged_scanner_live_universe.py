@@ -165,6 +165,9 @@ async def test_runtime_batch_path_uses_live_rank_and_enriches_only_promoted_top_
 
     assert len(batches) == 1
     assert scanner._aitos_ranked_top2_symbols == ("S0", "S2")
+    assert len(stages[0][1]) == 50
+    assert "S1" in stages[0][1]
+    assert stages[-1] == ("TOP_2", ["S0", "S2"])
     assert scanner._last_candidate_count == 1
     assert scanner._last_candidate_symbols == ("S2",)
     assert scanner._aitos_historical_intelligence.calls == ["S2"]
