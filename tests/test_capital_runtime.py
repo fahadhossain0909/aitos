@@ -742,11 +742,11 @@ def test_gateway_preserves_protection_rejection_reason(tmp_path):
 
     gateway = CapitalGateway(
         protection=RejectingProtection(),
-        reservation=CapitalReservation(path=tmp_path / "protection-reservations.sqlite3"),
+        reservation=CapitalReservation(
+            path=tmp_path / "protection-reservations.sqlite3"
+        ),
     )
-    decision, allocation = gateway.authorize_opportunity(
-        10_000.0, make_opportunity()
-    )
+    decision, allocation = gateway.authorize_opportunity(10_000.0, make_opportunity())
 
     assert allocation is None
     assert not decision.eligible
@@ -778,9 +778,7 @@ def test_gateway_preserves_reservation_conflict_reason(tmp_path):
         protection=AllowProtection(),
         reservation=reservation,
     )
-    decision, allocation = gateway.authorize_opportunity(
-        10_000.0, make_opportunity()
-    )
+    decision, allocation = gateway.authorize_opportunity(10_000.0, make_opportunity())
 
     assert allocation is None
     assert not decision.eligible

@@ -22,11 +22,11 @@ from aitos.app import (
 )
 from aitos.execution.order_executor import SimulatedOrderExecutor
 from aitos.intelligence import capital_runtime
+from aitos.intelligence.scanner import ScanCandidate
 from aitos.markets.contracts import AssetClass, Instrument
 from aitos.markets.engine import CrossMarketIntelligenceEngine
 from aitos.markets.instrument_master import InstrumentMaster
 from aitos.markets.shadow_consumer import MarketDataShadowConsumer
-from aitos.intelligence.scanner import ScanCandidate
 from aitos.models.trade import Trade, TradeLifecycleState, TradeSide
 from tests.test_scanner import FakeScannerExchange
 
@@ -854,9 +854,7 @@ async def test_scan_and_trade_cycle_accepts_a_high_confidence_short_candidate(
     async def candidate_batches():
         yield [candidate]
 
-    monkeypatch.setattr(
-        components.scanner, "iter_candidate_batches", candidate_batches
-    )
+    monkeypatch.setattr(components.scanner, "iter_candidate_batches", candidate_batches)
     try:
         submitted = await asyncio.wait_for(
             run_scan_and_trade_cycle(components, tracker), timeout=30.0
