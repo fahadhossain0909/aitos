@@ -319,7 +319,6 @@ async def test_market_data_handler_timeout_prevents_stalled_consumer_delivery(
     event_bus, monkeypatch
 ):
     from aitos.eventbus import redis_bus
-    from aitos.eventbus.redis_bus import EventBus
 
     monkeypatch.setattr(redis_bus, "MARKET_DATA_HANDLER_TIMEOUT_SECONDS", 0.01)
     bus = event_bus
@@ -340,13 +339,12 @@ async def test_market_data_handler_timeout_prevents_stalled_consumer_delivery(
 
 @pytest.mark.asyncio
 async def test_non_market_handler_is_not_subject_to_market_data_timeout(
-    fake_redis, monkeypatch
+    event_bus, monkeypatch
 ):
     from aitos.eventbus import redis_bus
-    from aitos.eventbus.redis_bus import EventBus
 
     monkeypatch.setattr(redis_bus, "MARKET_DATA_HANDLER_TIMEOUT_SECONDS", 0.01)
-    bus = EventBus(redis_client=fake_redis)
+    bus = event_bus
     event = Event(
         topic="journal.decision_recorded",
         payload={"decision_id": "d1"},
