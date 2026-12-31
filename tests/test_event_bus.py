@@ -316,13 +316,13 @@ async def test_eventbus_decode_pre_freezes_market_book_level_rows(event_bus):
 
 @pytest.mark.asyncio
 async def test_market_data_handler_timeout_prevents_stalled_consumer_delivery(
-    fake_redis, monkeypatch
+    event_bus, monkeypatch
 ):
     from aitos.eventbus import redis_bus
     from aitos.eventbus.redis_bus import EventBus
 
     monkeypatch.setattr(redis_bus, "MARKET_DATA_HANDLER_TIMEOUT_SECONDS", 0.01)
-    bus = EventBus(redis_client=fake_redis)
+    bus = event_bus
     event = Event(
         topic="market.trade",
         payload={"symbol": "BTCUSDT"},
