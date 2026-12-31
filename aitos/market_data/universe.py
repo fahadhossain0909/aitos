@@ -88,7 +88,9 @@ async def resolve_live_universe(
         selected = core_candidates + sorted(
             symbol for symbol in eligible if symbol not in set(core_candidates)
         )
-        selected = list(dict.fromkeys(selected))[: max(1, min(5000, int(discovery_limit)))]
+        selected = list(dict.fromkeys(selected))[
+            : max(1, min(5000, int(discovery_limit)))
+        ]
         if not selected:
             raise RuntimeError(
                 "exchange returned no eligible, trusted USDT perpetual symbols"
