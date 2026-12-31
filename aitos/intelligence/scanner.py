@@ -993,6 +993,21 @@ class OpportunityScanner(AITOSModule):
                 "ranked_top25_symbols": list(
                     getattr(self, "_last_universe_ranked_top25_symbols", ())
                 ),
+                "ranked_top10_symbols": list(
+                    getattr(self, "_last_universe_ranked_top10_symbols", ())
+                ),
+                "deep_rotation": {
+                    "cursor": int(getattr(self, "_aitos_deep_rotation_cursor", 0)),
+                    "pool_size": len(
+                        getattr(self, "_aitos_deep_rotation_pool_symbols", ())
+                    ),
+                    "pool_symbols": list(
+                        getattr(self, "_aitos_deep_rotation_pool_symbols", ())
+                    ),
+                    "last_selected_symbol": getattr(
+                        self, "_aitos_deep_rotation_last_symbol", None
+                    ),
+                },
                 "expected_live_book_symbols": sorted(expected_live_book_symbols),
                 "footprint_tick_sizes_loaded": len(self._footprint_tick_sizes),
                 # AMT is computed in the CPU worker pool via

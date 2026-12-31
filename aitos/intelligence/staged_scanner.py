@@ -61,6 +61,9 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
     scanner._last_universe_ranked_top25_symbols = tuple(
         symbol for symbol, _score in ranked[:TOP_25]
     )
+    scanner._last_universe_ranked_top10_symbols = tuple(
+        symbol for symbol, _score in ranked[:TOP_10]
+    )
     return ranked
 
 

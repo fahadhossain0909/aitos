@@ -194,3 +194,27 @@ async def test_empty_batch_cycle_clears_previous_promoted_candidate_identity():
     assert batches == []
     assert scanner._last_candidate_count == 0
     assert scanner._last_candidate_symbols == ()
+
+
+@pytest.mark.asyncio
+async def test_live_top10_rotation_reaches_every_ranked_challenger():
+    scanner = Scanner()
+    stages = []
+
+    async def changed(symbols, stage):
+        stages.append((stage, list(symbols)))
+
+    await install_staged_scan(scanner, changed)
+    for _ in range(9):
+        await scanner.scan_all()
+
+    # S0 remains the reference anchor; each other Top-10 symbol receives a
+    # deep-analysis turn instead of the first challenger monopolising slot 2.
+    assert scanner.scan_calls.count("S0") == 9
+    assert set(scanner.scan_calls) == {f"S{i}" for i in range(10)}
+    assert len(scanner.scan_calls) == 18
+    top2_cycles = [
+        symbols for stage, symbols in stages if stage == "TOP_2"
+    ]
+    assert len(top2_cycles) == 9
+    assert len({symbols[1] for symbols in top2_cycles}) == 9

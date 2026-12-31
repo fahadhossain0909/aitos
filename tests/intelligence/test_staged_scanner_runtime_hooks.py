@@ -66,9 +66,14 @@ def test_staged_subscription_hook_installation_is_idempotent() -> None:
 
         await install_staged_scan(scanner, on_subscription_change)
         await install_staged_scan(scanner, on_subscription_change)
-        selected = await scanner._lightweight_rank_symbols(limit=10)
+        first = await scanner._lightweight_rank_symbols(limit=10)
+        second = await scanner._lightweight_rank_symbols(limit=10)
 
-        assert selected == ["BTCUSDT", "ETHUSDT"]
-        assert calls == ["TOP_50", "TOP_25", "TOP_10", "TOP_5", "TOP_2"]
+        assert first == ["BTCUSDT", "ETHUSDT"]
+        assert second == ["BTCUSDT", "SOLUSDT"]
+        assert calls == [
+            "TOP_50", "TOP_25", "TOP_10", "TOP_5", "TOP_2",
+            "TOP_50", "TOP_25", "TOP_10", "TOP_5", "TOP_2",
+        ]
 
     asyncio.run(run())
