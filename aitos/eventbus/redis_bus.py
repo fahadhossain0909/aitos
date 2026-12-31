@@ -70,6 +70,11 @@ MAX_DELIVERY_ATTEMPTS = 5
 POLL_INTERVAL_SECONDS = 0.15
 CONSUMER_BLOCK_MS = 100
 CONSUMER_BATCH_SIZE = 100
+MARKET_DATA_HANDLER_TIMEOUT_SECONDS = float(
+    os.getenv("AITOS_MARKET_DATA_HANDLER_TIMEOUT_SECONDS", "15")
+)
+if not 0.0 < MARKET_DATA_HANDLER_TIMEOUT_SECONDS <= 120.0:
+    raise ValueError("AITOS_MARKET_DATA_HANDLER_TIMEOUT_SECONDS must be in (0, 120]")
 PENDING_RECLAIM_IDLE_MS = 15_000
 PENDING_RECLAIM_BATCH_SIZE = 100
 # Pressure sampling runs XINFO/XRANGE/XPENDING per group on the trading loop.
@@ -273,6 +278,7 @@ class EventBus(AITOSModule):
         self._consumed_events = 0
         self._acked_events = 0
         self._handler_failures = 0
+        self._handler_timeouts = 0
         self._retry_events = 0
         self._dlq_events = 0
         self._group_create_busy = 0
@@ -348,6 +354,8 @@ class EventBus(AITOSModule):
                 "consumed_events": self._consumed_events,
                 "acked_events": self._acked_events,
                 "handler_failures": self._handler_failures,
+                "handler_timeouts": self._handler_timeouts,
+                "market_data_handler_timeout_seconds": MARKET_DATA_HANDLER_TIMEOUT_SECONDS,
                 "retry_events": self._retry_events,
                 "dlq_events": self._dlq_events,
                 "group_create_busy": self._group_create_busy,
@@ -1138,6 +1146,30 @@ class EventBus(AITOSModule):
         self._subscriptions.append(sub)
         return sub
 
+    async def _invoke_handler_with_timeout(
+        self, handler: EventHandler, event: Event
+    ) -> EventResponse | None:
+        """Bound market-data handler stalls so one delivery cannot pin a group."""
+        if not event.topic.startswith("market."):
+            return await handler(event)
+        try:
+            return await asyncio.wait_for(
+                handler(event), timeout=MARKET_DATA_HANDLER_TIMEOUT_SECONDS
+            )
+        except asyncio.TimeoutError:
+            self._handler_timeouts += 1
+            logger.error(
+                "market-data event handler exceeded its bounded completion time",
+                extra={
+                    "aitos_extra": {
+                        "topic": event.topic,
+                        "event_id": event.event_id,
+                        "timeout_seconds": MARKET_DATA_HANDLER_TIMEOUT_SECONDS,
+                    }
+                },
+            )
+            raise
+
     async def request_reply(
         self, event: Event, timeout_ms: float = 5000
     ) -> EventResponse:
@@ -1540,7 +1572,9 @@ class EventBus(AITOSModule):
                     attempts = MAX_DELIVERY_ATTEMPTS if max_in_flight == 1 else 1
                     for attempt in range(attempts):
                         try:
-                            response = await handler(event)
+                            response = await self._invoke_handler_with_timeout(
+                                handler, event
+                            )
                             error = None
                             break
                         except Exception as exc:

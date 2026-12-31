@@ -110,6 +110,7 @@ class CanonicalMarketDataPersistenceSink:
         self._shutdown_dropped = 0
         self._subscriptions: list[Subscription] = []
         self._workers: list[asyncio.Task] = []
+        self._worker_states: dict[int, dict[str, Any]] = {}
         self._durable_inbox_recovery_task: asyncio.Task | None = None
         self._durable_inbox_cleanup_task: asyncio.Task | None = None
         self._durable_inbox_cleanup_runs = 0
@@ -460,10 +461,19 @@ class CanonicalMarketDataPersistenceSink:
         return self._queue.qsize()
 
     async def _worker(self, worker_id: int) -> None:
+        self._worker_states[worker_id] = {"state": "waiting_for_queue"}
         while True:
             event, completion = await self._queue.get()
             loop = asyncio.get_running_loop()
             first_dequeued_at = loop.time()
+            self._worker_states[worker_id] = {
+                "state": "collecting_batch",
+                "started_monotonic": first_dequeued_at,
+                "batch_size": 1,
+                "symbols": [event.symbol],
+                "event_types": [event.event_type.value],
+                "event_ids": [event.event_id],
+            }
             first_queued_at = self._queue_enqueued_at.pop(
                 id(completion), first_dequeued_at
             )
@@ -496,6 +506,16 @@ class CanonicalMarketDataPersistenceSink:
                     except asyncio.TimeoutError:
                         break
                 write_started_at = loop.time()
+                self._worker_states[worker_id] = {
+                    "state": "persisting_batch",
+                    "started_monotonic": write_started_at,
+                    "batch_size": len(batch),
+                    "symbols": sorted({item.symbol for item in batch}),
+                    "event_types": sorted(
+                        {item.event_type.value for item in batch}
+                    ),
+                    "event_ids": [item.event_id for item in batch],
+                }
                 self._batch_fill_wait_samples_ms.append(
                     max(0.0, write_started_at - first_dequeued_at) * 1000.0
                 )
@@ -572,6 +592,7 @@ class CanonicalMarketDataPersistenceSink:
             finally:
                 for _ in batch:
                     self._queue.task_done()
+                self._worker_states[worker_id] = {"state": "waiting_for_queue"}
 
     @staticmethod
     def _batch_idempotency_key(table: str, events: list[MarketEvent]) -> str:
@@ -1340,6 +1361,33 @@ class CanonicalMarketDataPersistenceSink:
             "rejected": self._rejected,
             "filtered": self._filtered,
             "workers": len(self._workers),
+            "worker_states": {
+                str(worker_id): {
+                    **{
+                        key: value
+                        for key, value in state.items()
+                        if key != "started_monotonic"
+                    },
+                    "age_ms": round(
+                        max(
+                            0.0,
+                            time.monotonic()
+                            - float(state.get("started_monotonic", time.monotonic())),
+                        )
+                        * 1000.0,
+                        3,
+                    ),
+                }
+                for worker_id, state in self._worker_states.items()
+            },
+            "stalled_workers": [
+                worker_id
+                for worker_id, state in self._worker_states.items()
+                if state.get("state") == "persisting_batch"
+                and time.monotonic()
+                - float(state.get("started_monotonic", time.monotonic()))
+                > 15.0
+            ],
             "batch_size": self._batch_size,
             "batch_wait_seconds": self._batch_wait,
             "consumer_max_in_flight": self._consumer_max_in_flight,

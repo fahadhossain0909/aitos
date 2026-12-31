@@ -312,3 +312,50 @@ async def test_eventbus_decode_pre_freezes_market_book_level_rows(event_bus):
     assert isinstance(
         decoded.payload["payload"]["depth_event"]["reductions"][0], FrozenDict
     )
+
+
+@pytest.mark.asyncio
+async def test_market_data_handler_timeout_prevents_stalled_consumer_delivery(
+    fake_redis, monkeypatch
+):
+    from aitos.eventbus import redis_bus
+    from aitos.eventbus.redis_bus import EventBus
+
+    monkeypatch.setattr(redis_bus, "MARKET_DATA_HANDLER_TIMEOUT_SECONDS", 0.01)
+    bus = EventBus(redis_client=fake_redis)
+    event = Event(
+        topic="market.trade",
+        payload={"symbol": "BTCUSDT"},
+        source_module="timeout-test",
+    )
+
+    async def stalled_handler(_event):
+        await asyncio.Event().wait()
+
+    with pytest.raises(asyncio.TimeoutError):
+        await bus._invoke_handler_with_timeout(stalled_handler, event)
+
+    assert bus._handler_timeouts == 1
+
+
+@pytest.mark.asyncio
+async def test_non_market_handler_is_not_subject_to_market_data_timeout(
+    fake_redis, monkeypatch
+):
+    from aitos.eventbus import redis_bus
+    from aitos.eventbus.redis_bus import EventBus
+
+    monkeypatch.setattr(redis_bus, "MARKET_DATA_HANDLER_TIMEOUT_SECONDS", 0.01)
+    bus = EventBus(redis_client=fake_redis)
+    event = Event(
+        topic="journal.decision_recorded",
+        payload={"decision_id": "d1"},
+        source_module="timeout-test",
+    )
+
+    async def handler(_event):
+        await asyncio.sleep(0.02)
+        return "completed"
+
+    assert await bus._invoke_handler_with_timeout(handler, event) == "completed"
+    assert bus._handler_timeouts == 0
