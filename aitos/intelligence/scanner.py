@@ -107,8 +107,16 @@ def _set_active_scan_stage(stage: str) -> None:
             durations[previous_stage] = durations.get(previous_stage, 0.0) + max(
                 0.0, (now - float(previous_started_at)) * 1000.0
             )
+            thread_started = context.get("stage_thread_started_at")
+            if thread_started is not None:
+                thread_durations = context.setdefault("stage_thread_cpu_ms", {})
+                thread_durations[previous_stage] = (
+                    thread_durations.get(previous_stage, 0.0)
+                    + max(0.0, (time.thread_time() - float(thread_started)) * 1000.0)
+                )
         context["stage"] = stage
         context["stage_started_at"] = now
+        context["stage_thread_started_at"] = time.thread_time()
 
 
 _ACTIVE_SCAN_TRACE_ID: ContextVar[str] = ContextVar("aitos_scan_trace_id", default="")
@@ -636,6 +644,7 @@ class OpportunityScanner(AITOSModule):
         # Bounded per-symbol diagnostics for timeout recovery and attribution.
         self._scan_symbol_diagnostics: deque[dict[str, Any]] = deque(maxlen=64)
         self._scan_stage_latency_samples_ms: dict[str, deque[float]] = {}
+        self._scan_stage_thread_cpu_samples_ms: dict[str, deque[float]] = {}
         self._kline_lookback, self._trade_lookback = kline_lookback, trade_lookback
         self._footprint_tick_sizes = footprint_tick_sizes or {}
         self._live_state_stale_seconds = max(0.5, live_state_stale_seconds)
@@ -866,6 +875,12 @@ class OpportunityScanner(AITOSModule):
                 stage: self._scan_latency_summary(samples)
                 for stage, samples in sorted(
                     self._scan_stage_latency_samples_ms.items()
+                )
+            },
+            "stage_thread_cpu": {
+                stage: self._scan_latency_summary(samples)
+                for stage, samples in sorted(
+                    self._scan_stage_thread_cpu_samples_ms.items()
                 )
             },
             "last_symbol_diagnostics": list(self._scan_symbol_diagnostics),
@@ -3891,6 +3906,33 @@ class OpportunityScanner(AITOSModule):
                                     )
                                 )
                                 samples.append(max(0.0, float(stage_latency_ms)))
+                            final_thread_started = stage_context.get(
+                                "stage_thread_started_at"
+                            )
+                            if final_stage and final_thread_started is not None:
+                                thread_durations = stage_context.setdefault(
+                                    "stage_thread_cpu_ms", {}
+                                )
+                                thread_durations[final_stage] = (
+                                    thread_durations.get(final_stage, 0.0)
+                                    + max(
+                                        0.0,
+                                        (
+                                            time.thread_time()
+                                            - float(final_thread_started)
+                                        )
+                                        * 1000.0,
+                                    )
+                                )
+                            for stage_name, cpu_latency_ms in stage_context.get(
+                                "stage_thread_cpu_ms", {}
+                            ).items():
+                                samples = (
+                                    self._scan_stage_thread_cpu_samples_ms.setdefault(
+                                        stage_name, deque(maxlen=256)
+                                    )
+                                )
+                                samples.append(max(0.0, float(cpu_latency_ms)))
                             _ACTIVE_SCAN_STAGE_CONTEXT.reset(stage_token)
 
                 gate = getattr(self, "_aitos_adaptive_concurrency_gate", None)
