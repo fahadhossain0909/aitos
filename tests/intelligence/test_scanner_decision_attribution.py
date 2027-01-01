@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
+from collections import deque
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +23,76 @@ class _Ledger:
     def record_decision(self, decision_id, **_kwargs):
         self.decision_ids.append(decision_id)
         return True
+
+
+@pytest.mark.asyncio
+async def test_funnel_worker_batches_durable_and_secondary_sqlite_writes():
+    instance = scanner_module.OpportunityScanner.__new__(
+        scanner_module.OpportunityScanner
+    )
+
+    class BatchLedger:
+        def __init__(self):
+            self.batches = []
+
+        def record_decisions(self, decisions):
+            self.batches.append(list(decisions))
+            return [True for _ in decisions]
+
+    class BatchFunnel:
+        def __init__(self):
+            self.batches = []
+
+        def record_many(self, events):
+            self.batches.append([dict(event) for event in events])
+
+    instance._decision_outcome_ledger = BatchLedger()
+    instance._directional_funnel = BatchFunnel()
+    instance._funnel_queue = asyncio.Queue(maxsize=16)
+    instance._funnel_batch_size = 8
+    instance._funnel_batch_window_seconds = 0.01
+    instance._funnel_enqueued = 0
+    instance._funnel_persisted = 0
+    instance._funnel_errors = 0
+    instance._decision_attribution_errors = 0
+    instance._funnel_batch_count = 0
+    instance._funnel_queue_wait_ms = deque(maxlen=2048)
+    instance._funnel_processing_ms = deque(maxlen=2048)
+    instance._decision_attribution_wait_ms = deque(maxlen=2048)
+    instance._decision_ledger_processing_ms = deque(maxlen=2048)
+    instance._funnel_store_processing_ms = deque(maxlen=2048)
+    instance._funnel_batch_sizes = deque(maxlen=2048)
+    instance._funnel_batch_processing_ms = deque(maxlen=2048)
+    instance._funnel_worker_task = asyncio.create_task(
+        instance._run_funnel_persistence()
+    )
+
+    try:
+        await asyncio.gather(
+            *(
+                instance._record_funnel(
+                    symbol=f"SYM{index}USDT",
+                    side="SHORT",
+                    stage="kernel_gate",
+                    accepted=index % 2 == 0,
+                    reason="batch-test",
+                )
+                for index in range(4)
+            )
+        )
+        await instance._funnel_queue.join()
+    finally:
+        instance._funnel_worker_task.cancel()
+        await asyncio.gather(instance._funnel_worker_task, return_exceptions=True)
+
+    assert len(instance._decision_outcome_ledger.batches) == 1
+    assert len(instance._decision_outcome_ledger.batches[0]) == 4
+    assert len(instance._directional_funnel.batches) == 1
+    assert len(instance._directional_funnel.batches[0]) == 4
+    assert instance._funnel_enqueued == 4
+    assert instance._funnel_persisted == 4
+    assert instance._funnel_batch_count == 1
+    assert list(instance._funnel_batch_sizes) == [4]
 
 
 @pytest.mark.asyncio
