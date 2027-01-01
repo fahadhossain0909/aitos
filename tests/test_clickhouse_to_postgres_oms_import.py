@@ -429,9 +429,7 @@ def test_scope_keyed_source_uses_and_verifies_import_backup():
         "source_occurrence",
         "payload_sha256",
     )
-    rows = [
-        (RUNTIME_SOURCE, field) for field in fields
-    ] + [
+    rows = [(RUNTIME_SOURCE, field) for field in fields] + [
         (f"{RUNTIME_SOURCE}_import_backup_v1", field) for field in fields
     ]
 
@@ -453,9 +451,7 @@ def test_scope_keyed_source_without_retained_backup_fails_closed():
     class FakeClient:
         def query(self, query):
             if "system.columns" in query:
-                return SimpleNamespace(
-                    result_rows=[(RUNTIME_SOURCE, "account_scope")]
-                )
+                return SimpleNamespace(result_rows=[(RUNTIME_SOURCE, "account_scope")])
             raise AssertionError("no data query should run without a backup")
 
     with pytest.raises(RuntimeError, match="no retained source backup"):
@@ -474,9 +470,7 @@ def test_scope_keyed_source_rejects_import_backup_fingerprint_mismatch():
         "source_occurrence",
         "payload_sha256",
     )
-    rows = [
-        (RUNTIME_SOURCE, field) for field in fields
-    ] + [
+    rows = [(RUNTIME_SOURCE, field) for field in fields] + [
         (f"{RUNTIME_SOURCE}_import_backup_v1", field) for field in fields
     ]
 
