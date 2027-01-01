@@ -94,3 +94,14 @@ Two genuine paper executions (both `BTCUSDT` LONG, Dec 28 2026) exist in ClickHo
 ## 6. Remaining Business Limitation
 
 The strategy currently generates too few opportunities with positive expected net edge to trade frequently. This is an **economic/strategy-quality limitation**, not a gate defect: median expected net edge is 0.075% against 0.175% friction, and rejected-candidate markouts are negative. Increasing trade frequency would require either a strategy redesign (better entry edge / wider first target) or a deliberate financial-policy change (e.g. fee/slippage assumptions or thresholds). Per the safety directive, **neither was implemented without approval**; this is recorded as an explicit remaining blocker in the final report.
+
+
+## 7. 2027-01-01 — Short-horizon opportunity selection remediation
+
+The repeat-symbol investigation found that the live scanner did discover and analyse many symbols, but the live-universe score still assigned 35% to 24h quote liquidity and the staged path reserved a deep-analysis slot for the market reference. The reference symbol is now fetched independently for market context and is not forced into Top-50 or Top-2.
+
+The revised opportunity score is short-horizon first: 1m/5m momentum (45%) and short-range/volatility fit (25%) are primary; spread (20%) remains an execution-quality input; 24h quote liquidity (5%) and 24h trade-count activity (5%) are capped secondary context. A cold-start penalty is applied until the ticker history has enough observations for the 1m and 5m baselines. The candidate rotation now distributes both deep-analysis slots across the live Top-10 cohort, rather than pinning BTC and rotating only one challenger.
+
+After short-horizon discovery, promoted candidates continue through multi-timeframe historical enrichment. The default HMIE timeframes are 5m, 15m, 1h and 4h; 1h/4h are therefore confirmation/context evidence after promotion, not expensive all-universe polling. Ranking and deep-cohort symbols/scores are now emitted in structured logs so the full funnel can be compared with Capital Gate events.
+
+Regression coverage now checks that a lower-volume current mover outranks a dormant 24h volume leader, cold-start symbols are penalized, a low-ranked reference does not consume a tradable slot, and both deep-analysis slots rotate through the Top-10 cohort. CI must still execute on this updated PR head before deployment; the staging runtime remains on an older image and must not be treated as validation of these changes.
