@@ -61,13 +61,20 @@ def test_pinned_capital_survives_authorization_lease_expiry(tmp_path, monkeypatc
 async def test_uncertain_submission_retains_capital(
     event_bus, risk_engine, monkeypatch, pin_failure
 ):
+    pin_calls = 0
     if pin_failure:
         from aitos.intelligence.capital_gateway import CapitalGateway
 
-        def fail_pin(*args):
-            raise OSError("isolated retention reaffirmation failure")
+        original_pin = CapitalGateway.pin
 
-        monkeypatch.setattr(CapitalGateway, "pin", fail_pin)
+        def fail_reaffirmation(self, symbol):
+            nonlocal pin_calls
+            pin_calls += 1
+            if pin_calls > 1:
+                raise OSError("isolated retention reaffirmation failure")
+            return original_pin(self, symbol)
+
+        monkeypatch.setattr(CapitalGateway, "pin", fail_reaffirmation)
 
     class Uncertain(SimulatedOrderExecutor):
         async def submit_order(self, request):
@@ -85,5 +92,7 @@ async def test_uncertain_submission_retains_capital(
             await lifecycle.submit_opportunity(opportunity(), portfolio)
         gateway = lifecycle._aitos_capital_gateway
         assert gateway.reservation.get("BTCUSDT") is not None
+        if pin_failure:
+            assert pin_calls == 2
     finally:
         await lifecycle.shutdown()
