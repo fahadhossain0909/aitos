@@ -13,6 +13,7 @@ from aitos.intelligence.capital_protection import (
 )
 from aitos.intelligence.capital_runtime import (
     _portfolio_consensus,
+    _reconcile_open_position_reservations,
     install_capital_guard,
 )
 from aitos.models.trade import Opportunity, TradeLifecycleState, TradeSide
