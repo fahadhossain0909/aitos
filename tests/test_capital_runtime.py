@@ -73,6 +73,7 @@ def test_open_position_reconciliation_adopts_expired_prior_owner_reservation(
             "UPDATE capital_reservations SET expires_at=? WHERE symbol=?",
             (datetime.now(timezone.utc).timestamp() - 1.0, "BTCUSDT"),
         )
+        previous._conn.commit()
         lifecycle = SimpleNamespace(
             get_open_trades=lambda: [
                 SimpleNamespace(
