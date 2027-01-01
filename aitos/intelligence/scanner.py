@@ -72,6 +72,9 @@ from aitos.statistics.financial_ml_pipeline import FinancialMLPipeline
 
 logger = get_logger("aitos.intelligence.scanner")
 FINANCIAL_ML_CONSUMER_GROUP = "scanner-financial-ml-v1"
+# Bound research fan-out so the durable trade stream can keep up with the
+# selected 50-symbol universe without allowing unbounded background work.
+FINANCIAL_ML_MAX_IN_FLIGHT = 8
 
 
 async def _measure_event_loop_lag(
@@ -727,6 +730,10 @@ class OpportunityScanner(AITOSModule):
             MarketDataBus(event_bus) if event_bus is not None else None
         )
         self._financial_ml_subscription = None
+        # Redis may deliver a small batch concurrently. Preserve strict
+        # per-symbol event order while allowing independent symbols to use
+        # separate worker threads and avoid serialising the entire market.
+        self._financial_ml_symbol_locks: dict[str, asyncio.Lock] = {}
         self._financial_ml_events_processed = 0
         self._financial_ml_event_errors = 0
         # Decision diagnostics are durable secondary work, not synchronous
@@ -792,6 +799,7 @@ class OpportunityScanner(AITOSModule):
                 live_only=True,
                 recover_pending=True,
                 market_type="futures",
+                max_in_flight=FINANCIAL_ML_MAX_IN_FLIGHT,
             )
         self._funnel_worker_task = asyncio.create_task(
             self._run_funnel_persistence(),
@@ -1216,10 +1224,11 @@ class OpportunityScanner(AITOSModule):
 
     async def _handle_financial_ml_market_event(self, event: Any) -> None:
         """Persist research features from the durable trade stream before ACK."""
+        symbol = event.symbol.upper()
         if (
             event.market_type.lower() == "spot"
             or event.source != MarketSource.WEBSOCKET
-            or event.symbol.upper() not in self._symbol_set
+            or symbol not in self._symbol_set
         ):
             return
         payload = dict(event.payload)
@@ -1236,23 +1245,27 @@ class OpportunityScanner(AITOSModule):
             price=float(trade.price),
             volume=quantity,
             signed_volume=signed_volume,
-            event_id=str(event.event_id or f"{trade.symbol.upper()}:{trade.trade_id}"),
+            event_id=str(event.event_id or f"{symbol}:{trade.trade_id}"),
         )
-        work_item = (trade.symbol, research_event, float(trade.price), event.event_time)
-        worker = asyncio.create_task(
-            asyncio.to_thread(self._process_live_trade_analytics, work_item)
+        work_item = (symbol, research_event, float(trade.price), event.event_time)
+        symbol_lock = self._financial_ml_symbol_locks.setdefault(
+            symbol, asyncio.Lock()
         )
-        try:
-            # Shield the thread operation so cancellation leaves the Redis
-            # entry pending only after the SQLite operation has actually ended.
-            await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            await worker
-            raise
-        except Exception:
-            self._financial_ml_event_errors += 1
-            raise
-        self._financial_ml_events_processed += 1
+        async with symbol_lock:
+            worker = asyncio.create_task(
+                asyncio.to_thread(self._process_live_trade_analytics, work_item)
+            )
+            try:
+                # Shield the thread operation so cancellation leaves the Redis
+                # entry pending only after the SQLite operation has actually ended.
+                await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                await worker
+                raise
+            except Exception:
+                self._financial_ml_event_errors += 1
+                raise
+            self._financial_ml_events_processed += 1
 
     async def accept_live_trade(self, trade):
         state = self._live_cache.snapshot_immutable(trade.symbol)
@@ -1407,6 +1420,11 @@ class OpportunityScanner(AITOSModule):
             "financial_ml_consumer": {
                 "active": bool(consumer_task is not None and not consumer_task.done()),
                 "group": FINANCIAL_ML_CONSUMER_GROUP,
+                "max_in_flight": FINANCIAL_ML_MAX_IN_FLIGHT,
+                "symbol_lock_count": len(self._financial_ml_symbol_locks),
+                "active_symbol_locks": sum(
+                    lock.locked() for lock in self._financial_ml_symbol_locks.values()
+                ),
                 "events_processed": self._financial_ml_events_processed,
                 "errors": self._financial_ml_event_errors,
                 "delivery": "redis_stream_at_least_once_ack_after_sqlite_commit",

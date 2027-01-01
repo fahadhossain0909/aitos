@@ -12,6 +12,7 @@ from aitos.config.tuning import TuningSettings
 from aitos.exchange.base import ExchangeAdapter
 from aitos.intelligence.htf_cache import timeframe_delta
 from aitos.intelligence.scanner import (
+    FINANCIAL_ML_MAX_IN_FLIGHT,
     OpportunityScanner,
     ScanCandidate,
     _source_time_alignment,
@@ -877,6 +878,64 @@ async def test_financial_ml_consumer_waits_for_durable_work_before_return():
 
 
 @pytest.mark.asyncio
+async def test_financial_ml_consumer_parallelizes_symbols_and_preserves_symbol_order():
+    from aitos.market_data.contracts import MarketSource
+
+    scanner = object.__new__(OpportunityScanner)
+    scanner._symbols = {"BTCUSDT", "ETHUSDT"}
+    scanner._symbol_set = {"BTCUSDT", "ETHUSDT"}
+    scanner._financial_ml_symbol_locks = {}
+    scanner._financial_ml_events_processed = 0
+    scanner._financial_ml_event_errors = 0
+    guard = threading.Lock()
+    active = 0
+    maximum_active = 0
+    started = []
+
+    def slow_analytics(work_item):
+        nonlocal active, maximum_active
+        symbol, research_event, _, _ = work_item
+        with guard:
+            active += 1
+            maximum_active = max(maximum_active, active)
+            started.append((symbol, research_event.event_id))
+        time.sleep(0.05)
+        with guard:
+            active -= 1
+
+    scanner._process_live_trade_analytics = slow_analytics
+
+    def make_event(symbol, trade_id):
+        return SimpleNamespace(
+            market_type="futures",
+            source=MarketSource.WEBSOCKET,
+            symbol=symbol,
+            event_time=NOW,
+            event_id=f"{symbol}:{trade_id}",
+            payload={
+                "symbol": symbol,
+                "trade_id": trade_id,
+                "price": 100.0 + trade_id,
+                "quantity": 0.5,
+                "side": "BUY",
+                "is_buyer_maker": False,
+            },
+        )
+
+    await asyncio.gather(
+        scanner._handle_financial_ml_market_event(make_event("BTCUSDT", 1)),
+        scanner._handle_financial_ml_market_event(make_event("BTCUSDT", 2)),
+        scanner._handle_financial_ml_market_event(make_event("ETHUSDT", 1)),
+    )
+
+    btc_order = [event_id for symbol, event_id in started if symbol == "BTCUSDT"]
+    assert btc_order == ["BTCUSDT:1", "BTCUSDT:2"]
+    assert maximum_active >= 2
+    assert scanner._financial_ml_events_processed == 3
+    assert scanner._financial_ml_event_errors == 0
+
+
+@pytest.mark.asyncio
 async def test_direct_live_trade_callback_does_not_run_research_persistence():
     from aitos.models.market import TradeTick
 
@@ -1151,11 +1210,24 @@ async def test_scanner_initializes_durable_financial_ml_consumer(event_bus):
         reference_symbol="",
         footprint_tick_sizes={"BTCUSDT": 0.01},
     )
+    subscribe_kwargs = {}
+    original_subscribe = scanner._financial_ml_bus.subscribe
+
+    async def capture_subscribe(*args, **kwargs):
+        subscribe_kwargs.update(kwargs)
+        return await original_subscribe(*args, **kwargs)
+
+    scanner._financial_ml_bus.subscribe = capture_subscribe
     await scanner.initialize({})
 
     subscription = scanner._financial_ml_subscription
     assert subscription is not None
     assert subscription.group == "scanner-financial-ml-v1"
+    assert subscribe_kwargs["max_in_flight"] == FINANCIAL_ML_MAX_IN_FLIGHT
+    assert (
+        scanner.background_work_snapshot()["financial_ml_consumer"]["max_in_flight"]
+        == FINANCIAL_ML_MAX_IN_FLIGHT
+    )
     assert scanner.background_work_snapshot()["financial_ml_consumer"]["active"]
 
     await scanner.shutdown()
