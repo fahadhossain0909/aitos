@@ -231,6 +231,13 @@ async def test_runtime_guard_allows_eligible_trade(event_bus, risk_engine):
     assert funnel["stages"]["risk_gate"]["by_side"]["LONG"]["accepted"] >= 1
     assert funnel["stages"]["capital_gate"]["by_side"]["LONG"]["accepted"] >= 1
     assert funnel["stages"]["lifecycle_open"]["by_side"]["LONG"]["accepted"] >= 1
+    reservation = lifecycle._aitos_capital_gateway.reservation
+    row = reservation._conn.execute(
+        "SELECT owner_id, expires_at FROM capital_reservations WHERE symbol=?",
+        ("BTCUSDT",),
+    ).fetchone()
+    assert row[0] == "aitos-paper"
+    assert row[1] == float("inf")
     await lifecycle.shutdown()
 
 
