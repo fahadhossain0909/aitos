@@ -476,6 +476,70 @@ async def test_postgres_market_inbox_freeze_and_claim_is_atomic_and_fenced():
 
 
 @pytest.mark.asyncio
+async def test_postgres_market_event_batch_freeze_is_idempotent_under_concurrency():
+    dsn = os.getenv("AITOS_TEST_POSTGRES_URL")
+    if not dsn:
+        pytest.skip("AITOS_TEST_POSTGRES_URL is not configured")
+
+    token = uuid.uuid4().hex
+    stream_key = f"stream:market.trade.batch-race-{token}"
+    group = f"market-inbox-batch-race-{token}"
+    first = PostgresMarketDataRepository(dsn)
+    second = PostgresMarketDataRepository(dsn)
+    await asyncio.gather(first.initialize({}), second.initialize({}))
+    deliveries = [
+        {
+            "entry_id": f"1700000000000-{index}",
+            "event_id": f"batch-race-event-{token}-{index}",
+            "payload": {
+                "event_id": f"batch-race-event-{token}-{index}",
+                "symbol": "BTCUSDT",
+                "price": 100 + index,
+            },
+        }
+        for index in range(1, 4)
+    ]
+    try:
+        registered = await first.record_market_event_deliveries(
+            stream_key=stream_key,
+            consumer_group=group,
+            deliveries=deliveries,
+        )
+        assert len(registered) == len(deliveries)
+        batches = await asyncio.gather(
+            first.create_market_event_batch(
+                stream_key=stream_key,
+                consumer_group=group,
+                entry_ids=[item["entry_id"] for item in deliveries],
+            ),
+            second.create_market_event_batch(
+                stream_key=stream_key,
+                consumer_group=group,
+                entry_ids=[item["entry_id"] for item in deliveries],
+            ),
+        )
+        assert all(batch is not None for batch in batches)
+        assert batches[0]["batch_id"] == batches[1]["batch_id"]
+        assert batches[0]["expected_count"] == len(deliveries)
+        assert batches[1]["expected_count"] == len(deliveries)
+    finally:
+        async with first._pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM aitos_market_event_batch_items WHERE stream_key = $1",
+                stream_key,
+            )
+            await conn.execute(
+                "DELETE FROM aitos_market_event_inbox WHERE stream_key = $1",
+                stream_key,
+            )
+            await conn.execute(
+                "DELETE FROM aitos_market_event_batches WHERE stream_key = $1",
+                stream_key,
+            )
+        await asyncio.gather(first.shutdown(), second.shutdown())
+
+
+@pytest.mark.asyncio
 async def test_postgres_market_inbox_survives_redelivery_and_fenced_batch_takeover():
     dsn = os.getenv("AITOS_TEST_POSTGRES_URL")
     if not dsn:
