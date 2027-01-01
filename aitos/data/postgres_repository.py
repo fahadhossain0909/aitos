@@ -595,9 +595,7 @@ class PostgresMarketDataRepository:
         if len(requested) > 1000:
             raise ValueError("market event batch cannot exceed 1000 entries")
         duration = max(1.0, min(300.0, float(lease_seconds)))
-        material = "\n".join(
-            [stream_key, consumer_group, *requested]
-        ).encode("utf-8")
+        material = "\n".join([stream_key, consumer_group, *requested]).encode("utf-8")
         batch_id = hashlib.sha256(material).hexdigest()
 
         async with self._pool.acquire() as conn, conn.transaction():
