@@ -394,14 +394,10 @@ class UniverseMarketContext:
         range_1m = max(0.0, float(row.get("range_1m_pct", 0.0)))
         range_5m = max(0.0, float(row.get("range_5m_pct", 0.0)))
         volatility_1m = (
-            max(0.0, 10.0 - abs(range_1m - 0.25) * 15.0)
-            if range_1m > 0
-            else 4.0
+            max(0.0, 10.0 - abs(range_1m - 0.25) * 15.0) if range_1m > 0 else 4.0
         )
         volatility_5m = (
-            max(0.0, 10.0 - abs(range_5m - 0.8) * 5.0)
-            if range_5m > 0
-            else 4.0
+            max(0.0, 10.0 - abs(range_5m - 0.8) * 5.0) if range_5m > 0 else 4.0
         )
         volatility = 0.6 * volatility_1m + 0.4 * volatility_5m
         spread_pct = row.get("spread_pct")
