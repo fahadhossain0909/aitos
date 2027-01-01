@@ -188,9 +188,12 @@ def test_restore_drill_requires_and_actually_restores_postgres_backup():
 
 def test_redis_password_is_not_passed_in_redis_process_arguments():
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    redis_service = compose.split("\n  redis:\n", 1)[1].split("\n  redis-dlq-retention:", 1)[0]
+    redis_service = compose.split("\n  redis:\n", 1)[1].split(
+        "\n  redis-dlq-retention:", 1
+    )[0]
     assert 'entrypoint: ["/bin/sh", "-ec"]' in redis_service
     assert "exec redis-server /tmp/redis.conf" in redis_service
     assert "printf 'requirepass %s\\n'" in redis_service
     assert "- --requirepass" not in redis_service
     assert "chmod 600 /tmp/redis.conf" in redis_service
+    assert "$REDIS_PASSWORD" in redis_service
