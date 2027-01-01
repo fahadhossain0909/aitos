@@ -28,10 +28,13 @@ SubscriptionCallback = Callable[[list[str], str], Awaitable[None]]
 
 
 async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, float]]:
-    """Rank configured symbols and preserve the scanner's cooldown policy."""
+    """Rank all eligible discovery symbols by live short-horizon opportunity.
+
+    The market-reference symbol is intentionally not promoted here: reference
+    candles are fetched independently and the reference must not consume a
+    tradable Top-2 slot or a dynamic Top-50 slot.
+    """
     allowed = set(getattr(scanner, "_aitos_discovery_symbols", scanner._symbols))
-    configured_anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
-    anchor = "BTCUSDT" if "BTCUSDT" in allowed else configured_anchor
     fingerprints = getattr(scanner, "_lightweight_fingerprints", None)
     if fingerprints is None:
         fingerprints = {}
@@ -50,22 +53,11 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
             f"{round(float(row.get('quote_volume_24h', 0.0)), 2)}:"
             f"{round(float(row.get('momentum_1m_pct', 0.0)), 5)}:"
             f"{round(float(row.get('momentum_5m_pct', 0.0)), 5)}:"
-            f"{round(float(row.get('range_1m_pct', 0.0)), 5)}"
+            f"{round(float(row.get('range_1m_pct', 0.0)), 5)}:"
+            f"{round(float(row.get('range_5m_pct', 0.0)), 5)}"
         )
         ranked.append((symbol, score))
     ranked.sort(key=lambda item: (-item[1], item[0]))
-    # Reserve one of the 50 API-key symbol slots for the stable BTC market
-    # reference. The remaining 49 slots continue to be selected dynamically
-    # from the complete eligible Futures universe by opportunity score.
-    if not any(symbol == anchor for symbol, _score in ranked):
-        if any(symbol == configured_anchor for symbol, _score in ranked):
-            anchor = configured_anchor
-    anchor_row = next(
-        ((symbol, score) for symbol, score in ranked if symbol == anchor), None
-    )
-    if anchor_row is not None:
-        ranked = [anchor_row] + [item for item in ranked if item[0] != anchor]
-        scanner._reference_symbol = anchor
     scanner._last_universe_snapshot_count = len(snapshots)
     scanner._last_universe_ranked_count = len(ranked)
     scanner._last_universe_ranked_top50_symbols = tuple(
@@ -84,30 +76,23 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
 
 
 def _select_deep_symbols(scanner: Any, ranked_top10: list[str]) -> list[str]:
-    """Keep the reference anchor and rotate the second deep slot fairly.
+    """Rotate two tradable slots fairly across the live Top-10 opportunity pool.
 
-    The previous implementation always returned the first two Top-5 symbols.
-    Stable liquidity rankings therefore starved lower-ranked symbols even
-    when they remained in Top-10. A bounded round-robin cursor gives each
-    Top-10 challenger a deep-analysis turn while preserving rejection
-    cooldowns and the reference-symbol anchor.
+    BTC remains a separately fetched market reference, never a permanently
+    reserved candidate slot. A round-robin cursor prevents stable rankings
+    from starving lower-ranked but still eligible short-term opportunities.
     """
-    ranked = list(dict.fromkeys(ranked_top10))
-    # BTC is the stable market-wide reference whenever it is eligible.
-    # A stale/custom configured reference (previously FXSUSDT in staging)
-    # must not monopolise one of only two deep-analysis slots.
-    configured_anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
-    anchor = "BTCUSDT" if "BTCUSDT" in ranked else configured_anchor
+    pool = list(dict.fromkeys(ranked_top10))
+    scanner._aitos_deep_rotation_pool_symbols = tuple(pool)
+    if not pool:
+        scanner._aitos_deep_rotation_cursor = 0
+        scanner._aitos_deep_rotation_last_symbols = ()
+        return []
+
     rotation = getattr(scanner, "_candidate_rotation", None)
     fingerprints = getattr(scanner, "_lightweight_fingerprints", {})
-    pool = [symbol for symbol in ranked if symbol != anchor]
-    scanner._aitos_deep_rotation_pool_symbols = tuple(pool)
-    selected: list[str] = [anchor] if anchor in ranked else []
-    if not pool:
-        scanner._aitos_deep_rotation_last_symbol = None
-        return selected[:TOP_2]
-
     cursor = int(getattr(scanner, "_aitos_deep_rotation_cursor", 0)) % len(pool)
+    selected: list[str] = []
     last_index: int | None = None
     for offset in range(len(pool)):
         index = (cursor + offset) % len(pool)
@@ -123,17 +108,13 @@ def _select_deep_symbols(scanner: Any, ranked_top10: list[str]) -> list[str]:
 
     if last_index is not None:
         scanner._aitos_deep_rotation_cursor = (last_index + 1) % len(pool)
-        scanner._aitos_deep_rotation_last_symbol = pool[last_index]
     else:
-        # Advance even when every challenger is temporarily cooling down.
-        # Otherwise one rejected cohort can pin the cursor indefinitely.
         scanner._aitos_deep_rotation_cursor = (cursor + 1) % len(pool)
-        scanner._aitos_deep_rotation_last_symbol = None
     scanner._aitos_deep_rotation_cycles = (
         int(getattr(scanner, "_aitos_deep_rotation_cycles", 0)) + 1
     )
-    return selected[:TOP_2]
-
+    scanner._aitos_deep_rotation_last_symbols = tuple(selected)
+    return selected
 
 async def _scan_deep_symbols(
     scanner: Any,
@@ -365,13 +346,11 @@ async def install_staged_scan(
     scanner: Any,
     on_subscription_change: SubscriptionCallback,
 ) -> None:
-    """Install the ALL→50→25→10→5→2 scanner pipeline.
+    """Install the ALL→50→25→10→5→2 short-horizon opportunity pipeline.
 
-    BTC is always retained as the deep anchor and is analyzed with the
-    expensive scanner even when it would not rank inside the non-BTC cohort.
-    Returned trading candidates are the final Top-2 scored candidates; BTC's
-    anchor status controls transport retention, not whether it may be a
-    legitimate trading candidate.
+    The BTC market reference is fetched independently for context and does not
+    occupy a tradable candidate slot. One-hour and four-hour evidence is added
+    after short-term discovery during promoted-candidate enrichment.
     """
     if getattr(scanner, "_staged_scan_installed", False):
         return
