@@ -21,22 +21,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          printf '%s\n' "${GITHUB_SHA}" > dist/COMMIT_SHA
-          tar -czf dist/aitos-source.tar.gz \
-            --exclude='./.git' \
-            --exclude='./dist' \
-            --exclude='./.venv' \
-            --exclude='./venv' \
-            --exclude='./data' \
-            --exclude='./.env' \
-            --exclude='./.env.*' \
-            --exclude='*/__pycache__' \
-            --exclude='*.pyc' \
-            --exclude='./.pytest_cache' \
-            --exclude='./.mypy_cache' \
-            --exclude='./.ruff_cache' \
-            --exclude='./.coverage*' \
-            .
+          git rev-parse HEAD > dist/COMMIT_SHA
+          git rev-parse 'HEAD^{tree}' > dist/TREE_SHA
+          git archive --format=tar.gz --output=dist/aitos-source.tar.gz HEAD
           sha256sum dist/aitos-source.tar.gz > dist/SHA256SUMS
           du -h dist/aitos-source.tar.gz
       - uses: actions/upload-artifact@v4
