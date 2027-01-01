@@ -41,7 +41,9 @@ async def test_high_volume_market_streams_are_bounded() -> None:
 
 
 @pytest.mark.asyncio
-async def test_global_trade_stream_retains_enough_events_for_bounded_research_replay() -> None:
+async def test_global_trade_stream_retains_enough_events_for_bounded_research_replay() -> (
+    None
+):
     redis = RecordingRedis()
     bus = EventBus(redis)
     await bus.initialize({})
