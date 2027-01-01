@@ -466,7 +466,11 @@ async def test_persistence_sink_uses_atomic_freeze_and_claim_when_available():
     assert inbox.completion_calls == [
         ("atomic-batch", inbox.freeze_calls[0][3], 7)
     ]
-    assert repo.versioned_events == [source_event]
+    assert len(repo.versioned_events) == 1
+    assert repo.versioned_events[0].payload["trade_id"] == 404
+    assert (
+        repo.versioned_events[0].delivery_context["batch_id"] == "atomic-batch"
+    )
     assert sink.snapshot()["inbox_stage_latency"]["freeze_and_claim"]["count"] == 1
 
 
