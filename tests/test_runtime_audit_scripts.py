@@ -176,7 +176,7 @@ def test_authoritative_backup_fails_closed_and_targets_running_oms_postgres():
     assert "BACKED_UP_COMPONENTS+=(postgres)" in script
     assert "expected all four authoritative components" in script
     assert "pg_restore -l /dump/aitos.dump" in script
-    assert "REDISCLI_AUTH=$REDIS_PASSWORD" in script
+    assert 'REDISCLI_AUTH="$REDIS_PASSWORD"' in script
     assert "redis-cli --no-auth-warning -a" not in script
 
 
