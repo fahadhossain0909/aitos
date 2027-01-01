@@ -197,3 +197,6 @@ def test_redis_password_is_not_passed_in_redis_process_arguments():
     assert "- --requirepass" not in redis_service
     assert "chmod 600 /tmp/redis.conf" in redis_service
     assert "$REDIS_PASSWORD" in redis_service
+    assert "$CLICKHOUSE_PASSWORD" in compose
+    assert "$POSTGRES_USER" in compose
+    assert "$POSTGRES_DB" in compose
