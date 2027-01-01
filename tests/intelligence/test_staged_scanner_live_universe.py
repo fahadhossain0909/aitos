@@ -379,7 +379,16 @@ async def test_btc_is_preferred_as_market_reference_and_fx_xrp_rotate_into_deep_
     assert len(top2) == 9
     assert scanner._reference_symbol == "BTCUSDT"
     assert {symbol for symbols in top2 for symbol in symbols} == {
-        "BTCUSDT", "FXSUSDT", "XRPUSDT", "S0", "S1", "S2", "S3", "S4", "S5", "S6"
+        "BTCUSDT",
+        "FXSUSDT",
+        "XRPUSDT",
+        "S0",
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "S6",
     }
 
 
@@ -424,7 +433,10 @@ def test_deep_rotation_tracks_last_symbol_when_rank_order_changes():
 
 
 def test_higher_timeframe_context_remains_mandatory_after_short_term_discovery():
-    from aitos.intelligence.multi_timeframe import REQUIRED_TIMEFRAMES, TIMEFRAME_WEIGHTS
+    from aitos.intelligence.multi_timeframe import (
+        REQUIRED_TIMEFRAMES,
+        TIMEFRAME_WEIGHTS,
+    )
 
     assert {"1h", "4h"}.issubset(REQUIRED_TIMEFRAMES)
     assert TIMEFRAME_WEIGHTS["4h"] > TIMEFRAME_WEIGHTS["1m"]
