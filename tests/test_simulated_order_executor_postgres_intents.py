@@ -16,7 +16,9 @@ class FakeCanonicalIntentStore:
     async def begin(self, request: dict) -> dict:
         client_id = str(request["client_order_id"])
         if client_id in self.rows:
-            raise OMSConflict("execution intent already exists; reconcile, do not resubmit")
+            raise OMSConflict(
+                "execution intent already exists; reconcile, do not resubmit"
+            )
         row = {
             "client_id": client_id,
             "scope": self.scope,
@@ -107,9 +109,7 @@ async def test_simulated_executor_persists_and_acknowledges_canonical_intent():
     assert executor.has_unresolved_orders("BTCUSDT") is True
 
     await store.mark_applied(result.client_order_id, "test-trade")
-    await executor.acknowledge_execution_async(
-        result.client_order_id, "test-trade"
-    )
+    await executor.acknowledge_execution_async(result.client_order_id, "test-trade")
     assert executor.has_unresolved_orders("BTCUSDT") is False
 
 
