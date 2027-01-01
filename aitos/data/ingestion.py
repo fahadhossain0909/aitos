@@ -73,11 +73,11 @@ def _configured_bool(name: str, default: bool) -> bool:
 def _persistence_worker_configuration(cpu_worker_budget: int) -> tuple[int, int]:
     """Size async persistence fan-out and per-worker batch headroom."""
     budget = max(1, int(cpu_worker_budget))
-    # Durable inbox/projection is network-I/O bound. Keep at most four workers
-    # (the PostgreSQL pool has five connections) but allow each worker enough
-    # in-flight deliveries to form useful batches instead of 8-row fragments.
-    workers = min(4, budget)
-    return workers, min(64, max(16, workers * 16))
+    # Durable inbox/projection is network-I/O bound. On the six-vCPU staging
+    # profile, allow one extra I/O worker while keeping the five-connection
+    # PostgreSQL pool and the event bus's 32-message in-flight ceiling intact.
+    workers = min(4, budget + 1 if budget >= 3 else budget)
+    return workers, min(32, max(8, workers * 8))
 
 
 class DataIngestionService(_LegacyDataIngestionService):
