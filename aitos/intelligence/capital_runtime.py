@@ -514,7 +514,7 @@ def install_capital_guard() -> None:
             try:
                 _reconcile_open_position_reservations(self, gateway)
                 setattr(self, "_aitos_capital_reservations_reconciled", True)
-            except (TypeError, ValueError, ArithmeticError) as exc:
+            except Exception as exc:
                 logger.critical(
                     "open-position capital reservation reconciliation failed (%s)",
                     type(exc).__name__,
