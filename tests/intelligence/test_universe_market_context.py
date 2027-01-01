@@ -339,9 +339,9 @@ def test_universe_score_prefers_live_mover_over_dormant_24h_volume_leader():
         "momentum_5m_pct": 1.1,
     }
 
-    assert UniverseMarketContext.score(active_lower_volume) > UniverseMarketContext.score(
-        dormant_high_volume
-    )
+    assert UniverseMarketContext.score(
+        active_lower_volume
+    ) > UniverseMarketContext.score(dormant_high_volume)
 
 
 def test_universe_score_penalizes_symbols_without_short_term_history():
