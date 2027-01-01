@@ -322,6 +322,40 @@ def test_crashed_worker_reservation_expires_after_lease(tmp_path):
         ledger.close()
 
 
+def test_confirmed_exposure_can_adopt_an_expired_reservation_from_previous_owner(
+    tmp_path,
+):
+    path = tmp_path / "expired-owner-reservation.sqlite3"
+    previous_owner = CapitalReservation(path=path, owner_id="previous-runtime")
+    current_owner = CapitalReservation(path=path, owner_id="aitos-paper")
+    try:
+        assert previous_owner.reserve(
+            Reservation("BTCUSDT", 50.0, 5.0),
+            available_capital_usd=100.0,
+            available_risk_usd=10.0,
+            capital_limit_usd=100.0,
+            risk_limit_usd=10.0,
+        )
+        previous_owner._conn.execute(
+            "UPDATE capital_reservations SET expires_at=? WHERE symbol=?",
+            (time.time() - 1.0, "BTCUSDT"),
+        )
+        current_owner.restore_confirmed_exposure(Reservation("BTCUSDT", 80.0, 8.0))
+        row = current_owner._conn.execute(
+            "SELECT owner_id, capital_usd, risk_budget_usd, expires_at "
+            "FROM capital_reservations WHERE symbol=?",
+            ("BTCUSDT",),
+        ).fetchone()
+        assert row[0] == "aitos-paper"
+        assert row[1] == pytest.approx(80.0)
+        assert row[2] == pytest.approx(8.0)
+        assert row[3] == float("inf")
+        assert current_owner.renew("BTCUSDT")
+    finally:
+        previous_owner.close()
+        current_owner.close()
+
+
 def test_reservation_owner_can_renew_lease_but_other_owner_cannot(tmp_path):
     path = tmp_path / "renewable-reservation.sqlite3"
     first = CapitalReservation(path=path, lease_seconds=5.0)
