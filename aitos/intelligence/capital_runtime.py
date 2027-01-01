@@ -389,7 +389,9 @@ def _reconcile_open_position_reservations(
         risk_budget = float(getattr(trade, "risk_amount_usd", 0.0) or 0.0)
         if (
             not symbol
-            or not all(isfinite(value) for value in (position_size, leverage, risk_budget))
+            or not all(
+                isfinite(value) for value in (position_size, leverage, risk_budget)
+            )
             or position_size <= 0
             or leverage <= 0
             or risk_budget <= 0
