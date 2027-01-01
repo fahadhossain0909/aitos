@@ -977,24 +977,52 @@ async def run_scan_and_trade_cycle(
             confidence_passes = (
                 kernel_decision.confidence >= components.kernel.fusion_min_confidence
             )
+            kernel_gate_details = {
+                "candidate_direction": candidate.direction.value.lower(),
+                "kernel_direction": str(kernel_decision.direction).lower(),
+                "direction_matches": direction_matches,
+                "kernel_confidence": float(kernel_decision.confidence),
+                "kernel_min_confidence": float(
+                    components.kernel.fusion_min_confidence
+                ),
+                "confidence_passes": confidence_passes,
+                "candidate_composite_score": float(candidate.composite_score),
+                "trace_id": str(getattr(candidate, "trace_id", "") or ""),
+            }
+            record_kernel_gate = getattr(
+                components.scanner, "_record_funnel", None
+            )
             if not direction_matches or not confidence_passes:
                 components.scanner.record_candidate_rejection(
                     candidate,
                     "kernel_rejection",
-                    diagnostics={
-                        "candidate_direction": candidate.direction.value.lower(),
-                        "kernel_direction": str(kernel_decision.direction).lower(),
-                        "direction_matches": direction_matches,
-                        "kernel_confidence": float(kernel_decision.confidence),
-                        "kernel_min_confidence": float(
-                            components.kernel.fusion_min_confidence
-                        ),
-                        "confidence_passes": confidence_passes,
-                        "candidate_composite_score": float(candidate.composite_score),
-                    },
+                    diagnostics=kernel_gate_details,
                 )
+                if callable(record_kernel_gate):
+                    reasons = []
+                    if not direction_matches:
+                        reasons.append("kernel_direction_mismatch")
+                    if not confidence_passes:
+                        reasons.append("kernel_confidence_below_minimum")
+                    await record_kernel_gate(
+                        symbol=candidate.symbol,
+                        side=candidate.direction.value,
+                        stage="kernel_gate",
+                        accepted=False,
+                        reason=",".join(reasons),
+                        details=kernel_gate_details,
+                    )
                 prevalidated[id(candidate)] = (None, None)
                 continue
+            if callable(record_kernel_gate):
+                await record_kernel_gate(
+                    symbol=candidate.symbol,
+                    side=candidate.direction.value,
+                    stage="kernel_gate",
+                    accepted=True,
+                    reason="kernel_direction_and_confidence_accepted",
+                    details=kernel_gate_details,
+                )
             opportunity = components.scanner.to_opportunity(
                 candidate, is_production=is_production, approved_by=approved_by
             )
