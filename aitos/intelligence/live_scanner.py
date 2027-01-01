@@ -269,8 +269,9 @@ class LiveScannerCache:
                         group=LIVE_SCANNER_GROUP,
                         live_only=True,
                         concurrency_class="critical",
-                        max_in_flight=32,
+                        max_in_flight=48,
                         single_active_group=True,
+                        serialize_handlers=False,
                     ),
                     await self._event_bus.subscribe(
                         "market.book.snapshot",
@@ -278,8 +279,9 @@ class LiveScannerCache:
                         group=LIVE_SCANNER_GROUP,
                         live_only=True,
                         concurrency_class="critical",
-                        max_in_flight=32,
+                        max_in_flight=48,
                         single_active_group=True,
+                        serialize_handlers=False,
                     ),
                 ]
             except TypeError:
@@ -308,8 +310,9 @@ class LiveScannerCache:
                     group=LIVE_SCANNER_GROUP,
                     live_only=True,
                     concurrency_class="critical",
-                    max_in_flight=32,
+                    max_in_flight=48,
                     single_active_group=True,
+                    serialize_handlers=False,
                 ),
                 await self._bus.subscribe(
                     MarketEventType.BOOK_SNAPSHOT,
@@ -317,8 +320,9 @@ class LiveScannerCache:
                     group=LIVE_SCANNER_GROUP,
                     live_only=True,
                     concurrency_class="critical",
-                    max_in_flight=32,
+                    max_in_flight=48,
                     single_active_group=True,
+                    serialize_handlers=False,
                 ),
             ]
         self._initialized = True

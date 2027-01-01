@@ -33,6 +33,7 @@ class FakeBus:
         concurrency_class="default",
         single_active_group=False,
         max_in_flight=1,
+        serialize_handlers=None,
     ):
         self.subscriptions.append(
             (
@@ -43,6 +44,7 @@ class FakeBus:
                 live_only,
                 single_active_group,
                 max_in_flight,
+                serialize_handlers,
             )
         )
         return FakeSubscription()
@@ -707,7 +709,8 @@ async def test_live_scanner_redis_fallback_uses_bounded_parallelism_and_ordered_
     bus = FakeBus()
     cache = LiveScannerCache(bus, ["BTCUSDT"])
     await cache.initialize(direct_market_data=True)
-    assert all(item[6] == 32 for item in bus.subscriptions)
+    assert all(item[6] == 48 for item in bus.subscriptions)
+    assert all(item[7] is False for item in bus.subscriptions)
 
     active = 0
     maximum_active = 0
