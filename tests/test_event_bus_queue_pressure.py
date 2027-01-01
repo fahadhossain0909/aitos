@@ -544,7 +544,6 @@ async def test_idle_consumer_pruning_only_removes_old_records_without_pending_en
     assert bus._stale_consumer_records_pruned == 1
 
 
-
 @pytest.mark.asyncio
 async def test_queue_pressure_snapshot_skips_streams_not_created_yet():
     class PartiallyInitializedRedis(PendingRedis):
@@ -563,9 +562,7 @@ async def test_queue_pressure_snapshot_skips_streams_not_created_yet():
             return {"pending": 0}
 
     bus = EventBus(PartiallyInitializedRedis())
-    bus._known_topics.update(
-        {"market.trade.BTCUSDT", "market.book.delta.BTCUSDT"}
-    )
+    bus._known_topics.update({"market.trade.BTCUSDT", "market.book.delta.BTCUSDT"})
     bus._subscriptions = [
         SimpleNamespace(topic_pattern="market.trade.*", group="scanner"),
         SimpleNamespace(topic_pattern="market.book.*", group="book-cache"),
