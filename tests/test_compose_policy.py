@@ -18,7 +18,7 @@ def valid_model():
                     "noeviction",
                     "--requirepass",
                     "ci-test-password",
-                ]
+                ],
             },
             "aitos-storage-maintenance": {
                 "image": "ghcr.io/example/aitos@sha256:" + "a" * 64,
