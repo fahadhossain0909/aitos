@@ -763,7 +763,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                             f"stream:{stream_topic}",
                             group,
                             start_id=start_id,
-                            reset_existing=live_only,
+                            reset_existing=False,
                         )
                     streams_seen |= matching
                 else:
@@ -772,7 +772,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         f"stream:{topic_pattern}",
                         group,
                         start_id=start_id,
-                        reset_existing=live_only,
+                        reset_existing=False,
                     )
 
                 for stream_topic in sorted(streams_seen):
