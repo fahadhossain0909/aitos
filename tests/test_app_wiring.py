@@ -851,6 +851,15 @@ async def test_scan_and_trade_cycle_accepts_a_high_confidence_short_candidate(
         yield [candidate]
 
     monkeypatch.setattr(components.scanner, "iter_candidate_batches", candidate_batches)
+    kernel_gate_events = []
+    original_record_funnel = components.scanner._record_funnel
+
+    async def capture_funnel_event(**event):
+        if event.get("stage") == "kernel_gate":
+            kernel_gate_events.append(dict(event))
+        await original_record_funnel(**event)
+
+    monkeypatch.setattr(components.scanner, "_record_funnel", capture_funnel_event)
     try:
         await initialize_all(components)
         submitted = await asyncio.wait_for(
@@ -861,5 +870,10 @@ async def test_scan_and_trade_cycle_accepts_a_high_confidence_short_candidate(
         assert len(open_trades) == 1
         assert open_trades[0].symbol == "ETHUSDT"
         assert open_trades[0].side == TradeSide.SHORT
+        assert any(
+            event.get("side") == TradeSide.SHORT.value
+            and event.get("accepted") is True
+            for event in kernel_gate_events
+        )
     finally:
         await asyncio.wait_for(shutdown_all(components), timeout=15.0)
