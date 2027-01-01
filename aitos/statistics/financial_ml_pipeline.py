@@ -445,7 +445,9 @@ class FinancialMLPipeline:
                             late_event_id,
                             event.timestamp,
                             datetime.now(timezone.utc).isoformat(),
-                            json.dumps(asdict(event), sort_keys=True, separators=(",", ":")),
+                            json.dumps(
+                                asdict(event), sort_keys=True, separators=(",", ":")
+                            ),
                         ),
                     )
                     self._conn.execute(
