@@ -230,6 +230,9 @@ def test_compose_policy_accepts_protected_redis_config_file():
                 "entrypoint": ["/bin/sh", "-ec"],
                 "command": [
                     "set -eu\n"
+                    "printf '%s\\n' 'appendonly yes'\n"
+                    "printf '%s\\n' 'appendfsync everysec'\n"
+                    "printf '%s\\n' 'maxmemory-policy noeviction'\n"
                     "printf 'maxmemory %s\\n' \"2gb\"\n"
                     "printf 'requirepass %s\\n' \"$(printenv REDIS_PASSWORD)\"\n"
                     "chmod 600 /tmp/redis.conf\n"
