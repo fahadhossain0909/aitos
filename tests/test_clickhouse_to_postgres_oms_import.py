@@ -316,6 +316,7 @@ def test_streaming_dry_run_reads_already_scope_keyed_cutover_tables(
 
         @contextmanager
         def query_row_block_stream(self, query):
+            assert " FINAL" not in query
             if f"FROM {RUNTIME_SOURCE}" in query:
                 yield iter(
                     [
@@ -464,6 +465,7 @@ def test_scope_keyed_source_uses_and_verifies_import_backup():
     assert _select_clickhouse_source(FakeClient(), RUNTIME_SOURCE) == (
         RUNTIME_SOURCE,
         True,
+        "",
     )
 
 
@@ -503,6 +505,7 @@ def test_scope_keyed_replacing_merge_tree_backup_verification_uses_final():
     assert _select_clickhouse_source(FakeClient(), RUNTIME_SOURCE) == (
         RUNTIME_SOURCE,
         True,
+        " FINAL",
     )
     hash_queries = [query for query in queries if "cityHash64" in query]
     assert len(hash_queries) == 2
