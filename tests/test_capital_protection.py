@@ -336,6 +336,8 @@ def test_reservation_owner_can_renew_lease_but_other_owner_cannot(tmp_path):
         )
         assert first.renew("BTCUSDT")
         assert not second.renew("BTCUSDT")
+        with pytest.raises(ValueError, match="another owner"):
+            second.restore_confirmed_exposure(Reservation("BTCUSDT", 50.0, 5.0))
     finally:
         first.close()
         second.close()
