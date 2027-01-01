@@ -162,8 +162,8 @@ def _clickhouse_final_clause(engine: str) -> str:
     return " FINAL" if any(engine_name.endswith(name) for name in final_engines) else ""
 
 
-def _select_clickhouse_source(client: Any, source: str) -> tuple[str, bool]:
-    """Select the scoped source and verify a retained physical-source backup."""
+def _select_clickhouse_source(client: Any, source: str) -> tuple[str, bool, str]:
+    """Select the scoped source, verify its retained backup, and return its FINAL clause."""
     target = f"{source}_v2"
     import_backup = f"{source}_import_backup_v1"
     legacy_backup = f"{source}_legacy_pre_scope_v1"
@@ -203,10 +203,30 @@ def _select_clickhouse_source(client: Any, source: str) -> tuple[str, bool]:
     else:
         raise RuntimeError(f"ClickHouse source table {source} has an unknown schema")
 
+    final_clause = ""
+    if scoped:
+        scoped_table_names = [selected]
+        if companion is not None:
+            scoped_table_names.append(companion)
+        quoted_scoped_names = ",".join(
+            f"'{name}'" for name in scoped_table_names
+        )
+        engine_rows = client.query(
+            "SELECT name,engine FROM system.tables "
+            "WHERE database=currentDatabase() AND name IN "
+            f"({quoted_scoped_names})"
+        ).result_rows
+        engines = {str(name): str(engine) for name, engine in engine_rows}
+        if selected not in engines:
+            raise RuntimeError(
+                f"ClickHouse source engine metadata is missing for {source}"
+            )
+        final_clause = _clickhouse_final_clause(engines[selected])
+
     if companion is not None:
         # Preserve every physical source occurrence, including rows that a
-        # ReplacingMergeTree FINAL read may collapse. For a scoped backup,
-        # compare canonical row fingerprints as well as physical row counts.
+        # ReplacingMergeTree FINAL read may collapse. Compare both physical
+        # row counts and canonical fingerprints for scoped source/backup pairs.
         selected_count = int(
             client.query(f"SELECT count() FROM {selected}").result_rows[0][0]
         )
@@ -246,22 +266,15 @@ def _select_clickhouse_source(client: Any, source: str) -> tuple[str, bool]:
             and field in columns.get(companion, set())
             for field in scoped_fields
         ):
-            engine_rows = client.query(
-                "SELECT name,engine FROM system.tables "
-                "WHERE database=currentDatabase() AND name IN "
-                f"({quoted_names})"
-            ).result_rows
-            engines = {str(name): str(engine) for name, engine in engine_rows}
-            if selected not in engines or companion not in engines:
+            if companion not in engines:
                 raise RuntimeError(
-                    f"ClickHouse source/backup engine metadata is missing for {source}"
+                    f"ClickHouse retained backup engine metadata is missing for {source}"
                 )
             if engines[selected] != engines[companion]:
                 raise RuntimeError(
                     f"ClickHouse source/backup engine mismatch for {source}: "
                     f"{engines[selected]} != {engines[companion]}"
                 )
-            final_clause = _clickhouse_final_clause(engines[selected])
             tuple_fields = ",".join(scoped_fields)
             selected_hash = client.query(
                 f"SELECT count(),sum(cityHash64(tuple({tuple_fields}))) "
@@ -275,7 +288,7 @@ def _select_clickhouse_source(client: Any, source: str) -> tuple[str, bool]:
                 raise RuntimeError(
                     f"ClickHouse scoped source/backup fingerprint mismatch for {source}"
                 )
-    return selected, scoped
+    return selected, scoped, final_clause
 
 
 def _scoped_payload_hash(payload: dict[str, Any], account_scope: str) -> str:
@@ -409,13 +422,13 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                     for source in (RUNTIME_SOURCE, CLOSED_SOURCE)
                 }
                 queries = {}
-                for source, (table_name, scoped) in selected_sources.items():
+                for source, (table_name, scoped, final_clause) in selected_sources.items():
                     if scoped and source == RUNTIME_SOURCE:
                         query = (
                             "SELECT account_scope,trade_id,symbol,state,"
                             "legacy_payload_json,updated_at,source_fingerprint,"
                             "source_occurrence,payload_sha256 "
-                            f"FROM {table_name} FINAL ORDER BY trade_id,updated_at,"
+                            f"FROM {table_name}{final_clause} ORDER BY trade_id,updated_at,"
                             "source_fingerprint,source_occurrence "
                             "SETTINGS max_result_rows=0,max_result_bytes=0,"
                             "result_overflow_mode='throw',read_overflow_mode='throw'"
