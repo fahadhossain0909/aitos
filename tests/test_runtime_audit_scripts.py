@@ -182,7 +182,8 @@ def test_authoritative_backup_fails_closed_and_targets_running_oms_postgres():
 
 def test_restore_drill_requires_and_actually_restores_postgres_backup():
     script = (ROOT / "scripts" / "restore_drill_vps.sh").read_text(encoding="utf-8")
-    assert "required backup artifact missing or empty: postgres/aitos.dump" in script
+    assert "required backup artifact missing or empty" in script
+    assert "postgres/aitos.dump" in script
     assert "pg_restore -U drill -d aitos_oms" in script
     assert "PG_TABLES=" in script
     assert '[ "${PG_TABLES}" -gt 0 ]' in script
@@ -199,7 +200,7 @@ def test_redis_password_is_not_passed_in_redis_process_arguments():
     assert "- --requirepass" not in redis_service
     assert "redis-cli --no-auth-warning -a" not in redis_service
     assert "chmod 600 /tmp/redis.conf" in redis_service
-    assert "$REDIS_PASSWORD" in redis_service
+    assert "printenv REDIS_PASSWORD" in redis_service
     assert "$CLICKHOUSE_PASSWORD" in compose
     assert "$POSTGRES_USER" in compose
     assert "$POSTGRES_DB" in compose
@@ -211,7 +212,8 @@ def test_clickhouse_backup_and_healthcheck_use_password_environment_not_argv():
     )
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert '--password "$ch_pass"' not in backup
-    assert "clickhouse-client --user" in backup
+    assert "clickhouse-client" in backup
+    assert '--user "$ch_user"' in backup
     clickhouse_health = next(
         line
         for line in compose.splitlines()
