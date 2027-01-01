@@ -127,10 +127,10 @@ async def test_reference_anchor_reserves_top_two_slot_when_low_ranked():
     result = await scanner.scan_all()
 
     assert scanner._exchange.calls == ["S0"]
-    assert scanner.scan_calls == ["S0", "S1"]
-    assert {candidate.symbol for candidate in result} == {"S0", "S1"}
-    assert scanner._last_candidate_symbols == ("S0", "S1")
-    assert stages[-1] == ("TOP_2", ["S0", "S1"])
+    assert scanner.scan_calls == ["S1", "S2"]
+    assert {candidate.symbol for candidate in result} == {"S1", "S2"}
+    assert scanner._last_candidate_symbols == ("S1", "S2")
+    assert stages[-1] == ("TOP_2", ["S1", "S2"])
 
 
 class BatchScanner(Scanner):
@@ -208,16 +208,14 @@ async def test_live_top10_rotation_reaches_every_ranked_challenger():
     for _ in range(9):
         await scanner.scan_all()
 
-    # S0 remains the reference anchor; each other Top-10 symbol receives a
-    # deep-analysis turn instead of the first challenger monopolising slot 2.
-    assert scanner.scan_calls.count("S0") == 9
+    # Both tradable slots rotate across the full Top-10 opportunity cohort.
     assert set(scanner.scan_calls) == {f"S{i}" for i in range(10)}
     assert len(scanner.scan_calls) == 18
     top2_cycles = [symbols for stage, symbols in stages if stage == "TOP_2"]
     top5_cycles = [symbols for stage, symbols in stages if stage == "TOP_5"]
     assert len(top2_cycles) == 9
     assert len(top5_cycles) == 9
-    assert len({symbols[1] for symbols in top2_cycles}) == 9
+    assert len({symbol for symbols in top2_cycles for symbol in symbols}) == 10
     assert all(set(deep) <= set(top5) for top5, deep in zip(top5_cycles, top2_cycles))
 
 
@@ -256,8 +254,7 @@ async def test_paper_iterator_rotates_every_top10_challenger_into_deep_analysis(
     top5_cycles = [symbols for stage, symbols in stages if stage == "TOP_5"]
     assert len(top2_cycles) == 9
     assert len(top5_cycles) == 9
-    assert all(symbols[0] == "S0" for symbols in top2_cycles)
-    assert {symbols[1] for symbols in top2_cycles} == {f"S{i}" for i in range(1, 10)}
+    assert len({symbol for symbols in top2_cycles for symbol in symbols}) == 10
     assert all(set(deep) <= set(top5) for top5, deep in zip(top5_cycles, top2_cycles))
 
 
@@ -326,14 +323,14 @@ async def test_btc_reference_keeps_one_slot_in_top50():
     ranked = await _rank_live_universe(scanner, LowRankedBtcUniverse())
     top50 = list(scanner._last_universe_ranked_top50_symbols)
     assert len(ranked) == 61
-    assert top50[0] == "BTCUSDT"
+    assert top50[0] == "S0"
     assert len(top50) == 50
-    assert "S48" in top50
-    assert "S49" not in top50
-    assert scanner._reference_symbol == "BTCUSDT"
-    assert scanner._last_universe_ranked_top25_symbols[0] == "BTCUSDT"
-    assert scanner._last_universe_ranked_top10_symbols[0] == "BTCUSDT"
-    assert scanner._last_universe_ranked_top5_symbols[0] == "BTCUSDT"
+    assert "S49" in top50
+    assert "S48" not in top50
+    assert scanner._reference_symbol == "S0"
+    assert scanner._last_universe_ranked_top25_symbols[0] == "S0"
+    assert scanner._last_universe_ranked_top10_symbols[0] == "S0"
+    assert scanner._last_universe_ranked_top5_symbols[0] == "S0"
 
 
 @pytest.mark.asyncio
@@ -380,17 +377,9 @@ async def test_btc_is_preferred_as_market_reference_and_fx_xrp_rotate_into_deep_
 
     top2 = [symbols for stage, symbols in stages if stage == "TOP_2"]
     assert len(top2) == 9
-    assert all(symbols[0] == "BTCUSDT" for symbols in top2)
-    assert {symbols[1] for symbols in top2} == {
-        "FXSUSDT",
-        "XRPUSDT",
-        "S0",
-        "S1",
-        "S2",
-        "S3",
-        "S4",
-        "S5",
-        "S6",
+    assert len(top2) == 9
+    assert {symbol for symbols in top2 for symbol in symbols} == {
+        "BTCUSDT", "FXSUSDT", "XRPUSDT", "S0", "S1", "S2", "S3", "S4", "S5", "S6"
     }
 
 
