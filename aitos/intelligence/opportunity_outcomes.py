@@ -433,41 +433,71 @@ class DirectionalFunnelStore:
         details: dict[str, Any] | None = None,
         timestamp: Any = None,
     ) -> None:
-        normalized_side = str(side).upper()
-        if normalized_side not in {"LONG", "SHORT", "UNKNOWN"}:
-            raise ValueError("side must be LONG, SHORT or UNKNOWN")
-        if not symbol or not stage:
-            raise ValueError("symbol and stage are required")
-        with self._lock:
-            self._conn.execute(
-                """
-                INSERT INTO directional_funnel_events
-                (created_at, symbol, side, stage, accepted, reason, details_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
+        self.record_many(
+            [
+                {
+                    "symbol": symbol,
+                    "side": side,
+                    "stage": stage,
+                    "accepted": accepted,
+                    "reason": reason,
+                    "details": details,
+                    "timestamp": timestamp,
+                }
+            ]
+        )
+
+    def record_many(self, events: list[dict[str, Any]]) -> None:
+        prepared = []
+        for event in events:
+            normalized_side = str(event.get("side", "")).upper()
+            symbol = str(event.get("symbol", "")).upper()
+            stage = str(event.get("stage", "")).strip()
+            if normalized_side not in {"LONG", "SHORT", "UNKNOWN"}:
+                raise ValueError("side must be LONG, SHORT or UNKNOWN")
+            if not symbol or not stage:
+                raise ValueError("symbol and stage are required")
+            prepared.append(
                 (
-                    CandidateOutcomeStore._epoch(timestamp),
-                    symbol.upper(),
+                    CandidateOutcomeStore._epoch(event.get("timestamp")),
+                    symbol,
                     normalized_side,
                     stage,
-                    int(bool(accepted)),
-                    str(reason),
-                    json.dumps(details or {}, sort_keys=True, default=str),
-                ),
-            )
-            self._conn.execute(
-                """
-                DELETE FROM directional_funnel_events
-                WHERE event_id <= (
-                    SELECT COALESCE(MAX(event_id), 0) - ? 
-                    FROM directional_funnel_events
+                    int(bool(event.get("accepted"))),
+                    str(event.get("reason") or ""),
+                    json.dumps(event.get("details") or {}, sort_keys=True, default=str),
                 )
-                """,
-                (self.max_events,),
             )
-            self._conn.commit()
+        if not prepared:
+            return
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                self._conn.executemany(
+                    """
+                    INSERT INTO directional_funnel_events
+                    (created_at, symbol, side, stage, accepted, reason, details_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    prepared,
+                )
+                self._conn.execute(
+                    """
+                    DELETE FROM directional_funnel_events
+                    WHERE event_id <= (
+                        SELECT COALESCE(MAX(event_id), 0) - ?
+                        FROM directional_funnel_events
+                    )
+                    """,
+                    (self.max_events,),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, summary_limit: int = 10_000) -> dict[str, Any]:
+        limit = max(1, int(summary_limit))
         with self._lock:
             total = int(
                 self._conn.execute(
@@ -477,10 +507,16 @@ class DirectionalFunnelStore:
             rows = self._conn.execute(
                 """
                 SELECT stage, symbol, side, accepted, reason, COUNT(*) AS events
-                FROM directional_funnel_events
+                FROM (
+                    SELECT stage, symbol, side, accepted, reason
+                    FROM directional_funnel_events
+                    ORDER BY event_id DESC
+                    LIMIT ?
+                )
                 GROUP BY stage, symbol, side, accepted, reason
                 ORDER BY stage, symbol, side, accepted, reason
-                """
+                """,
+                (limit,),
             ).fetchall()
         stages: dict[str, dict[str, Any]] = {}
         for row in rows:
@@ -511,7 +547,12 @@ class DirectionalFunnelStore:
             symbol_side[outcome] += count
             symbol_data[outcome] += count
             symbol_data["events"] += count
-        return {"events_retained": total, "stages": stages}
+        return {
+            "events_retained": total,
+            "events_summarized": min(total, limit),
+            "summary_limit": limit,
+            "stages": stages,
+        }
 
     def close(self) -> None:
         with self._lock:
