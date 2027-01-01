@@ -410,7 +410,11 @@ async def test_staged_deep_scans_run_concurrently_within_scanner_budget():
         return SimpleNamespace(symbol=symbol, composite_score=1.0)
 
     scanner.scan_symbol = scan_symbol
-    await install_staged_scan(scanner)
+
+    async def on_stage(_symbols, _stage):
+        return None
+
+    await install_staged_scan(scanner, on_stage)
 
     await scanner.scan_all()
 
