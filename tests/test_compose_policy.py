@@ -5,6 +5,7 @@ def valid_model():
     return {
         "services": {
             "redis": {
+                "environment": {"REDIS_PASSWORD": "ci-test-password"},
                 "command": [
                     "redis-server",
                     "--appendonly",
