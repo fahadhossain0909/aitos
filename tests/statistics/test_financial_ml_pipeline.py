@@ -452,9 +452,9 @@ def test_live_trade_event_ids_make_event_bar_ingestion_idempotent(tmp_path):
 def test_out_of_order_market_event_is_preserved_without_poisoning_consumer(tmp_path):
     pipeline = FinancialMLPipeline(
         tmp_path / "financial-ml.sqlite3",
-        volume_bar_threshold=100,
-        dollar_bar_threshold=1_000,
-        imbalance_bar_threshold=100,
+        volume_bar_threshold=0.5,
+        dollar_bar_threshold=5.0,
+        imbalance_bar_threshold=0.5,
     )
     first = MarketEvent(
         "2026-01-01T00:00:00+00:00", 10.0, 1.0, 1.0, event_id="BTCUSDT:100"

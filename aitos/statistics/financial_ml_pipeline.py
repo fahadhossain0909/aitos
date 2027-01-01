@@ -415,11 +415,15 @@ class FinancialMLPipeline:
         # Different exchange connections and reconnect overlap can deliver a
         # late event after a newer event for the same symbol. Preserve the
         # observation separately instead of retrying/DLQing it forever.
-        current_states = self._conn.execute(
-            "SELECT end_at FROM financial_ml_event_bar_state WHERE symbol=?",
-            (key,),
-        ).fetchall()
-        if any(event.timestamp < row["end_at"] for row in current_states):
+        latest = self._conn.execute(
+            """SELECT MAX(end_at) FROM (
+                SELECT end_at FROM financial_ml_event_bar_state WHERE symbol=?
+                UNION ALL
+                SELECT end_at FROM financial_ml_event_bars WHERE symbol=?
+            )""",
+            (key, key),
+        ).fetchone()[0]
+        if latest is not None and event.timestamp < latest:
             late_event_id = (
                 str(event.event_id)
                 if event.event_id is not None
@@ -579,9 +583,12 @@ class FinancialMLPipeline:
             try:
                 for original_index, (symbol, event, price, timestamp) in indexed:
                     latest = self._conn.execute(
-                        "SELECT MAX(end_at) FROM financial_ml_event_bar_state "
-                        "WHERE symbol=?",
-                        (symbol.upper(),),
+                        """SELECT MAX(end_at) FROM (
+                            SELECT end_at FROM financial_ml_event_bar_state WHERE symbol=?
+                            UNION ALL
+                            SELECT end_at FROM financial_ml_event_bars WHERE symbol=?
+                        )""",
+                        (symbol.upper(), symbol.upper()),
                     ).fetchone()[0]
                     is_late = latest is not None and event.timestamp < latest
                     results[original_index] = self._ingest_market_event_locked(
