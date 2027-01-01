@@ -537,7 +537,11 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
             try:
                 while True:
                     loop_time = asyncio.get_running_loop().time()
-                    if live_only and not recover_pending and loop_time >= next_live_cleanup_at:
+                    if (
+                        live_only
+                        and not recover_pending
+                        and loop_time >= next_live_cleanup_at
+                    ):
                         # Live-only groups must not replay abandoned history.
                         # Remove only old, inactive consumer identities; this
                         # bounds their PEL without touching the active reader.
@@ -555,9 +559,8 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     # reclaim then stops permanently, those entries remain in
                     # the PEL forever and the group backlog grows without bound.
                     if (
-                        (not live_only or recover_pending)
-                        and asyncio.get_running_loop().time() >= next_reclaim_at
-                    ):
+                        not live_only or recover_pending
+                    ) and asyncio.get_running_loop().time() >= next_reclaim_at:
                         pending = await self._reclaim_pending(
                             stream_key, group, consumer
                         )
