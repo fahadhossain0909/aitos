@@ -293,9 +293,7 @@ class SimulatedOrderExecutor(OrderExecutor):
                 client_order_id=client_id,
             )
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
-            raise RuntimeError(
-                "durable paper execution result is malformed"
-            ) from exc
+            raise RuntimeError("durable paper execution result is malformed") from exc
 
     async def submit_order(self, request: OrderRequest) -> OrderResult:
         quantity = float(request.quantity)
@@ -306,7 +304,9 @@ class SimulatedOrderExecutor(OrderExecutor):
             or quantity <= 0
             or reference_price <= 0
         ):
-            raise ValueError("paper order quantity and reference price must be positive")
+            raise ValueError(
+                "paper order quantity and reference price must be positive"
+            )
 
         store = self._canonical_intent_store
         client_id = request.client_order_id
@@ -348,7 +348,9 @@ class SimulatedOrderExecutor(OrderExecutor):
             1 if request.side == TradeSide.LONG else -1
         )
         fill_price = round(reference_price * slippage_factor, 8)
-        order_id = f"sim-{client_id}" if store is not None else f"sim-{self._order_counter}"
+        order_id = (
+            f"sim-{client_id}" if store is not None else f"sim-{self._order_counter}"
+        )
         result = OrderResult(
             order_id=order_id,
             symbol=request.symbol,
@@ -414,11 +416,7 @@ class SimulatedOrderExecutor(OrderExecutor):
             "orderId": str(result.get("order_id", "")),
             "clientOrderId": client_order_id,
             "symbol": str(row.get("symbol", symbol)),
-            "side": (
-                "BUY"
-                if str(row.get("side", "")).lower() == "long"
-                else "SELL"
-            ),
+            "side": ("BUY" if str(row.get("side", "")).lower() == "long" else "SELL"),
             "status": (
                 "FILLED"
                 if str(row.get("state", "")).upper() in {"CONFIRMED", "APPLIED"}
