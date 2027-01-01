@@ -472,7 +472,10 @@ class CapitalReservation:
                         requested_capital_usd=reservation.capital_usd,
                         available_capital_usd=available_capital_usd,
                     )
-                if reservation.risk_budget_usd > available_risk_usd + _RESERVATION_TOLERANCE_USD:
+                if (
+                    reservation.risk_budget_usd
+                    > available_risk_usd + _RESERVATION_TOLERANCE_USD
+                ):
                     return reject(
                         "insufficient_available_risk",
                         requested_risk_budget_usd=reservation.risk_budget_usd,

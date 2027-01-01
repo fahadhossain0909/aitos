@@ -1350,8 +1350,7 @@ class OpportunityScanner(AITOSModule):
                 self._financial_ml_batch_queue_wait_ms.append(
                     max(
                         0.0,
-                        (time.monotonic() - min(item[2] for item in batch))
-                        * 1000.0,
+                        (time.monotonic() - min(item[2] for item in batch)) * 1000.0,
                     )
                 )
                 for _work_item, _future, _enqueued_at in batch:
@@ -1386,9 +1385,7 @@ class OpportunityScanner(AITOSModule):
         future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         symbol_lock = self._financial_ml_symbol_locks.setdefault(symbol, asyncio.Lock())
         async with symbol_lock:
-            await self._financial_ml_queue.put(
-                (work_item, future, time.monotonic())
-            )
+            await self._financial_ml_queue.put((work_item, future, time.monotonic()))
         try:
             # The Redis entry is ACKed only after the batch's durable SQLite
             # transaction and candidate markout updates have completed.

@@ -441,9 +441,7 @@ class FinancialMLPipeline:
                     late_event_id,
                     event.timestamp,
                     datetime.now(timezone.utc).isoformat(),
-                    json.dumps(
-                        asdict(event), sort_keys=True, separators=(",", ":")
-                    ),
+                    json.dumps(asdict(event), sort_keys=True, separators=(",", ":")),
                 ),
             )
             self._conn.execute(
@@ -601,9 +599,7 @@ class FinancialMLPipeline:
                 self._conn.execute("ROLLBACK")
                 raise
         return tuple(
-            result
-            if result is not None
-            else {"volume": 0, "dollar": 0, "imbalance": 0}
+            result if result is not None else {"volume": 0, "dollar": 0, "imbalance": 0}
             for result in results
         )
 
