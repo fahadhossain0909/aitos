@@ -50,7 +50,7 @@ async def test_global_trade_stream_retains_enough_events_for_bounded_research_re
 
     await bus.publish(Event(topic="market.trade", payload={"symbol": "BTCUSDT"}))
 
-    assert RecordingRedis.xadd.await_args.kwargs["maxlen"] == 100_000
+    assert RecordingRedis.xadd.await_args.kwargs["maxlen"] == 200_000
     assert RecordingRedis.xadd.await_args.kwargs["approximate"] is True
 
 
@@ -102,3 +102,7 @@ def test_kline_market_streams_are_bounded_and_overridable(
     assert _stream_maxlen("market.kline.BTCUSDT.1m") == 25_000
     monkeypatch.setenv("REDIS_STREAM_MAXLEN_MARKET_KLINE", "8000")
     assert _stream_maxlen("market.kline") == 8000
+
+
+def test_global_ticker_stream_retains_recent_universe_context():
+    assert _stream_maxlen("market.ticker") == 20_000
