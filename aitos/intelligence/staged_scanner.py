@@ -78,6 +78,26 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
     scanner._last_universe_ranked_top5_symbols = tuple(
         symbol for symbol, _score in ranked[:TOP_5]
     )
+    scanner._aitos_last_universe_ranked_scores = tuple(
+        (symbol, score) for symbol, score in ranked[:TOP_50]
+    )
+    logger.info(
+        "live universe opportunity ranking completed",
+        extra={
+            "aitos_extra": {
+                "snapshot_symbols": len(snapshots),
+                "eligible_symbols": len(ranked),
+                "top50_symbols": list(scanner._last_universe_ranked_top50_symbols),
+                "top10_scores": [
+                    {"symbol": symbol, "score": score}
+                    for symbol, score in ranked[:TOP_10]
+                ],
+                "reference_symbol": scanner._reference_symbol,
+                "ranking_basis": "short_horizon_1m_5m",
+                "quote_volume_24h_weight": 0.10,
+            }
+        },
+    )
     return ranked
 
 
@@ -120,6 +140,18 @@ def _select_deep_symbols(scanner: Any, ranked_top10: list[str]) -> list[str]:
         int(getattr(scanner, "_aitos_deep_rotation_cycles", 0)) + 1
     )
     scanner._aitos_deep_rotation_last_symbols = tuple(selected)
+    logger.info(
+        "live universe deep-analysis cohort selected",
+        extra={
+            "aitos_extra": {
+                "top10_symbols": pool,
+                "deep_analysis_symbols": selected,
+                "rotation_cursor": scanner._aitos_deep_rotation_cursor,
+                "rotation_cycle": scanner._aitos_deep_rotation_cycles,
+                "reference_symbol_excluded_from_reserved_slots": True,
+            }
+        },
+    )
     return selected
 
 async def _scan_deep_symbols(
