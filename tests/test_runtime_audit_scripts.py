@@ -161,3 +161,26 @@ def test_strategy_trade_audit_marks_empty_trade_history_and_redis_auth_failures(
     assert "Redis authentication failures:" in script
     assert "HELLO must be called with the client already authenticated" in script
     assert "oom_killed={{.State.OOMKilled}}" in script
+
+
+def test_authoritative_backup_fails_closed_and_targets_running_oms_postgres():
+    script = (ROOT / "scripts" / "backup_vps_authoritative_data.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "AITOS_POSTGRES_CONTAINER:-aitos-paper-run-postgres" in script
+    assert "POSTGRES_USER:-aitos_oms" in script
+    assert "POSTGRES_DB:-aitos_oms" in script
+    assert 'require_container "$PG_CONTAINER"' in script
+    assert "BACKED_UP_COMPONENTS+=(postgres)" in script
+    assert "expected all four authoritative components" in script
+    assert "pg_restore -l /dump/aitos.dump" in script
+
+
+def test_restore_drill_requires_and_actually_restores_postgres_backup():
+    script = (ROOT / "scripts" / "restore_drill_vps.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "required backup artifact missing or empty: postgres/aitos.dump" in script
+    assert "pg_restore -U drill -d aitos_oms" in script
+    assert "PG_TABLES=" in script
+    assert '[ "${PG_TABLES}" -gt 0 ]' in script
