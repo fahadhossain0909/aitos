@@ -152,6 +152,8 @@ docker stop -t 60 "$NEO4J_RESTORE_CONTAINER" >/dev/null
 docker rm "$NEO4J_RESTORE_CONTAINER" >/dev/null
 for database in neo4j system; do
     docker run --rm --network none --memory=1g --cpus=1 \
+        --hostname "aitos-neo4j-check-${database}" \
+        --add-host "aitos-neo4j-check-${database}:127.0.0.1" \
         -v "${NEO4J_CHECK_DIR}:/backup" "$NEO4J_IMAGE" \
         neo4j-admin database check --threads=1 --max-off-heap-memory=256m \
         --from-path-data=/backup/databases --from-path-txn=/backup/transactions \
