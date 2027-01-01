@@ -208,9 +208,7 @@ def _select_clickhouse_source(client: Any, source: str) -> tuple[str, bool, str]
         scoped_table_names = [selected]
         if companion is not None:
             scoped_table_names.append(companion)
-        quoted_scoped_names = ",".join(
-            f"'{name}'" for name in scoped_table_names
-        )
+        quoted_scoped_names = ",".join(f"'{name}'" for name in scoped_table_names)
         engine_rows = client.query(
             "SELECT name,engine FROM system.tables "
             "WHERE database=currentDatabase() AND name IN "
@@ -422,7 +420,11 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                     for source in (RUNTIME_SOURCE, CLOSED_SOURCE)
                 }
                 queries = {}
-                for source, (table_name, scoped, final_clause) in selected_sources.items():
+                for source, (
+                    table_name,
+                    scoped,
+                    final_clause,
+                ) in selected_sources.items():
                     if scoped and source == RUNTIME_SOURCE:
                         query = (
                             "SELECT account_scope,trade_id,symbol,state,"
