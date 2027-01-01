@@ -1120,6 +1120,21 @@ class OpportunityScanner(AITOSModule):
                     if (state := self._live_cache.snapshot(symbol)) is not None
                     and state.last_hawkes_timestamp is not None
                 },
+                "financial_ml_ingestion": {
+                    "queue_depth": self._financial_ml_queue.qsize(),
+                    "queue_capacity": self._financial_ml_queue.maxsize,
+                    "worker_alive": bool(
+                        self._financial_ml_worker_task
+                        and not self._financial_ml_worker_task.done()
+                    ),
+                    "batch_count": self._financial_ml_batch_count,
+                    "batch_size_recent": list(self._financial_ml_batch_sizes)[-32:],
+                    "batch_processing_ms_recent": list(
+                        self._financial_ml_batch_processing_ms
+                    )[-32:],
+                    "events_processed": self._financial_ml_events_processed,
+                    "event_errors": self._financial_ml_event_errors,
+                },
                 **expensive,
             },
         )
@@ -1166,6 +1181,24 @@ class OpportunityScanner(AITOSModule):
                     else:
                         await asyncio.gather(consumer_task, return_exceptions=True)
             self._financial_ml_subscription = None
+
+        financial_ml_worker = self._financial_ml_worker_task
+        if financial_ml_worker is not None:
+            try:
+                await asyncio.wait_for(
+                    self._financial_ml_queue.join(),
+                    timeout=max(0.0, grace_period_seconds),
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "scanner financial-ML batch queue exceeded shutdown grace; "
+                    "waiting for accepted market events before closing SQLite",
+                    extra={"aitos_extra": self.background_work_snapshot()},
+                )
+                await self._financial_ml_queue.join()
+            financial_ml_worker.cancel()
+            await asyncio.gather(financial_ml_worker, return_exceptions=True)
+            self._financial_ml_worker_task = None
 
         funnel_task = self._funnel_worker_task
         if funnel_task is not None:
