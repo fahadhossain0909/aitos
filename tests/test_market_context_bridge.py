@@ -172,6 +172,7 @@ async def test_eventbus_binds_canonical_position_handler():
         group="test-position-monitor",
         start_id="$",
         single_active_group=True,
+        serialize_handlers=False,
     )
     try:
         for _ in range(100):
