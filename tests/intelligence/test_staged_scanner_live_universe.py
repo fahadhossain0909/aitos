@@ -421,3 +421,11 @@ def test_deep_rotation_tracks_last_symbol_when_rank_order_changes():
     assert first == ["S0", "S1"]
     # Continue after S1 in the newly ranked pool, not at a stale numeric index.
     assert second == ["S3", "S2"]
+
+
+def test_higher_timeframe_context_remains_mandatory_after_short_term_discovery():
+    from aitos.intelligence.multi_timeframe import REQUIRED_TIMEFRAMES, TIMEFRAME_WEIGHTS
+
+    assert {"1h", "4h"}.issubset(REQUIRED_TIMEFRAMES)
+    assert TIMEFRAME_WEIGHTS["4h"] > TIMEFRAME_WEIGHTS["1m"]
+    assert TIMEFRAME_WEIGHTS["1h"] > TIMEFRAME_WEIGHTS["5m"]
