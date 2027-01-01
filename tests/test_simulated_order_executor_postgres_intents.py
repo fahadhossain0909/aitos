@@ -199,6 +199,7 @@ def test_simulated_executor_rejects_mismatched_postgres_scope():
     with pytest.raises(ValueError, match="scope differs"):
         executor.bind_postgres_intent_store(store)
 
+
 @pytest.mark.asyncio
 async def test_async_acknowledgement_preserves_sync_executor_hook_without_store():
     class RecordingExecutor(SimulatedOrderExecutor):
