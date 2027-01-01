@@ -10,6 +10,7 @@ capital gate by skipping the scanner/application helper.
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import replace
 from datetime import datetime, timezone
 from functools import wraps
@@ -372,6 +373,40 @@ async def _hard_limit_reason(
     return f"hard limit breach: {breach.message}"
 
 
+def _reconcile_open_position_reservations(
+    lifecycle: Any, gateway: CapitalGateway
+) -> None:
+    """Restore durable capital coverage for every already-open position.
+
+    Paper reservations must survive process restarts just like live exposure.
+    Expired leases can be reclaimed by the new owner; unexpired leases owned by
+    another runtime remain fenced and fail closed.
+    """
+    for trade in lifecycle.get_open_trades():
+        symbol = str(getattr(trade, "symbol", "") or "").strip().upper()
+        position_size = float(getattr(trade, "position_size_usd", 0.0) or 0.0)
+        leverage = float(getattr(trade, "leverage", 0.0) or 0.0)
+        risk_budget = float(getattr(trade, "risk_amount_usd", 0.0) or 0.0)
+        if (
+            not symbol
+            or not all(isfinite(value) for value in (position_size, leverage, risk_budget))
+            or position_size <= 0
+            or leverage <= 0
+            or risk_budget <= 0
+        ):
+            trade_id = str(getattr(trade, "trade_id", "unknown"))
+            raise ValueError(
+                f"open trade {trade_id} has invalid capital reservation exposure"
+            )
+        gateway.reservation.restore_confirmed_exposure(
+            Reservation(
+                symbol,
+                position_size / leverage,
+                risk_budget,
+            )
+        )
+
+
 def install_capital_guard() -> None:
     """Install the capital gate exactly once on TradeLifecycle."""
     from aitos.trading.lifecycle import TradeLifecycle
@@ -457,9 +492,14 @@ def install_capital_guard() -> None:
         )
         gateway = getattr(self, _GATEWAY_ATTR, None)
         if gateway is None:
+            owner_id = (
+                os.getenv("AITOS_PAPER_CAPITAL_OWNER_ID", "aitos-paper").strip()
+                or "aitos-paper"
+            )
             gateway = CapitalGateway(
                 reservation=CapitalReservation(
-                    path=get_model_data_dir() / "capital_reservations.sqlite3"
+                    path=get_model_data_dir() / "capital_reservations.sqlite3",
+                    owner_id=owner_id,
                 ),
                 calibrator=ProbabilityCalibrator(
                     path=get_model_data_dir()
@@ -467,6 +507,28 @@ def install_capital_guard() -> None:
                 ),
             )
             setattr(self, _GATEWAY_ATTR, gateway)
+
+        if not getattr(self, "_aitos_capital_reservations_reconciled", False):
+            try:
+                _reconcile_open_position_reservations(self, gateway)
+                setattr(self, "_aitos_capital_reservations_reconciled", True)
+            except (TypeError, ValueError, ArithmeticError) as exc:
+                logger.critical(
+                    "open-position capital reservation reconciliation failed (%s)",
+                    type(exc).__name__,
+                    extra={"error": str(exc)},
+                )
+                reason = (
+                    "capital_objective: open_position_reservation_reconciliation_failed"
+                )
+                await record_gate(
+                    symbol=opportunity.symbol,
+                    side=opportunity.side.value,
+                    stage="capital_gate",
+                    accepted=False,
+                    reason=reason,
+                )
+                return _rejected_trade(protected_opportunity, reason)
 
         reservation_held = False
         try:
@@ -554,9 +616,7 @@ def install_capital_guard() -> None:
         }
         authorized = replace(protected_opportunity, agent_consensus=consensus)
         try:
-            if self._order_executor.requires_exchange_execution and not gateway.pin(
-                opportunity.symbol
-            ):
+            if not gateway.pin(opportunity.symbol):
                 raise RuntimeError("capital reservation lost before submission")
             trade = await original(self, authorized, portfolio, *args, **kwargs)
         except BaseException as exc:
@@ -598,7 +658,7 @@ def install_capital_guard() -> None:
             raise
         else:
             accepted = trade.state == TradeLifecycleState.POSITION_OPENED
-            if accepted and self._order_executor.requires_exchange_execution:
+            if accepted:
                 gateway.reservation.restore_confirmed_exposure(
                     Reservation(
                         trade.symbol,
