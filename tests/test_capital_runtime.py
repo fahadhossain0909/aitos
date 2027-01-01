@@ -242,6 +242,79 @@ async def test_runtime_guard_allows_eligible_trade(event_bus, risk_engine):
     await lifecycle.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_paper_lifecycle_commits_simulated_fill_to_canonical_oms(
+    event_bus, risk_engine
+):
+    install_capital_guard()
+
+    class FakeIntentStore:
+        scope = "paper:default"
+
+        def __init__(self):
+            self.rows = {}
+
+        async def begin(self, request):
+            client_id = request["client_order_id"]
+            self.rows[client_id] = {
+                "client_id": client_id,
+                "state": "SUBMITTING",
+                "revision": 1,
+                "symbol": request["symbol"],
+                "side": request["side"],
+                "request": request,
+                "result": None,
+                "trade_id": None,
+            }
+
+        async def record_result(self, client_id, result):
+            row = self.rows[client_id]
+            row["state"] = "CONFIRMED"
+            row["result"] = result
+            row["revision"] += 1
+
+        async def get(self, client_id):
+            row = self.rows.get(client_id)
+            return dict(row) if row is not None else None
+
+        async def mark_applied(self, client_id, trade_id):
+            row = self.rows[client_id]
+            row["state"] = "APPLIED"
+            row["trade_id"] = trade_id
+            row["revision"] += 1
+            return dict(row)
+
+    class FakeCanonicalWriter:
+        def __init__(self, store):
+            self.store = store
+            self.calls = []
+
+        async def apply_execution_intent(
+            self, intent_store, client_order_id, trade, *, ledger_entries
+        ):
+            assert intent_store is self.store
+            assert ledger_entries
+            self.calls.append((client_order_id, trade.trade_id))
+            await self.store.mark_applied(client_order_id, trade.trade_id)
+
+    lifecycle = TradeLifecycle(event_bus=event_bus, risk_engine=risk_engine)
+    store = FakeIntentStore()
+    lifecycle._order_executor.bind_postgres_intent_store(store)
+    writer = FakeCanonicalWriter(store)
+    lifecycle._postgres_canonical_oms_writer = writer
+    await lifecycle.initialize({})
+
+    trade = await lifecycle.submit_opportunity(make_opportunity(), make_portfolio())
+
+    assert trade.state == TradeLifecycleState.POSITION_OPENED
+    assert len(writer.calls) == 1
+    client_id, trade_id = writer.calls[0]
+    assert client_id == f"aitos-entry-{trade_id}"
+    assert store.rows[client_id]["state"] == "APPLIED"
+    assert lifecycle._order_executor.has_unresolved_orders() is False
+    await lifecycle.shutdown()
+
+
 def test_gateway_decays_expected_edge_and_confidence_with_opportunity_age(monkeypatch):
     import aitos.intelligence.capital_gateway as gateway_module
 
