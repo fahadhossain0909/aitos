@@ -56,6 +56,7 @@ def install_eventbus_attribution(eventbus_cls: type[Any]) -> None:
         start_id: str = "0",
         max_in_flight: int = 1,
         recover_pending: bool = False,
+        live_only: bool | None = None,
         concurrency_class: str = "default",
         single_active_group: bool = False,
     ) -> Any:
@@ -83,6 +84,7 @@ def install_eventbus_attribution(eventbus_cls: type[Any]) -> None:
             start_id=start_id,
             max_in_flight=max_in_flight,
             recover_pending=recover_pending,
+            live_only=live_only,
             concurrency_class=concurrency_class,
             single_active_group=single_active_group,
         )
