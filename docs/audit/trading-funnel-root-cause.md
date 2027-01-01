@@ -105,3 +105,11 @@ The revised opportunity score is short-horizon first: 1m/5m momentum (45%) and s
 After short-horizon discovery, promoted candidates continue through multi-timeframe historical enrichment. The default HMIE timeframes are 5m, 15m, 1h and 4h; 1h/4h are therefore confirmation/context evidence after promotion, not expensive all-universe polling. Ranking and deep-cohort symbols/scores are now emitted in structured logs so the full funnel can be compared with Capital Gate events.
 
 Regression coverage now checks that a lower-volume current mover outranks a dormant 24h volume leader, cold-start symbols are penalized, a low-ranked reference does not consume a tradable slot, and both deep-analysis slots rotate through the Top-10 cohort. CI must still execute on this updated PR head before deployment; the staging runtime remains on an older image and must not be treated as validation of these changes.
+
+
+### Remaining acceptance blockers
+
+- Gateway's server-level Backups with restore tests add-on is currently disabled. Repository scripts create local component backups only; they do not replace off-server snapshots. The add-on must be enabled and configured by the account owner before a production deployment.
+- Neo4j Community's current file-level backup is not yet a transaction-consistent, isolated Neo4j restore drill. The updated restore script verifies the Neo4j artifact exists, but it does not claim a successful Neo4j database restore. A maintenance-window/offline dump-and-restore procedure is still required.
+- The current staging Paper image remains older than this PR branch. Do not treat staging runtime behavior as validation until the latest immutable image is deployed after a verified PostgreSQL backup and rollback check.
+- The latest scanner/compose changes require the full PR CI suite, then a 5-minute smoke and 30-minute soak. No staging restart or live trading enablement is authorized by this code-only remediation.
