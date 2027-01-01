@@ -3,12 +3,12 @@ from collections import deque
 
 import pytest
 
-from aitos.intelligence.scanner import Scanner
+from aitos.intelligence.scanner import OpportunityScanner
 
 
 @pytest.mark.asyncio
 async def test_financial_ml_worker_batches_before_acknowledging_events():
-    scanner = Scanner.__new__(Scanner)
+    scanner = OpportunityScanner.__new__(OpportunityScanner)
     scanner._financial_ml_queue = asyncio.Queue(maxsize=32)
     scanner._financial_ml_batch_max_size = 8
     scanner._financial_ml_batch_wait_seconds = 0.02
