@@ -91,6 +91,8 @@ def test_audit_shell_helpers_pass_bash_syntax_check():
         "scripts/staging_soak_readiness.sh",
         "scripts/staging_soak_observation.sh",
         "scripts/strategy_trade_lifecycle_audit.sh",
+        "scripts/backup_vps_authoritative_data.sh",
+        "scripts/restore_drill_vps.sh",
     ):
         subprocess.run([bash, "-n", str(ROOT / relative)], check=True)
 
