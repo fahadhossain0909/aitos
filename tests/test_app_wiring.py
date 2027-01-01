@@ -15,6 +15,7 @@ import pytest
 from aitos.app import (
     LivePortfolioTracker,
     PaperPortfolioTracker,
+    _record_kernel_gate_decision,
     build_system,
     initialize_all,
     run_scan_and_trade_cycle,
@@ -37,6 +38,76 @@ def isolate_app_wiring_capital_ledger(tmp_path, monkeypatch):
         capital_runtime,
         "get_model_data_dir",
         lambda: tmp_path,
+    )
+
+
+@pytest.mark.asyncio
+async def test_kernel_gate_funnel_records_accepted_short_candidate():
+    from types import SimpleNamespace
+
+    events = []
+
+    class Scanner:
+        async def _record_funnel(self, **event):
+            events.append(event)
+
+    candidate = SimpleNamespace(
+        symbol="ETHUSDT",
+        direction=TradeSide.SHORT,
+        composite_score=91.0,
+        trace_id="kernel-gate-short-accepted",
+    )
+    decision = SimpleNamespace(direction="short", confidence=0.91)
+
+    direction_matches, confidence_passes, details = (
+        await _record_kernel_gate_decision(Scanner(), candidate, decision, 0.6)
+    )
+
+    assert direction_matches is True
+    assert confidence_passes is True
+    assert details["candidate_direction"] == "short"
+    assert events == [
+        {
+            "symbol": "ETHUSDT",
+            "side": "SHORT",
+            "stage": "kernel_gate",
+            "accepted": True,
+            "reason": "kernel_direction_and_confidence_accepted",
+            "details": details,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_kernel_gate_funnel_records_direction_and_confidence_rejection():
+    from types import SimpleNamespace
+
+    events = []
+
+    class Scanner:
+        async def _record_funnel(self, **event):
+            events.append(event)
+
+    candidate = SimpleNamespace(
+        symbol="ETHUSDT",
+        direction=TradeSide.SHORT,
+        composite_score=68.0,
+        trace_id="kernel-gate-short-rejected",
+    )
+    decision = SimpleNamespace(direction="neutral", confidence=0.55)
+
+    direction_matches, confidence_passes, details = (
+        await _record_kernel_gate_decision(Scanner(), candidate, decision, 0.6)
+    )
+
+    assert direction_matches is False
+    assert confidence_passes is False
+    assert details["kernel_direction"] == "neutral"
+    assert events[0]["stage"] == "kernel_gate"
+    assert events[0]["accepted"] is False
+    assert (
+        events[0]["reason"]
+        == "kernel_direction_mismatch,kernel_confidence_below_minimum"
     )
 
 
