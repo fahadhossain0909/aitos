@@ -476,18 +476,10 @@ class DirectionalFunnelStore:
             )
             rows = self._conn.execute(
                 """
-                SELECT stage, side, accepted, reason, COUNT(*) AS events
+                SELECT stage, symbol, side, accepted, reason, COUNT(*) AS events
                 FROM directional_funnel_events
-                GROUP BY stage, side, accepted, reason
-                ORDER BY stage, side, accepted, reason
-                """
-            ).fetchall()
-            symbol_rows = self._conn.execute(
-                """
-                SELECT stage, symbol, side, accepted, COUNT(*) AS events
-                FROM directional_funnel_events
-                GROUP BY stage, symbol, side, accepted
-                ORDER BY stage, symbol, side, accepted
+                GROUP BY stage, symbol, side, accepted, reason
+                ORDER BY stage, symbol, side, accepted, reason
                 """
             ).fetchall()
         stages: dict[str, dict[str, Any]] = {}
@@ -499,31 +491,24 @@ class DirectionalFunnelStore:
             )
             count = int(row["events"])
             side = str(row["side"])
+            outcome = "accepted" if row["accepted"] else "rejected"
             side_data = stage_data["by_side"].setdefault(
                 side, {"accepted": 0, "rejected": 0}
             )
-            outcome = "accepted" if row["accepted"] else "rejected"
             side_data[outcome] += count
             stage_data["events"] += count
             reason_key = f"{side}:{outcome}:{row['reason']}"
-            stage_data["reasons"][reason_key] = count
-        for row in symbol_rows:
-            stage = str(row["stage"])
-            stage_data = stages.setdefault(
-                stage,
-                {"events": 0, "by_side": {}, "reasons": {}, "by_symbol": {}},
+            stage_data["reasons"][reason_key] = (
+                stage_data["reasons"].get(reason_key, 0) + count
             )
             symbol = str(row["symbol"])
             symbol_data = stage_data["by_symbol"].setdefault(
                 symbol, {"events": 0, "accepted": 0, "rejected": 0, "by_side": {}}
             )
-            count = int(row["events"])
-            side = str(row["side"])
-            outcome = "accepted" if row["accepted"] else "rejected"
-            side_data = symbol_data["by_side"].setdefault(
+            symbol_side = symbol_data["by_side"].setdefault(
                 side, {"accepted": 0, "rejected": 0}
             )
-            side_data[outcome] += count
+            symbol_side[outcome] += count
             symbol_data[outcome] += count
             symbol_data["events"] += count
         return {"events_retained": total, "stages": stages}
