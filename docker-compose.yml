@@ -9,24 +9,28 @@ services:
       REDIS_PASSWORD: "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
     volumes:
       - "${REDIS_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/eventbus/redis}/live:/data"
+    entrypoint: ["/bin/sh", "-ec"]
     command:
-      - redis-server
-      - --appendonly
-      - "yes"
-      - --appendfsync
-      - everysec
-      - --aof-use-rdb-preamble
-      - "yes"
-      - --auto-aof-rewrite-percentage
-      - "50"
-      - --auto-aof-rewrite-min-size
-      - 64mb
-      - --maxmemory
-      - "${REDIS_MAXMEMORY:-2gb}"
-      - --maxmemory-policy
-      - noeviction
-      - --requirepass
-      - "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
+      - |
+        set -eu
+        : "$REDIS_PASSWORD"
+        umask 077
+        escaped_password="$(printf '%s' "$REDIS_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+        {
+          printf '%s\\n' 'bind 0.0.0.0'
+          printf '%s\\n' 'protected-mode yes'
+          printf '%s\\n' 'port 6379'
+          printf '%s\\n' 'appendonly yes'
+          printf '%s\\n' 'appendfsync everysec'
+          printf '%s\\n' 'aof-use-rdb-preamble yes'
+          printf '%s\\n' 'auto-aof-rewrite-percentage 50'
+          printf '%s\\n' 'auto-aof-rewrite-min-size 64mb'
+          printf 'maxmemory %s\\n' "${REDIS_MAXMEMORY:-2gb}"
+          printf '%s\\n' 'maxmemory-policy noeviction'
+          printf 'requirepass "%s"\\n' "$escaped_password"
+        } > /tmp/redis.conf
+        chmod 600 /tmp/redis.conf
+        exec redis-server /tmp/redis.conf
     healthcheck: {test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" ping | grep -q PONG && test \"$(redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" INFO persistence | awk -F: '/^loading:/{print $2}' | tr -d '\\r')\" = 0"], interval: 5s, timeout: 3s, retries: 20, start_period: 120s}
     mem_limit: "${REDIS_MEM_LIMIT:-2.5g}"
     logging: {driver: json-file, options: {max-size: "20m", max-file: "3"}}
