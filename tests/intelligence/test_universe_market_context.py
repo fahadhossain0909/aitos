@@ -58,10 +58,10 @@ async def test_all_market_tickers_are_compacted_and_ranked_without_candles():
         )
         await service.on_ticker(event)
     ranked = await service.rank()
-    # 24h turnover is only a small liquidity component; better spread and
-    # comparable trade activity can outrank a much larger dormant contract.
-    assert ranked[0][0] == "ETHUSDT"
-    assert ranked[1][0] == "BTCUSDT"
+    # With no short-horizon history yet and equal spreads, 24h liquidity is
+    # only a small tie-breaker; the dedicated momentum test covers live movers.
+    assert ranked[0][0] == "BTCUSDT"
+    assert ranked[1][0] == "ETHUSDT"
     assert len(await service.snapshot()) == 3
     assert service.health_snapshot()["memory_symbols"] == 3
 
