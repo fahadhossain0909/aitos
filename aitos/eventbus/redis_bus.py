@@ -324,6 +324,7 @@ class EventBus(AITOSModule):
         start = time.monotonic()
         persistence: dict[str, Any] = {"available": False, "error_type": "NotSampled"}
         queue_pressure: dict[str, Any] | None = None
+        queue_pressure_error: str | None = None
         try:
             await asyncio.wait_for(
                 self._redis.ping(), timeout=REDIS_HEALTH_PING_TIMEOUT_SECONDS
@@ -344,12 +345,19 @@ class EventBus(AITOSModule):
                 )
             try:
                 queue_pressure = await asyncio.wait_for(
-                    self.queue_pressure_snapshot(max_groups=8), timeout=1.0
+                    self.queue_pressure_snapshot(max_groups=8), timeout=2.0
                 )
             except Exception as pressure_exc:
-                logger.debug(
+                queue_pressure_error = type(pressure_exc).__name__
+                logger.warning(
                     "Redis stream pressure health sample unavailable: %s",
                     pressure_exc,
+                )
+            if queue_pressure is None and self._subscriptions and self._known_topics:
+                status = ModuleStatus.DEGRADED
+                self._last_error = (
+                    "Redis stream pressure sample unavailable: "
+                    f"{queue_pressure_error or 'no subscribed groups observed'}"
                 )
             if queue_pressure is not None:
                 unread = queue_pressure.get("unread_count")
@@ -399,6 +407,7 @@ class EventBus(AITOSModule):
                 "health_ping_timeout_seconds": REDIS_HEALTH_PING_TIMEOUT_SECONDS,
                 "redis_persistence": persistence,
                 "queue_pressure": queue_pressure,
+                "queue_pressure_sample_error": queue_pressure_error,
                 "trimmed_unread_detected": self._trimmed_unread_detected,
                 "decoded_event_cache": {
                     "size": len(self._decoded_event_cache),
@@ -734,9 +743,19 @@ class EventBus(AITOSModule):
         oldest_available_ms = 0
         trimmed_ahead_groups = 0
         trimmed_streams: list[str] = []
+        stream_samples: dict[str, tuple[Any, Any, Any]] = {}
         for stream_key, group in ordered_pairs:
             try:
-                groups = await self._redis.xinfo_groups(stream_key)
+                sample = stream_samples.get(stream_key)
+                if sample is None:
+                    groups = await self._redis.xinfo_groups(stream_key)
+                    first = await self._redis.xrange(
+                        stream_key, min="-", max="+", count=1
+                    )
+                    stream_info = await self._safe_xinfo_stream(stream_key)
+                    sample = (groups, first, stream_info)
+                    stream_samples[stream_key] = sample
+                groups, first, stream_info = sample
                 group_info = next(
                     (
                         item
@@ -761,7 +780,6 @@ class EventBus(AITOSModule):
                 # progress. When the oldest remaining entry is newer than the
                 # group cursor, unread data was silently discarded and ``lag``
                 # alone would understate the loss.
-                first = await self._redis.xrange(stream_key, min="-", max="+", count=1)
                 if first:
                     first_id_text = _stream_id_text(first[0][0])
                     oldest_available_ms = max(
@@ -769,7 +787,6 @@ class EventBus(AITOSModule):
                         now_ms - _stream_id_ms(first_id_text),
                     )
                 lag_int = int(lag) if lag is not None else None
-                stream_info = await self._safe_xinfo_stream(stream_key)
                 trimmed_undelivered = _trimmed_undelivered_count(
                     group_info, lag_int, _stream_entries_added(stream_info)
                 )
@@ -811,28 +828,31 @@ class EventBus(AITOSModule):
                             trimmed_streams.append(stream_key)
 
                 summary_fn = getattr(self._redis, "xpending", None)
+                pending_for_group: int | None = None
                 if callable(summary_fn):
                     summary = await summary_fn(stream_key, group)
                     count = summary.get("pending", summary.get(b"pending"))
                     if count is None:
                         pending_count_exact = False
                     else:
-                        pending_count += max(0, int(count))
+                        pending_for_group = max(0, int(count))
+                        pending_count += pending_for_group
                 else:
                     pending_count_exact = False
-                pending = await self._redis.xpending_range(
-                    stream_key, group, min="-", max="+", count=100
-                )
-                if not callable(summary_fn):
-                    pending_count += len(pending or ())
-                for entry in pending or ():
-                    idle_ms = entry.get(
-                        "time_since_delivered", entry.get(b"time_since_delivered")
+                if pending_for_group is None or pending_for_group > 0:
+                    pending = await self._redis.xpending_range(
+                        stream_key, group, min="-", max="+", count=100
                     )
-                    if idle_ms is not None:
-                        oldest_pending_idle_ms = max(
-                            oldest_pending_idle_ms, int(idle_ms)
+                    if pending_for_group is None:
+                        pending_count += len(pending or ())
+                    for entry in pending or ():
+                        idle_ms = entry.get(
+                            "time_since_delivered", entry.get(b"time_since_delivered")
                         )
+                        if idle_ms is not None:
+                            oldest_pending_idle_ms = max(
+                                oldest_pending_idle_ms, int(idle_ms)
+                            )
             except (AttributeError, NotImplementedError):
                 return None
             except Exception as exc:
