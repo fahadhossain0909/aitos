@@ -19,6 +19,17 @@ from scripts.migrate_scoped_clickhouse_state import (
 )
 
 
+def test_clickhouse_fixed_string_decodes_bytes_and_strips_padding():
+    from scripts.import_clickhouse_state_to_postgres_oms import (
+        _clickhouse_fixed_string,
+    )
+
+    value = "a" * 64
+    assert _clickhouse_fixed_string(value) == value
+    assert _clickhouse_fixed_string(value.encode("ascii")) == value
+    assert _clickhouse_fixed_string(value.encode("ascii") + b"\\x00") == value
+
+
 def test_runtime_manifest_preserves_raw_payload_and_identity():
     raw = json.dumps(
         {
@@ -328,9 +339,11 @@ def test_streaming_dry_run_reads_already_scope_keyed_cutover_tables(
                                 "position_opened",
                                 runtime,
                                 runtime_stamp,
-                                runtime_fp,
+                                runtime_fp.encode("ascii"),
                                 0,
-                                _scoped_payload_hash(runtime_item["payload"], scope),
+                                _scoped_payload_hash(
+                                    runtime_item["payload"], scope
+                                ).encode("ascii"),
                             )
                         ]
                     ]
@@ -344,9 +357,11 @@ def test_streaming_dry_run_reads_already_scope_keyed_cutover_tables(
                                 "scoped-closed",
                                 closed,
                                 closed_stamp,
-                                closed_fp,
+                                closed_fp.encode("ascii"),
                                 0,
-                                _scoped_payload_hash(closed_item["payload"], scope),
+                                _scoped_payload_hash(
+                                    closed_item["payload"], scope
+                                ).encode("ascii"),
                             )
                         ]
                     ]
