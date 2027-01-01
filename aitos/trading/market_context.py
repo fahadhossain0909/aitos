@@ -493,6 +493,7 @@ def install_trade_lifecycle_market_bridge() -> None:
             start_id=start_id,
             max_in_flight=max_in_flight,
             recover_pending=recover_pending,
+            live_only=live_only,
             concurrency_class=concurrency_class,
             single_active_group=single_active_group,
         )

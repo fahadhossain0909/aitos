@@ -187,6 +187,9 @@ async def test_live_only_subscription_discards_abandoned_consumer_pending_entrie
 async def test_live_only_subscription_recovers_pending_without_replaying_unread_history(
     event_bus, monkeypatch
 ):
+    from aitos.trading.market_context import install_trade_lifecycle_market_bridge
+
+    install_trade_lifecycle_market_bridge()
     group_calls = []
     cleanup_calls = []
     consume_calls = []
