@@ -195,6 +195,7 @@ def test_redis_password_is_not_passed_in_redis_process_arguments():
     assert "exec redis-server /tmp/redis.conf" in redis_service
     assert "printf 'requirepass %s\\n'" in redis_service
     assert "- --requirepass" not in redis_service
+    assert "redis-cli --no-auth-warning -a" not in redis_service
     assert "chmod 600 /tmp/redis.conf" in redis_service
     assert "$REDIS_PASSWORD" in redis_service
     assert "$CLICKHOUSE_PASSWORD" in compose
