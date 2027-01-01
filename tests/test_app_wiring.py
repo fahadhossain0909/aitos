@@ -96,8 +96,8 @@ async def test_kernel_gate_funnel_records_direction_and_confidence_rejection():
     )
     decision = SimpleNamespace(direction="neutral", confidence=0.55)
 
-    direction_matches, confidence_passes, details = (
-        await _record_kernel_gate_decision(Scanner(), candidate, decision, 0.6)
+    direction_matches, confidence_passes, details = await _record_kernel_gate_decision(
+        Scanner(), candidate, decision, 0.6
     )
 
     assert direction_matches is False
