@@ -202,7 +202,6 @@ async def test_live_tail_reclaims_pending_before_new_stream_entries(
         group, "abandoned-consumer", {stream: ">"}, count=1
     )
     assert abandoned
-    await client.xadd(stream, live.to_wire())
 
     monkeypatch.setattr(redis_bus, "PENDING_RECLAIM_IDLE_MS", 0)
     received = []
@@ -222,6 +221,9 @@ async def test_live_tail_reclaims_pending_before_new_stream_entries(
             max_in_flight=1,
             single_active_group=True,
         )
+        # The live event arrives after the new subscription moves the group
+        # cursor to the current tail; only the already-pending event is reclaimed.
+        await client.xadd(stream, live.to_wire())
 
         async def complete():
             return received == [1, 2] and await no_pending(client, stream, group)
