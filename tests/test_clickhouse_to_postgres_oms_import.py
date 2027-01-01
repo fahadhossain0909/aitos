@@ -27,7 +27,7 @@ def test_clickhouse_fixed_string_decodes_bytes_and_strips_padding():
     value = "a" * 64
     assert _clickhouse_fixed_string(value) == value
     assert _clickhouse_fixed_string(value.encode("ascii")) == value
-    assert _clickhouse_fixed_string(value.encode("ascii") + b"\\x00") == value
+    assert _clickhouse_fixed_string(value.encode("ascii") + bytes([0])) == value
 
 
 def test_runtime_manifest_preserves_raw_payload_and_identity():
