@@ -11,7 +11,6 @@ from math import isfinite
 from pathlib import Path
 from threading import RLock
 
-
 # USD comparisons cross several floating-point calculations. A one-micro-dollar
 # absolute tolerance removes representation noise without materially expanding
 # either the capital or risk budget.
