@@ -237,6 +237,8 @@ class UniverseMarketContext:
                         "momentum_5m_pct",
                         "range_1m_pct",
                         "range_5m_pct",
+                        "momentum_1m_ready",
+                        "momentum_5m_ready",
                     ):
                         row[feature] = previous.get(feature, 0.0)
             self._memory[symbol] = row
