@@ -373,12 +373,20 @@ async def test_postgres_market_inbox_freeze_and_claim_is_atomic_and_fenced():
         {
             "entry_id": "1-0",
             "event_id": f"atomic-event-1-{token}",
-            "payload": {"event_id": f"atomic-event-1-{token}", "symbol": "BTCUSDT", "price": 100},
+            "payload": {
+                "event_id": f"atomic-event-1-{token}",
+                "symbol": "BTCUSDT",
+                "price": 100,
+            },
         },
         {
             "entry_id": "2-0",
             "event_id": f"atomic-event-2-{token}",
-            "payload": {"event_id": f"atomic-event-2-{token}", "symbol": "LTCUSDT", "price": 200},
+            "payload": {
+                "event_id": f"atomic-event-2-{token}",
+                "symbol": "LTCUSDT",
+                "price": 200,
+            },
         },
     ]
     try:
