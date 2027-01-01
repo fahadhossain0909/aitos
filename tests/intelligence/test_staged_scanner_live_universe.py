@@ -109,7 +109,7 @@ async def test_live_universe_path_uses_tickers_then_deep_scans_top_two_only():
 
 
 @pytest.mark.asyncio
-async def test_reference_anchor_is_not_forced_into_top_two_when_not_ranked():
+async def test_reference_anchor_reserves_top_two_slot_when_low_ranked():
     class LowRankAnchorUniverse(LiveUniverse):
         async def snapshot(self):
             rows = await super().snapshot()
@@ -127,10 +127,10 @@ async def test_reference_anchor_is_not_forced_into_top_two_when_not_ranked():
     result = await scanner.scan_all()
 
     assert scanner._exchange.calls == ["S0"]
-    assert scanner.scan_calls == ["S1", "S2"]
-    assert {candidate.symbol for candidate in result} == {"S1", "S2"}
-    assert scanner._last_candidate_symbols == ("S1", "S2")
-    assert stages[-1] == ("TOP_2", ["S1", "S2"])
+    assert scanner.scan_calls == ["S0", "S1"]
+    assert {candidate.symbol for candidate in result} == {"S0", "S1"}
+    assert scanner._last_candidate_symbols == ("S0", "S1")
+    assert stages[-1] == ("TOP_2", ["S0", "S1"])
 
 
 class BatchScanner(Scanner):
