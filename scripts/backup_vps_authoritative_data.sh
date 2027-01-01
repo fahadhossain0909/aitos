@@ -50,7 +50,7 @@ backup_redis() {
     mkdir -p "${DEST}/redis"
     local tmp_rdb="/data/.aitos-backup-${STAMP}.rdb"
     log "Redis: triggering BGSAVE on copy"
-    docker exec "$REDIS_CONTAINER" redis-cli --no-auth-warning -a "$REDIS_PASSWORD" --rdb "$tmp_rdb" >/dev/null
+    docker exec -e "REDISCLI_AUTH=$REDIS_PASSWORD" "$REDIS_CONTAINER" redis-cli --no-auth-warning --rdb "$tmp_rdb" >/dev/null
     docker cp "${REDIS_CONTAINER}:${tmp_rdb}" "${DEST}/redis/dump.rdb"
     docker exec "$REDIS_CONTAINER" rm -f "$tmp_rdb"
     docker cp "${REDIS_CONTAINER}:/data/appendonlydir" "${DEST}/redis/appendonlydir"
