@@ -154,7 +154,6 @@ async def test_health_clears_previous_error_after_stream_pressure_recovers():
     assert status.details["last_error"] is None
 
 
-
 @pytest.mark.asyncio
 async def test_health_degrades_when_stream_pressure_sample_is_unavailable():
     from types import SimpleNamespace
