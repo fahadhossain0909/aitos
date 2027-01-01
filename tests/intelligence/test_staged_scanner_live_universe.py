@@ -409,3 +409,15 @@ async def test_staged_deep_scans_run_concurrently_within_scanner_budget():
 
     assert maximum_active == 2
     assert active == 0
+
+
+def test_deep_rotation_tracks_last_symbol_when_rank_order_changes():
+    from aitos.intelligence.staged_scanner import _select_deep_symbols
+
+    scanner = SimpleNamespace(_lightweight_fingerprints={})
+    first = _select_deep_symbols(scanner, ["S0", "S1", "S2", "S3"])
+    second = _select_deep_symbols(scanner, ["S2", "S0", "S1", "S3"])
+
+    assert first == ["S0", "S1"]
+    # Continue after S1 in the newly ranked pool, not at a stale numeric index.
+    assert second == ["S3", "S2"]
