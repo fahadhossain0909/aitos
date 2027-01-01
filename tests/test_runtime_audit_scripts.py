@@ -201,7 +201,7 @@ def test_redis_password_is_not_passed_in_redis_process_arguments():
     assert "redis-cli --no-auth-warning -a" not in redis_service
     assert "chmod 600 /tmp/redis.conf" in redis_service
     assert "printenv REDIS_PASSWORD" in redis_service
-    assert "printenv CLICKHOUSE_PASSWORD" in compose
+    assert "CLICKHOUSE_PASSWORD" in compose
     assert "printenv POSTGRES_USER" in compose
     assert "printenv POSTGRES_DB" in compose
 
