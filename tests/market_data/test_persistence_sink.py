@@ -399,6 +399,78 @@ async def test_versioned_events_use_one_bulk_insert_per_persistence_batch():
 
 
 @pytest.mark.asyncio
+async def test_persistence_sink_uses_atomic_freeze_and_claim_when_available():
+    source_event = replace(
+        trade_event(404),
+        delivery_context={
+            "stream_key": "stream:market.trade",
+            "consumer_group": "market-persistence",
+            "entry_id": "1-0",
+        },
+    )
+
+    class AtomicInbox:
+        def __init__(self):
+            self.freeze_calls = []
+            self.completion_calls = []
+
+        async def record_market_event_deliveries(
+            self, *, stream_key, consumer_group, deliveries
+        ):
+            assert stream_key == "stream:market.trade"
+            assert consumer_group == "market-persistence"
+            assert len(deliveries) == 1
+            return [{"entry_id": "1-0", "status": "pending", "batch_id": None}]
+
+        async def freeze_and_claim_market_event_batch(
+            self, *, stream_key, consumer_group, entry_ids, lease_owner, lease_seconds
+        ):
+            self.freeze_calls.append(
+                (stream_key, consumer_group, entry_ids, lease_owner, lease_seconds)
+            )
+            return {
+                "batch_id": "atomic-batch",
+                "claimed": True,
+                "lease_fence": 7,
+                "expected_count": 1,
+                "items": [
+                    {"entry_id": "1-0", "payload": market_event_to_wire(source_event)}
+                ],
+            }
+
+        async def create_market_event_batch(self, **kwargs):
+            raise AssertionError("separate batch freeze must not be used")
+
+        async def claim_market_event_batch(self, **kwargs):
+            raise AssertionError("separate lease claim must not be used")
+
+        async def complete_market_event_batch(
+            self, *, batch_id, lease_owner, lease_fence
+        ):
+            self.completion_calls.append((batch_id, lease_owner, lease_fence))
+            return 1
+
+    repo = FakeRepository()
+    inbox = AtomicInbox()
+    sink = make_sink(repo)
+    sink._durable_inbox_repository = inbox
+
+    await sink._persist_batch([source_event])
+
+    assert len(inbox.freeze_calls) == 1
+    assert inbox.freeze_calls[0][0:3] == (
+        "stream:market.trade",
+        "market-persistence",
+        ["1-0"],
+    )
+    assert inbox.completion_calls == [
+        ("atomic-batch", inbox.freeze_calls[0][3], 7)
+    ]
+    assert repo.versioned_events == [source_event]
+    assert sink.snapshot()["inbox_stage_latency"]["freeze_and_claim"]["count"] == 1
+
+
+@pytest.mark.asyncio
 async def test_persistence_sink_reports_latency_per_target_table():
     repo = FakeRepository()
     sink = make_sink(repo)
