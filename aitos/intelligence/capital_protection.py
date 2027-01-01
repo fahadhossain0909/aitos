@@ -12,6 +12,12 @@ from pathlib import Path
 from threading import RLock
 
 
+# USD comparisons cross several floating-point calculations. A one-micro-dollar
+# absolute tolerance removes representation noise without materially expanding
+# either the capital or risk budget.
+_RESERVATION_TOLERANCE_USD = 1e-6
+
+
 @dataclass(frozen=True)
 class ProtectionConfig:
     max_portfolio_risk_pct: float = 5.0
@@ -460,13 +466,13 @@ class CapitalReservation:
                         existing_capital_usd=existing.capital_usd,
                         existing_risk_budget_usd=existing.risk_budget_usd,
                     )
-                if reservation.capital_usd > available_capital_usd:
+                if reservation.capital_usd > available_capital_usd + _RESERVATION_TOLERANCE_USD:
                     return reject(
                         "insufficient_available_capital",
                         requested_capital_usd=reservation.capital_usd,
                         available_capital_usd=available_capital_usd,
                     )
-                if reservation.risk_budget_usd > available_risk_usd:
+                if reservation.risk_budget_usd > available_risk_usd + _RESERVATION_TOLERANCE_USD:
                     return reject(
                         "insufficient_available_risk",
                         requested_risk_budget_usd=reservation.risk_budget_usd,
@@ -545,8 +551,13 @@ class CapitalReservation:
                 ).fetchone()
                 total_capital = float(totals[0]) + reservation.capital_usd
                 total_risk = float(totals[1]) + reservation.risk_budget_usd
-                capital_exceeded = total_capital > float(capital_limit_usd) + 1e-9
-                risk_exceeded = total_risk > float(risk_limit_usd) + 1e-9
+                capital_exceeded = (
+                    total_capital
+                    > float(capital_limit_usd) + _RESERVATION_TOLERANCE_USD
+                )
+                risk_exceeded = (
+                    total_risk > float(risk_limit_usd) + _RESERVATION_TOLERANCE_USD
+                )
                 if capital_exceeded or risk_exceeded:
                     self._conn.rollback()
                     if capital_exceeded and risk_exceeded:

@@ -417,3 +417,32 @@ def test_reservation_reports_risk_policy_rejection():
         diagnostics=diagnostics,
     )
     assert diagnostics["reason"] == "risk_policy_rejected"
+
+
+def test_sqlite_reservation_ignores_only_sub_micro_dollar_rounding(tmp_path):
+    ledger = CapitalReservation(path=tmp_path / "reservations.sqlite3")
+    available_capital = 999.22259655
+    available_risk = 49.9611298275
+    limits = {
+        "capital_limit_usd": available_capital,
+        "risk_limit_usd": available_risk,
+    }
+    try:
+        assert ledger.reserve(
+            Reservation("AGTUSDT", 999.222597, 9.99222597),
+            available_capital_usd=available_capital,
+            available_risk_usd=available_risk,
+            **limits,
+        )
+        assert ledger.release("AGTUSDT") is not None
+        diagnostics = {}
+        assert not ledger.reserve(
+            Reservation("REZUSDT", 999.22259855, 9.99222597),
+            available_capital_usd=available_capital,
+            available_risk_usd=available_risk,
+            diagnostics=diagnostics,
+            **limits,
+        )
+        assert diagnostics["reason"] == "portfolio_capital_limit_exceeded"
+    finally:
+        ledger.close()
