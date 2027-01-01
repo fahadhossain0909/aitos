@@ -58,7 +58,9 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
             f"{round(float(row.get('momentum_1m_pct', 0.0)), 5)}:"
             f"{round(float(row.get('momentum_5m_pct', 0.0)), 5)}:"
             f"{round(float(row.get('range_1m_pct', 0.0)), 5)}:"
-            f"{round(float(row.get('range_5m_pct', 0.0)), 5)}"
+            f"{round(float(row.get('range_5m_pct', 0.0)), 5)}:"
+            f"{bool(row.get('momentum_1m_ready', False))}:"
+            f"{bool(row.get('momentum_5m_ready', False))}"
         )
         ranked.append((symbol, score))
     ranked.sort(key=lambda item: (-item[1], item[0]))
