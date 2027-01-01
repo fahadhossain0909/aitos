@@ -64,23 +64,64 @@ def validate(config: dict[str, Any]) -> list[str]:
     if not isinstance(command, list):
         return ["Redis command must be a normalized argument list."]
 
-    required = {
-        "--appendonly": "yes",
-        "--appendfsync": "everysec",
-        "--maxmemory-policy": "noeviction",
-    }
-    for flag, expected in required.items():
-        actual = _option(command, flag)
-        if actual != expected:
-            errors.append(f"Redis {flag} must be {expected!r}; got {actual!r}.")
+    entrypoint = redis.get("entrypoint")
+    if entrypoint == ["/bin/sh", "-ec"]:
+        # The password is written to a mode-0600 runtime config file so it is
+        # not exposed in redis-server argv or Compose's normalized command.
+        shell_command = "\n".join(str(part) for part in command)
+        required_directives = (
+            "'appendonly yes'",
+            "'appendfsync everysec'",
+            "'maxmemory-policy noeviction'",
+            "printf 'maxmemory %s",
+            "printf 'requirepass %s",
+            "printenv REDIS_PASSWORD",
+            "chmod 600 /tmp/redis.conf",
+            "exec redis-server /tmp/redis.conf",
+        )
+        for directive in required_directives:
+            if directive not in shell_command:
+                errors.append(
+                    f"Redis protected config startup is missing {directive!r}."
+                )
+        if "--requirepass" in shell_command:
+            errors.append(
+                "Redis password must not be passed as a process argument."
+            )
+        if not re.search(
+            r'printf \'maxmemory %s\\n\' "[1-9][0-9]*(?:\\.[0-9]+)?(?:kb|mb|gb)"',
+            shell_command,
+            re.IGNORECASE,
+        ):
+            errors.append("Redis maxmemory must be explicitly bounded and non-zero.")
+    else:
+        # Backwards-compatible validation for legacy explicit argv configuration.
+        required = {
+            "--appendonly": "yes",
+            "--appendfsync": "everysec",
+            "--maxmemory-policy": "noeviction",
+        }
+        for flag, expected in required.items():
+            actual = _option(command, flag)
+            if actual != expected:
+                errors.append(f"Redis {flag} must be {expected!r}; got {actual!r}.")
 
-    maxmemory = _option(command, "--maxmemory")
-    if not maxmemory or maxmemory in {"0", "0b", "0kb", "0mb", "0gb"}:
-        errors.append("Redis maxmemory must be explicitly bounded and non-zero.")
+        maxmemory = _option(command, "--maxmemory")
+        if not maxmemory or maxmemory in {"0", "0b", "0kb", "0mb", "0gb"}:
+            errors.append("Redis maxmemory must be explicitly bounded and non-zero.")
 
-    password = _option(command, "--requirepass")
-    if not password:
-        errors.append("Redis must have a non-empty --requirepass argument.")
+        password = _option(command, "--requirepass")
+        if not password:
+            errors.append("Redis must have a non-empty --requirepass argument.")
+
+    redis_environment = redis.get("environment", {})
+    redis_password = (
+        redis_environment.get("REDIS_PASSWORD")
+        if isinstance(redis_environment, dict)
+        else None
+    )
+    if not isinstance(redis_password, str) or not redis_password.strip():
+        errors.append("Redis must receive a non-empty REDIS_PASSWORD environment value.")
 
     maintenance = services.get("aitos-storage-maintenance", {})
     environment = maintenance.get("environment", {})
