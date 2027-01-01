@@ -856,6 +856,12 @@ class EventBus(AITOSModule):
             except (AttributeError, NotImplementedError):
                 return None
             except Exception as exc:
+                error_text = str(exc).lower()
+                if "no such key" in error_text or "nogroup" in error_text:
+                    # Topics can be known before their Redis stream/group is
+                    # created. Missing optional streams must not hide pressure
+                    # on the groups that are already active.
+                    continue
                 self._last_error = str(exc)[:500]
                 logger.debug(
                     "queue pressure sample unavailable",
