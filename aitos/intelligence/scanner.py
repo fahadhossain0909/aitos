@@ -4218,57 +4218,73 @@ class OpportunityScanner(AITOSModule):
         # construction always installs the pipeline in __init__.
         financial_ml = getattr(self, "_financial_ml", None)
         scored: list[ScanCandidate] = []
-        for candidate in candidates:
-            if financial_ml is None:
-                scored.append(candidate)
-                continue
-            prediction = financial_ml.predict(
-                candidate.candidate_id, candidate.financial_ml_features
-            )
-            candidate = replace_candidate(
-                candidate,
-                meta_raw_probability=prediction.raw_probability,
-                meta_probability=prediction.calibrated_probability,
-                meta_accepted=(
-                    prediction.accepted
-                    if prediction.calibrated_probability is not None
-                    else None
-                ),
-                meta_reason=prediction.reason,
-            )
-            scored.append(candidate)
-            if prediction.calibrated_probability is not None:
-                await self._record_funnel(
-                    symbol=candidate.symbol,
-                    side=candidate.direction.value,
-                    stage="financial_ml_meta_gate",
-                    accepted=prediction.accepted,
-                    reason=prediction.reason,
-                    details={
-                        "candidate_id": candidate.candidate_id,
-                        "raw_probability": prediction.raw_probability,
-                        "calibrated_probability": prediction.calibrated_probability,
-                        "mode": prediction.mode,
-                        "enforced": financial_ml.should_block(prediction),
-                    },
+        predictions_by_id: dict[str, Any] = {}
+        if financial_ml is None:
+            scored.extend(candidates)
+        else:
+            prediction_inputs = [
+                (candidate.candidate_id, candidate.financial_ml_features)
+                for candidate in candidates
+            ]
+            predict_many = getattr(financial_ml, "predict_many", None)
+            if callable(predict_many):
+                predictions = await asyncio.to_thread(predict_many, prediction_inputs)
+            else:
+                predictions = []
+                for candidate in candidates:
+                    predictions.append(
+                        await asyncio.to_thread(
+                            financial_ml.predict,
+                            candidate.candidate_id,
+                            candidate.financial_ml_features,
+                        )
+                    )
+            if len(predictions) != len(candidates):
+                raise RuntimeError("financial-ML prediction batch length mismatch")
+            for candidate, prediction in zip(candidates, predictions):
+                predictions_by_id[candidate.candidate_id] = prediction
+                candidate = replace_candidate(
+                    candidate,
+                    meta_raw_probability=prediction.raw_probability,
+                    meta_probability=prediction.calibrated_probability,
+                    meta_accepted=(
+                        prediction.accepted
+                        if prediction.calibrated_probability is not None
+                        else None
+                    ),
+                    meta_reason=prediction.reason,
                 )
+                scored.append(candidate)
+                if prediction.calibrated_probability is not None:
+                    await self._record_funnel(
+                        symbol=candidate.symbol,
+                        side=candidate.direction.value,
+                        stage="financial_ml_meta_gate",
+                        accepted=prediction.accepted,
+                        reason=prediction.reason,
+                        details={
+                            "candidate_id": candidate.candidate_id,
+                            "raw_probability": prediction.raw_probability,
+                            "calibrated_probability": prediction.calibrated_probability,
+                            "mode": prediction.mode,
+                            "enforced": financial_ml.should_block(prediction),
+                        },
+                    )
         eligible = [
             candidate
             for candidate in scored
             if candidate.composite_score >= self._min_score_threshold
             and not (
                 financial_ml is not None
-                and financial_ml.enforce
+                and getattr(financial_ml, "enforce", False)
                 and financial_ml.should_block(
-                    financial_ml.predict(
-                        candidate.candidate_id, candidate.financial_ml_features
-                    )
+                    predictions_by_id[candidate.candidate_id]
                 )
             )
         ]
-        eligible_symbols = {candidate.symbol for candidate in eligible}
+        eligible_candidate_ids = {candidate.candidate_id for candidate in eligible}
         for candidate in scored:
-            accepted = candidate.symbol in eligible_symbols
+            accepted = candidate.candidate_id in eligible_candidate_ids
             await self._record_funnel(
                 symbol=candidate.symbol,
                 side=candidate.direction.value,
@@ -4281,7 +4297,7 @@ class OpportunityScanner(AITOSModule):
                         "financial_ml_meta_rejected"
                         if candidate.composite_score >= self._min_score_threshold
                         and financial_ml is not None
-                        and financial_ml.enforce
+                        and getattr(financial_ml, "enforce", False)
                         else "composite_score_below_threshold"
                     )
                 ),
@@ -4294,9 +4310,9 @@ class OpportunityScanner(AITOSModule):
                 },
             )
         ranked = self._ranking_hysteresis.rank(eligible, n)
-        ranked_symbols = {candidate.symbol for candidate in ranked}
+        ranked_candidate_ids = {candidate.candidate_id for candidate in ranked}
         for candidate in eligible:
-            accepted = candidate.symbol in ranked_symbols
+            accepted = candidate.candidate_id in ranked_candidate_ids
             if not accepted and financial_ml is not None:
                 await asyncio.to_thread(
                     financial_ml.reject_candidate,
@@ -4324,8 +4340,8 @@ class OpportunityScanner(AITOSModule):
         for candidate in scored:
             if (
                 financial_ml is not None
-                and candidate.symbol not in ranked_symbols
-                and candidate not in eligible
+                and candidate.candidate_id not in ranked_candidate_ids
+                and candidate.candidate_id not in eligible_candidate_ids
             ):
                 await asyncio.to_thread(
                     financial_ml.reject_candidate,

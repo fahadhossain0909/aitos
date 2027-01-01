@@ -1305,12 +1305,17 @@ class FinancialMLPipeline:
             self._artifact_version = artifact_id
             return True
 
-    def predict(
-        self, candidate_id: str, features: Mapping[str, float]
-    ) -> FinancialMLPrediction:
+    def predict_many(
+        self, candidates: list[tuple[str, Mapping[str, float]]]
+    ) -> tuple[FinancialMLPrediction, ...]:
+        if not candidates:
+            return ()
         if self.mode == "disabled":
-            return FinancialMLPrediction(
-                candidate_id, None, None, True, self.mode, "disabled"
+            return tuple(
+                FinancialMLPrediction(
+                    candidate_id, None, None, True, self.mode, "disabled"
+                )
+                for candidate_id, _ in candidates
             )
         with self._lock:
             active = self._conn.execute(
@@ -1323,23 +1328,54 @@ class FinancialMLPipeline:
             model = self._models.get("meta")
             calibrator = self._calibrators.get("platt")
             if model is None or calibrator is None:
-                return FinancialMLPrediction(
-                    candidate_id, None, None, False, self.mode, "no_oos_approved_model"
+                return tuple(
+                    FinancialMLPrediction(
+                        candidate_id,
+                        None,
+                        None,
+                        False,
+                        self.mode,
+                        "no_oos_approved_model",
+                    )
+                    for candidate_id, _ in candidates
                 )
-            vector = [
-                [_finite(features.get(name, 0.0), name) for name in self.FEATURE_NAMES]
+            vectors = [
+                [
+                    _finite(features.get(name, 0.0), name)
+                    for name in self.FEATURE_NAMES
+                ]
+                for _, features in candidates
             ]
-            raw = model.predict_probability(vector)[0]
-            calibrated = calibrator.predict_probability([[self._logit(raw)]])[0]
-            accepted = calibrated >= self.acceptance_threshold
-            reason = (
-                "meta_acceptance_threshold_met"
-                if accepted
-                else "meta_probability_below_threshold"
+            raw_probabilities = model.predict_probability(vectors)
+            calibrated_probabilities = calibrator.predict_probability(
+                [[self._logit(raw)] for raw in raw_probabilities]
             )
-            return FinancialMLPrediction(
-                candidate_id, raw, calibrated, accepted, self.mode, reason
-            )
+            predictions = []
+            for (candidate_id, _), raw, calibrated in zip(
+                candidates, raw_probabilities, calibrated_probabilities
+            ):
+                accepted = calibrated >= self.acceptance_threshold
+                reason = (
+                    "meta_acceptance_threshold_met"
+                    if accepted
+                    else "meta_probability_below_threshold"
+                )
+                predictions.append(
+                    FinancialMLPrediction(
+                        candidate_id,
+                        raw,
+                        calibrated,
+                        accepted,
+                        self.mode,
+                        reason,
+                    )
+                )
+            return tuple(predictions)
+
+    def predict(
+        self, candidate_id: str, features: Mapping[str, float]
+    ) -> FinancialMLPrediction:
+        return self.predict_many([(candidate_id, features)])[0]
 
     def should_block(self, prediction: FinancialMLPrediction) -> bool:
         # Enforce is opt-in and requires an active artifact that passed OOS

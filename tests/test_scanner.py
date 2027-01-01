@@ -329,6 +329,98 @@ async def test_rank_filters_below_threshold(event_bus):
 
 
 @pytest.mark.asyncio
+async def test_rank_batches_financial_ml_off_event_loop_and_keeps_side_identity(event_bus):
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+        min_score_threshold=0.0,
+        top_n=5,
+    )
+    await scanner.initialize({})
+    original_pipeline = scanner._financial_ml
+    candidate = await scanner.scan_symbol("BTCUSDT")
+    assert candidate is not None
+    long_candidate = replace(
+        candidate, candidate_id="long-candidate", direction=TradeSide.LONG
+    )
+    short_candidate = replace(
+        candidate, candidate_id="short-candidate", direction=TradeSide.SHORT
+    )
+    main_thread_id = threading.get_ident()
+    heartbeat_ticks = []
+
+    class FakeFinancialML:
+        mode = "shadow"
+        enforce = True
+
+        def __init__(self):
+            self.calls = 0
+            self.thread_id = None
+
+        def predict_many(self, inputs):
+            self.calls += 1
+            self.thread_id = threading.get_ident()
+            time.sleep(0.05)
+            return tuple(
+                SimpleNamespace(
+                    raw_probability=0.8 if candidate_id == "long-candidate" else 0.2,
+                    calibrated_probability=(
+                        0.8 if candidate_id == "long-candidate" else 0.2
+                    ),
+                    accepted=candidate_id == "long-candidate",
+                    reason=(
+                        "meta_acceptance_threshold_met"
+                        if candidate_id == "long-candidate"
+                        else "meta_probability_below_threshold"
+                    ),
+                    mode=self.mode,
+                )
+                for candidate_id, _ in inputs
+            )
+
+        @staticmethod
+        def should_block(prediction):
+            return not prediction.accepted
+
+        @staticmethod
+        def reject_candidate(*_args, **_kwargs):
+            return None
+
+        @staticmethod
+        def close():
+            return None
+
+    fake_financial_ml = FakeFinancialML()
+    scanner._financial_ml = fake_financial_ml
+
+    async def heartbeat():
+        for _ in range(5):
+            await asyncio.sleep(0.01)
+            heartbeat_ticks.append(True)
+
+    heartbeat_task = asyncio.create_task(heartbeat())
+    ranked = await scanner.rank([long_candidate, short_candidate])
+    await heartbeat_task
+
+    assert fake_financial_ml.calls == 1
+    assert fake_financial_ml.thread_id != main_thread_id
+    assert len(heartbeat_ticks) == 5
+    assert [item.candidate_id for item in ranked] == ["long-candidate"]
+
+    funnel = scanner._directional_funnel.snapshot()
+    by_side = funnel["stages"]["scanner_score_gate"]["by_symbol"]["BTCUSDT"][
+        "by_side"
+    ]
+    assert by_side["LONG"]["accepted"] == 1
+    assert by_side["SHORT"]["rejected"] == 1
+
+    scanner._financial_ml = original_pipeline
+    await scanner.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_to_opportunity_places_atr_based_sl_and_r_multiple_tps(event_bus):
     exchange = FakeScannerExchange()
     scanner = OpportunityScanner(

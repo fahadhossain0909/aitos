@@ -522,3 +522,18 @@ def test_batch_ingestion_commits_ordered_events_and_markouts_atomically(tmp_path
     assert state["event_count"] == 2
     assert state["close"] == pytest.approx(10.1)
     pipeline.close()
+
+
+def test_predict_many_matches_single_prediction_without_approved_model(tmp_path):
+    pipeline = FinancialMLPipeline(tmp_path / "financial-ml-batch.sqlite3")
+    features = _features(0.5)
+
+    predictions = pipeline.predict_many(
+        [("candidate-a", features), ("candidate-b", features)]
+    )
+
+    assert len(predictions) == 2
+    assert predictions[0] == pipeline.predict("candidate-a", features)
+    assert predictions[1] == pipeline.predict("candidate-b", features)
+    assert all(item.reason == "no_oos_approved_model" for item in predictions)
+    pipeline.close()
