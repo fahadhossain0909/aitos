@@ -75,10 +75,11 @@ def _persistence_worker_configuration(cpu_worker_budget: int) -> tuple[int, int]
     budget = max(1, int(cpu_worker_budget))
     # Durable inbox/projection is network-I/O bound. Allow one extra I/O
     # worker on larger hosts, but keep each subscription within the public
-    # EventBus max_in_flight contract (1..32). The global Redis consumer
-    # semaphore independently caps aggregate concurrency across subscriptions.
+    # Keep the durable subscription below the process-wide Redis consumer
+    # concurrency budget while allowing enough in-flight work to amortize
+    # durable batch writes on the six-vCPU staging profile.
     workers = min(4, budget + 1 if budget >= 3 else budget)
-    return workers, min(32, max(16, workers * 16))
+    return workers, min(48, max(16, workers * 16))
 
 
 class DataIngestionService(_LegacyDataIngestionService):

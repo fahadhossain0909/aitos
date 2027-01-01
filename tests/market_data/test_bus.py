@@ -66,6 +66,7 @@ async def test_market_bus_forwards_recovery_and_consumer_priority():
         live_only=True,
         recover_pending=True,
         concurrency_class="critical",
+        max_in_flight=48,
     )
 
     assert event_bus.call == (
@@ -75,6 +76,7 @@ async def test_market_bus_forwards_recovery_and_consumer_priority():
             "start_id": "$",
             "recover_pending": True,
             "concurrency_class": "critical",
+            "max_in_flight": 48,
         },
     )
 
