@@ -551,7 +551,9 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                                         )
                                         if scoped:
                                             occurrence = int(stored_occurrence)
-                                            if fingerprint != _clickhouse_fixed_string(stored_fingerprint):
+                                            if fingerprint != _clickhouse_fixed_string(
+                                                stored_fingerprint
+                                            ):
                                                 raise RuntimeError(
                                                     "scoped ClickHouse source fingerprint mismatch"
                                                 )
@@ -566,7 +568,12 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                                             expected_hash = _scoped_payload_hash(
                                                 item["payload"], scope
                                             )
-                                            if expected_hash != _clickhouse_fixed_string(stored_payload_hash):
+                                            if (
+                                                expected_hash
+                                                != _clickhouse_fixed_string(
+                                                    stored_payload_hash
+                                                )
+                                            ):
                                                 raise RuntimeError(
                                                     "scoped ClickHouse canonical payload hash mismatch"
                                                 )
