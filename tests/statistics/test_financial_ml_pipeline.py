@@ -447,3 +447,45 @@ def test_live_trade_event_ids_make_event_bar_ingestion_idempotent(tmp_path):
     }
     assert pipeline.snapshot()["event_bars"] == 3
     pipeline.close()
+
+
+def test_out_of_order_market_event_is_preserved_without_poisoning_consumer(tmp_path):
+    pipeline = FinancialMLPipeline(
+        tmp_path / "financial-ml.sqlite3",
+        volume_bar_threshold=100,
+        dollar_bar_threshold=1_000,
+        imbalance_bar_threshold=100,
+    )
+    first = MarketEvent(
+        "2026-01-01T00:00:00+00:00", 10.0, 1.0, 1.0, event_id="BTCUSDT:100"
+    )
+    newest = MarketEvent(
+        "2026-01-01T00:00:02+00:00", 10.2, 1.0, 1.0, event_id="BTCUSDT:102"
+    )
+    late = MarketEvent(
+        "2026-01-01T00:00:01+00:00", 10.1, 1.0, 1.0, event_id="BTCUSDT:101"
+    )
+
+    pipeline.ingest_market_event("BTCUSDT", first)
+    pipeline.ingest_market_event("BTCUSDT", newest)
+    assert pipeline.ingest_market_event("BTCUSDT", late) == {
+        "volume": 0,
+        "dollar": 0,
+        "imbalance": 0,
+    }
+    assert pipeline.ingest_market_event("BTCUSDT", late) == {
+        "volume": 0,
+        "dollar": 0,
+        "imbalance": 0,
+    }
+
+    snapshot = pipeline.snapshot()
+    assert snapshot["late_market_events"] == 1
+    assert snapshot["processed_market_events"] == 3
+    late_row = pipeline._conn.execute(
+        "SELECT event_json FROM financial_ml_late_market_events "
+        "WHERE symbol='BTCUSDT' AND event_id='BTCUSDT:101'"
+    ).fetchone()
+    assert late_row is not None
+    assert '"price":10.1' in late_row["event_json"]
+    pipeline.close()

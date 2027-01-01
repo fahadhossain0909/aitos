@@ -261,6 +261,20 @@ class FinancialMLPipeline:
             CREATE TRIGGER IF NOT EXISTS financial_ml_processed_events_no_delete
             BEFORE DELETE ON financial_ml_processed_events
             BEGIN SELECT RAISE(ABORT, 'processed market events are append-only'); END;
+            CREATE TABLE IF NOT EXISTS financial_ml_late_market_events (
+                symbol TEXT NOT NULL,
+                event_id TEXT NOT NULL,
+                event_timestamp TEXT NOT NULL,
+                recorded_at TEXT NOT NULL,
+                event_json TEXT NOT NULL,
+                PRIMARY KEY(symbol,event_id)
+            );
+            CREATE TRIGGER IF NOT EXISTS financial_ml_late_market_events_no_update
+            BEFORE UPDATE ON financial_ml_late_market_events
+            BEGIN SELECT RAISE(ABORT, 'late market events are append-only'); END;
+            CREATE TRIGGER IF NOT EXISTS financial_ml_late_market_events_no_delete
+            BEFORE DELETE ON financial_ml_late_market_events
+            BEGIN SELECT RAISE(ABORT, 'late market events are append-only'); END;
             CREATE TABLE IF NOT EXISTS financial_ml_event_bar_state (
                 symbol TEXT NOT NULL,
                 bar_type TEXT NOT NULL,
@@ -404,6 +418,44 @@ class FinancialMLPipeline:
                     if duplicate is not None:
                         self._conn.execute("COMMIT")
                         return {"volume": 0, "dollar": 0, "imbalance": 0}
+                # Different exchange connections and reconnect overlap can
+                # deliver a late event after a newer event for the same symbol.
+                # Do not retry/DLQ this valid market observation forever and do
+                # not corrupt the append-only bar tail: preserve it separately,
+                # mark it consumed idempotently, and leave the current bars intact.
+                current_states = self._conn.execute(
+                    "SELECT end_at FROM financial_ml_event_bar_state WHERE symbol=?",
+                    (key,),
+                ).fetchall()
+                if any(event.timestamp < row["end_at"] for row in current_states):
+                    late_event_id = (
+                        str(event.event_id)
+                        if event.event_id is not None
+                        else (
+                            f"{event.timestamp}|{event.price:.12g}|"
+                            f"{event.volume:.12g}|{event.signed_volume:.12g}"
+                        )
+                    )
+                    self._conn.execute(
+                        """INSERT OR IGNORE INTO financial_ml_late_market_events
+                        (symbol,event_id,event_timestamp,recorded_at,event_json)
+                        VALUES (?,?,?,?,?)""",
+                        (
+                            key,
+                            late_event_id,
+                            event.timestamp,
+                            datetime.now(timezone.utc).isoformat(),
+                            json.dumps(asdict(event), sort_keys=True, separators=(",", ":")),
+                        ),
+                    )
+                    self._conn.execute(
+                        """INSERT OR IGNORE INTO financial_ml_processed_events
+                        (symbol,event_id,processed_at) VALUES (?,?,?)""",
+                        (key, late_event_id, event.timestamp),
+                    )
+                    self._conn.execute("COMMIT")
+                    return {"volume": 0, "dollar": 0, "imbalance": 0}
+
                 for bar_type, threshold, increment in specs:
                     row = self._conn.execute(
                         """SELECT * FROM financial_ml_event_bar_state
@@ -1273,6 +1325,11 @@ class FinancialMLPipeline:
                     "SELECT COUNT(*) FROM financial_ml_event_bar_state"
                 ).fetchone()[0]
             )
+            late_market_events = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) FROM financial_ml_late_market_events"
+                ).fetchone()[0]
+            )
         return {
             "mode": self.mode,
             "enforce": self.enforce,
@@ -1280,6 +1337,7 @@ class FinancialMLPipeline:
             "event_bars": bars,
             "processed_market_events": processed_events,
             "open_event_bar_states": open_bar_states,
+            "late_market_events": late_market_events,
             "active_oos_approved_artifacts": active,
             "artifact_version": self._artifact_version,
         }
