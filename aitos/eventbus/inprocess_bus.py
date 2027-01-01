@@ -180,10 +180,14 @@ class InProcessBus(AITOSModule):
         recover_pending: bool = False,
         concurrency_class: str = "default",
         single_active_group: bool = False,
+        serialize_handlers: bool | None = None,
     ) -> InProcessSubscription:
         if concurrency_class not in {"default", "critical"}:
             raise ValueError("concurrency_class must be 'default' or 'critical'")
-        if single_active_group:
+        should_serialize = (
+            single_active_group if serialize_handlers is None else serialize_handlers
+        )
+        if should_serialize:
             semaphore = self._group_handler_semaphores.setdefault(
                 group, asyncio.Semaphore(1)
             )
@@ -199,9 +203,9 @@ class InProcessBus(AITOSModule):
             isinstance(max_in_flight, bool)
             or not isinstance(max_in_flight, int)
             or max_in_flight < 1
-            or max_in_flight > 32
+            or max_in_flight > 64
         ):
-            raise ValueError("max_in_flight must be between 1 and 32")
+            raise ValueError("max_in_flight must be between 1 and 64")
         if start_id not in {"0", "$"}:
             raise ValueError("InProcessBus supports start_id='0' or '$' only")
         queue: asyncio.Queue[Event] = asyncio.Queue(maxsize=self._queue_limit)

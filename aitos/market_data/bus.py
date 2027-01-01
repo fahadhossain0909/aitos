@@ -702,6 +702,7 @@ class MarketDataBus:
         recover_pending: bool = False,
         concurrency_class: str = "default",
         single_active_group: bool = False,
+        serialize_handlers: bool | None = None,
     ) -> SubscriptionProtocol:
         if concurrency_class not in {"default", "critical"}:
             raise ValueError("concurrency_class must be 'default' or 'critical'")
@@ -787,4 +788,6 @@ class MarketDataBus:
             subscribe_kwargs["concurrency_class"] = concurrency_class
         if single_active_group:
             subscribe_kwargs["single_active_group"] = True
+        if serialize_handlers is not None:
+            subscribe_kwargs["serialize_handlers"] = serialize_handlers
         return await self._event_bus.subscribe(channel, _handle, **subscribe_kwargs)
