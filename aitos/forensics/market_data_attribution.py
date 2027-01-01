@@ -59,6 +59,7 @@ def install_eventbus_attribution(eventbus_cls: type[Any]) -> None:
         live_only: bool | None = None,
         concurrency_class: str = "default",
         single_active_group: bool = False,
+        serialize_handlers: bool | None = None,
     ) -> Any:
         @wraps(handler)
         async def observed_handler(event: Any) -> Any:
@@ -87,6 +88,7 @@ def install_eventbus_attribution(eventbus_cls: type[Any]) -> None:
             live_only=live_only,
             concurrency_class=concurrency_class,
             single_active_group=single_active_group,
+            serialize_handlers=serialize_handlers,
         )
 
     async def health_wrapper(self: Any):
