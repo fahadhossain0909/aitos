@@ -542,3 +542,38 @@ async def test_idle_consumer_pruning_only_removes_old_records_without_pending_en
         ("stream:market.trade", "market-persistence", "stale-idle")
     ]
     assert bus._stale_consumer_records_pruned == 1
+
+
+
+@pytest.mark.asyncio
+async def test_queue_pressure_snapshot_skips_streams_not_created_yet():
+    class PartiallyInitializedRedis(PendingRedis):
+        async def xinfo_groups(self, stream):
+            if "market.trade" in stream:
+                raise RuntimeError("no such key")
+            return [
+                {
+                    "name": "book-cache",
+                    "lag": 0,
+                    "last-delivered-id": "0-0",
+                }
+            ]
+
+        async def xpending(self, stream, group):
+            return {"pending": 0}
+
+    bus = EventBus(PartiallyInitializedRedis())
+    bus._known_topics.update(
+        {"market.trade.BTCUSDT", "market.book.delta.BTCUSDT"}
+    )
+    bus._subscriptions = [
+        SimpleNamespace(topic_pattern="market.trade.*", group="scanner"),
+        SimpleNamespace(topic_pattern="market.book.*", group="book-cache"),
+    ]
+
+    pressure = await bus.queue_pressure_snapshot()
+
+    assert pressure is not None
+    assert pressure["groups_observed"] == 1
+    assert pressure["unread_count"] == 0
+    assert pressure["pending_count"] == 0
