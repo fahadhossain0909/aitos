@@ -746,18 +746,26 @@ class OpportunityScanner(AITOSModule):
         self._financial_ml_batch_queue_wait_ms: deque[float] = deque(maxlen=2048)
         self._financial_ml_events_processed = 0
         self._financial_ml_event_errors = 0
-        # Decision diagnostics are durable secondary work, not synchronous
-        # scanner-stage dependencies. A separate ordered queue prevents a
-        # slow SQLite ledger from serializing feature calculation.
-        self._funnel_queue: asyncio.Queue[tuple[dict[str, Any], float]] = asyncio.Queue(
-            maxsize=4096
-        )
+        # Batch SQLite decision attribution and secondary funnel projection
+        # while preserving durable completion before a scanner gate returns.
+        self._funnel_queue: asyncio.Queue[
+            tuple[dict[str, Any], float, asyncio.Future[None]]
+        ] = asyncio.Queue(maxsize=4096)
         self._funnel_worker_task: asyncio.Task | None = None
+        self._funnel_batch_size = 32
+        self._funnel_batch_window_seconds = 0.01
         self._funnel_enqueued = 0
         self._funnel_persisted = 0
         self._funnel_errors = 0
+        self._decision_attribution_errors = 0
+        self._funnel_batch_count = 0
         self._funnel_queue_wait_ms: deque[float] = deque(maxlen=2048)
         self._funnel_processing_ms: deque[float] = deque(maxlen=2048)
+        self._decision_attribution_wait_ms: deque[float] = deque(maxlen=2048)
+        self._decision_ledger_processing_ms: deque[float] = deque(maxlen=2048)
+        self._funnel_store_processing_ms: deque[float] = deque(maxlen=2048)
+        self._funnel_batch_sizes: deque[int] = deque(maxlen=2048)
+        self._funnel_batch_processing_ms: deque[float] = deque(maxlen=2048)
 
     def apply_tuning_settings(self, settings: TuningSettings) -> None:
         """Apply runtime-safe scanner budgets; universe changes require restart."""
@@ -1484,7 +1492,7 @@ class OpportunityScanner(AITOSModule):
                 )
 
     def _persist_decision_attribution(self, event: dict[str, Any]) -> None:
-        """Write the authoritative decision ledger record before the scan returns."""
+        """Write one durable decision ledger record for pre-worker fallback."""
         if not event.get("symbol") or not event.get("stage"):
             return
         details = dict(event.get("details") or {})
@@ -1512,68 +1520,167 @@ class OpportunityScanner(AITOSModule):
             candidate_id=str(candidate_id) if candidate_id else None,
         )
 
+    def _persist_decision_attributions(self, events: list[dict[str, Any]]) -> None:
+        """Append a group of gate decisions in one durable SQLite transaction."""
+        decisions = []
+        for event in events:
+            if not event.get("symbol") or not event.get("stage"):
+                continue
+            details = dict(event.get("details") or {})
+            trace_id = str(details.get("trace_id") or "")
+            candidate_id = details.get("candidate_id")
+            attribution_id = str(
+                candidate_id or trace_id or f"scan:{event['symbol']}:{time.time_ns()}"
+            )
+            decisions.append(
+                {
+                    "decision_id": (
+                        f"{attribution_id}:{event.get('symbol')}:"
+                        f"{event.get('side', 'UNKNOWN')}:{event['stage']}:"
+                        f"{time.time_ns()}"
+                    ),
+                    "entity_id": attribution_id,
+                    "symbol": str(event["symbol"]),
+                    "side": str(event.get("side") or "UNKNOWN"),
+                    "decision_type": "GATE",
+                    "accepted": bool(event.get("accepted", False)),
+                    "reason": str(event.get("reason") or event["stage"]),
+                    "payload": {
+                        "stage": str(event["stage"]),
+                        "details": details,
+                        "candidate_id": candidate_id,
+                    },
+                    "candidate_id": str(candidate_id) if candidate_id else None,
+                }
+            )
+        if decisions:
+            self._decision_outcome_ledger.record_decisions(decisions)
+
     def _persist_funnel_event(self, event: dict[str, Any]) -> None:
-        """Persist optional directional diagnostics outside the decision path."""
-        self._directional_funnel.record(**event)
+        """Persist one optional directional diagnostic for pre-worker fallback."""
+        self._persist_funnel_events([event])
+
+    def _persist_funnel_events(self, events: list[dict[str, Any]]) -> None:
+        """Append optional directional diagnostics in one bounded transaction."""
+        record_many = getattr(self._directional_funnel, "record_many", None)
+        if callable(record_many):
+            record_many(events)
+            return
+        for event in events:
+            self._directional_funnel.record(**event)
 
     async def _run_funnel_persistence(self) -> None:
-        """Serialize SQLite diagnostics away from scanner decision execution."""
+        """Batch durable decision attribution and secondary funnel SQLite writes."""
         while True:
-            event, enqueued_at = await self._funnel_queue.get()
-            loop = asyncio.get_running_loop()
-            started = time.perf_counter()
-            self._funnel_queue_wait_ms.append(
-                max(0.0, loop.time() - enqueued_at) * 1000.0
-            )
+            first = await self._funnel_queue.get()
+            batch = [first]
             try:
-                await asyncio.to_thread(self._persist_funnel_event, event)
-                self._funnel_persisted += 1
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + self._funnel_batch_window_seconds
+                while len(batch) < self._funnel_batch_size:
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        break
+                    try:
+                        item = await asyncio.wait_for(
+                            self._funnel_queue.get(), timeout=remaining
+                        )
+                    except asyncio.TimeoutError:
+                        break
+                    batch.append(item)
+
+                events = [item[0] for item in batch]
+                for _, enqueued_at, _ in batch:
+                    self._funnel_queue_wait_ms.append(
+                        max(0.0, loop.time() - enqueued_at) * 1000.0
+                    )
+
+                ledger_started = time.perf_counter()
+                try:
+                    await asyncio.to_thread(self._persist_decision_attributions, events)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    self._decision_attribution_errors += len(events)
+                    logger.exception(
+                        "scanner decision attribution batch persistence failed",
+                        extra={
+                            "aitos_extra": {
+                                "batch_size": len(events),
+                                "queue_depth": self._funnel_queue.qsize(),
+                                "error_count": self._decision_attribution_errors,
+                            }
+                        },
+                    )
+                finally:
+                    ledger_ms = max(0.0, time.perf_counter() - ledger_started) * 1000.0
+                    self._decision_ledger_processing_ms.append(ledger_ms)
+
+                # The authoritative decision ledger has completed (or recorded
+                # an error) before callers are released. The optional funnel
+                # projection remains asynchronous relative to scanner gates.
+                for _, _, future in batch:
+                    if not future.done():
+                        future.set_result(None)
+
+                funnel_started = time.perf_counter()
+                try:
+                    await asyncio.to_thread(self._persist_funnel_events, events)
+                    self._funnel_persisted += len(events)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    self._funnel_errors += len(events)
+                    logger.exception(
+                        "scanner funnel batch persistence failed",
+                        extra={
+                            "aitos_extra": {
+                                "batch_size": len(events),
+                                "queue_depth": self._funnel_queue.qsize(),
+                                "error_count": self._funnel_errors,
+                            }
+                        },
+                    )
+                finally:
+                    funnel_ms = max(0.0, time.perf_counter() - funnel_started) * 1000.0
+                    self._funnel_store_processing_ms.append(funnel_ms)
+                    self._funnel_processing_ms.append(funnel_ms / max(1, len(events)))
+                    self._funnel_batch_processing_ms.append(ledger_ms + funnel_ms)
+                    self._funnel_batch_sizes.append(len(events))
+                    self._funnel_batch_count += 1
             except asyncio.CancelledError:
+                for _, _, future in batch:
+                    if not future.done():
+                        future.set_exception(
+                            RuntimeError("scanner funnel persistence worker stopped")
+                        )
                 raise
-            except Exception:
-                self._funnel_errors += 1
-                logger.exception(
-                    "scanner funnel/decision attribution persistence failed",
-                    extra={
-                        "aitos_extra": {
-                            "symbol": event.get("symbol"),
-                            "stage": event.get("stage"),
-                            "queue_depth": self._funnel_queue.qsize(),
-                            "error_count": self._funnel_errors,
-                        }
-                    },
-                )
             finally:
-                self._funnel_processing_ms.append(
-                    max(0.0, time.perf_counter() - started) * 1000.0
-                )
-                self._funnel_queue.task_done()
+                for _ in batch:
+                    self._funnel_queue.task_done()
 
     async def _record_funnel(self, **event: Any) -> None:
-        """Queue secondary diagnostics without awaiting SQLite in the scan path."""
+        """Queue batched diagnostics and await durable decision-ledger completion."""
         trace_id = _ACTIVE_SCAN_TRACE_ID.get()
         if trace_id:
             details = dict(event.get("details") or {})
             details.setdefault("trace_id", trace_id)
             event["details"] = details
-        # The decision-outcome ledger is authoritative and remains durable
-        # before this method returns. Only the optional funnel projection is
-        # moved to the asynchronous diagnostics worker.
-        try:
-            await asyncio.to_thread(self._persist_decision_attribution, event)
-        except Exception:
-            logger.exception(
-                "scanner decision attribution persistence failed",
-                extra={
-                    "aitos_extra": {
-                        "symbol": event.get("symbol"),
-                        "stage": event.get("stage"),
-                    }
-                },
-            )
         worker = getattr(self, "_funnel_worker_task", None)
         queue = getattr(self, "_funnel_queue", None)
-        if worker is None or queue is None:
+        if worker is None or worker.done() or queue is None:
+            try:
+                await asyncio.to_thread(self._persist_decision_attribution, event)
+            except Exception:
+                logger.exception(
+                    "scanner decision attribution persistence failed",
+                    extra={
+                        "aitos_extra": {
+                            "symbol": event.get("symbol"),
+                            "stage": event.get("stage"),
+                        }
+                    },
+                )
             try:
                 await asyncio.to_thread(self._persist_funnel_event, event)
             except Exception:
@@ -1587,8 +1694,18 @@ class OpportunityScanner(AITOSModule):
                     },
                 )
             return
-        await queue.put((dict(event), asyncio.get_running_loop().time()))
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[None] = loop.create_future()
+        wait_started = time.perf_counter()
+        await queue.put((dict(event), loop.time(), future))
         self._funnel_enqueued += 1
+        try:
+            await future
+        finally:
+            self._decision_attribution_wait_ms.append(
+                max(0.0, time.perf_counter() - wait_started) * 1000.0
+            )
 
     def background_work_snapshot(self) -> dict[str, Any]:
         """Expose durable research-consumer state and diagnostic queue pressure."""
@@ -1622,7 +1739,22 @@ class OpportunityScanner(AITOSModule):
                 "enqueued": self._funnel_enqueued,
                 "persisted": self._funnel_persisted,
                 "errors": self._funnel_errors,
+                "decision_attribution_errors": self._decision_attribution_errors,
+                "batch_count": self._funnel_batch_count,
+                "batch_size": self._scan_latency_summary(self._funnel_batch_sizes),
                 "queue_wait": self._scan_latency_summary(self._funnel_queue_wait_ms),
+                "decision_attribution_wait": self._scan_latency_summary(
+                    self._decision_attribution_wait_ms
+                ),
+                "decision_ledger_processing": self._scan_latency_summary(
+                    self._decision_ledger_processing_ms
+                ),
+                "funnel_store_processing": self._scan_latency_summary(
+                    self._funnel_store_processing_ms
+                ),
+                "batch_processing": self._scan_latency_summary(
+                    self._funnel_batch_processing_ms
+                ),
                 "processing": self._scan_latency_summary(self._funnel_processing_ms),
             },
         }
