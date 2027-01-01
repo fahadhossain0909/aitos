@@ -216,15 +216,30 @@ class UniverseMarketContext:
             # contracts. Keep a time-bounded 1 Hz sample so maxlen=360 spans
             # six minutes instead of only a few seconds, preserving a real
             # five-minute baseline for the whole 600-symbol universe.
-            if (
+            sampled = (
                 not history
-                or timestamp - history[-1][0] >= PRICE_HISTORY_SAMPLE_INTERVAL_SECONDS
-            ):
+                or timestamp - history[-1][0]
+                >= PRICE_HISTORY_SAMPLE_INTERVAL_SECONDS
+            )
+            if sampled:
                 history.append((timestamp, price))
-            cutoff = timestamp - 300.0
-            while len(history) > 2 and history[0][0] < cutoff:
-                history.popleft()
-            row.update(self._short_term_features(history, timestamp, price))
+                cutoff = timestamp - 300.0
+                while len(history) > 2 and history[0][0] < cutoff:
+                    history.popleft()
+                row.update(self._short_term_features(history, timestamp, price))
+            else:
+                # The universe is reranked on a slower cadence than ticker
+                # delivery. Reuse the last 1 Hz feature sample instead of
+                # rescanning up to 360 history points for every sub-second tick.
+                previous = self._memory.get(symbol)
+                if previous is not None:
+                    for feature in (
+                        "momentum_1m_pct",
+                        "momentum_5m_pct",
+                        "range_1m_pct",
+                        "range_5m_pct",
+                    ):
+                        row[feature] = previous.get(feature, 0.0)
             self._memory[symbol] = row
             self._memory.move_to_end(symbol)
             while len(self._memory) > self.max_symbols:

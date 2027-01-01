@@ -287,3 +287,32 @@ def test_high_frequency_tickers_retain_a_real_five_minute_baseline():
     assert row["momentum_5m_pct"] == pytest.approx(10.0)
     assert row["range_5m_pct"] > 9.0
     assert service.health_snapshot()["short_term_5m_ready_symbols"] == 1
+
+
+def test_short_term_features_are_recomputed_only_at_one_hertz(monkeypatch):
+    service = UniverseMarketContext()
+    original = service._short_term_features
+    calls = 0
+
+    def counted(*args):
+        nonlocal calls
+        calls += 1
+        return original(*args)
+
+    monkeypatch.setattr(service, "_short_term_features", counted)
+    for index in range(10):
+        service._apply_ticker_rows(
+            [
+                (
+                    "FASTUSDT",
+                    {
+                        "timestamp": 1_000.0 + index * 0.1,
+                        "last_price": 100.0 + index * 0.01,
+                    },
+                )
+            ]
+        )
+
+    assert calls == 1
+    assert len(service._price_history["FASTUSDT"]) == 1
+    assert "momentum_1m_pct" in service._memory["FASTUSDT"]
