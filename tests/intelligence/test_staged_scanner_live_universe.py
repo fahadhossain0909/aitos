@@ -326,7 +326,7 @@ async def test_btc_reference_does_not_reserve_a_dynamic_top50_slot():
     assert top50[0] == "S0"
     assert len(top50) == 50
     assert "S49" in top50
-    assert "S48" not in top50
+    assert "S50" not in top50
     assert scanner._reference_symbol == "BTCUSDT"
     assert scanner._last_universe_ranked_top25_symbols[0] == "S0"
     assert scanner._last_universe_ranked_top10_symbols[0] == "S0"
