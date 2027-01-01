@@ -734,6 +734,9 @@ class PostgresMarketDataRepository:
                 requested = list(dict.fromkeys(str(item) for item in entry_ids))
                 if not requested or any(not item for item in requested):
                     raise ValueError("entry_ids must contain non-empty Redis IDs")
+                # Lock exact deliveries in a stable order. SKIP LOCKED here
+                # turns a normal duplicate-consumer race into a false "missing
+                # batch" result, leaving the Redis entry pending for retry.
                 rows = await conn.fetch(
                     """
                     SELECT entry_id, event_id
@@ -741,15 +744,66 @@ class PostgresMarketDataRepository:
                     WHERE stream_key = $1 AND consumer_group = $2
                       AND status = 'pending' AND batch_id IS NULL
                       AND entry_id = ANY($3::text[])
-                    ORDER BY array_position($3::text[], entry_id)
-                    FOR UPDATE SKIP LOCKED
+                    ORDER BY entry_id
+                    FOR UPDATE
                     """,
                     stream_key,
                     consumer_group,
                     requested,
                 )
                 if len(rows) != len(requested):
-                    return None
+                    # Another consumer may have frozen this exact delivery set
+                    # while this worker was registering it. Reuse that durable
+                    # batch instead of treating the committed race as data loss.
+                    existing_rows = await conn.fetch(
+                        """
+                        SELECT entry_id, status, batch_id
+                        FROM aitos_market_event_inbox
+                        WHERE stream_key = $1 AND consumer_group = $2
+                          AND entry_id = ANY($3::text[])
+                        """,
+                        stream_key,
+                        consumer_group,
+                        requested,
+                    )
+                    batch_ids = {
+                        str(row["batch_id"])
+                        for row in existing_rows
+                        if row["batch_id"] is not None
+                    }
+                    if (
+                        len(existing_rows) != len(requested)
+                        or len(batch_ids) != 1
+                        or any(
+                            row["status"] not in {"batched", "projected"}
+                            or row["batch_id"] is None
+                            for row in existing_rows
+                        )
+                    ):
+                        return None
+                    existing_batch_id = next(iter(batch_ids))
+                    existing_batch = await conn.fetchrow(
+                        """
+                        SELECT expected_count
+                        FROM aitos_market_event_batches
+                        WHERE batch_id = $1
+                        """,
+                        existing_batch_id,
+                    )
+                    if existing_batch is None:
+                        raise RuntimeError(
+                            "durable inbox references a missing frozen batch"
+                        )
+                    return {
+                        "batch_id": existing_batch_id,
+                        "stream_key": stream_key,
+                        "consumer_group": consumer_group,
+                        "entry_ids": requested,
+                        "expected_count": int(existing_batch["expected_count"]),
+                        "reused": True,
+                    }
+                rows_by_id = {str(row["entry_id"]): row for row in rows}
+                rows = [rows_by_id[entry_id] for entry_id in requested]
             else:
                 rows = await conn.fetch(
                     """
