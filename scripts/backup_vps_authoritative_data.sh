@@ -46,7 +46,7 @@ require_container() {
 }
 
 backup_redis() {
-    require_container "$REDIS_CONTAINER" || return 0
+    require_container "$REDIS_CONTAINER"
     mkdir -p "${DEST}/redis"
     local tmp_rdb="/data/.aitos-backup-${STAMP}.rdb"
     log "Redis: triggering BGSAVE on copy"
@@ -79,7 +79,7 @@ backup_redis() {
 }
 
 backup_clickhouse() {
-    require_container "$CH_CONTAINER" || return 0
+    require_container "$CH_CONTAINER"
     mkdir -p "${DEST}/clickhouse"
     local backup_id="aitos_${STAMP}"
     local ch_user="${CLICKHOUSE_USER:-default}"
@@ -103,7 +103,7 @@ backup_clickhouse() {
 }
 
 backup_postgres() {
-    require_container "$PG_CONTAINER" || return 0
+    require_container "$PG_CONTAINER"
     mkdir -p "${DEST}/postgres"
     local pg_user="${POSTGRES_USER:-aitos_oms}"
     local pg_db="${POSTGRES_DB:-aitos_oms}"
@@ -121,7 +121,7 @@ backup_postgres() {
 }
 
 backup_neo4j() {
-    require_container "$NEO4J_CONTAINER" || return 0
+    require_container "$NEO4J_CONTAINER"
     mkdir -p "${DEST}/neo4j"
     log "Neo4j: file-level copy of databases/transactions/dbms"
     docker exec "$NEO4J_CONTAINER" tar -C /data -cf - databases transactions dbms \
