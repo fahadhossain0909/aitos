@@ -78,7 +78,7 @@ def _persistence_worker_configuration(cpu_worker_budget: int) -> tuple[int, int]
     # EventBus max_in_flight contract (1..32). The global Redis consumer
     # semaphore independently caps aggregate concurrency across subscriptions.
     workers = min(4, budget + 1 if budget >= 3 else budget)
-    return workers, min(32, max(16, workers * 8))
+    return workers, min(32, max(16, workers * 16))
 
 
 class DataIngestionService(_LegacyDataIngestionService):
