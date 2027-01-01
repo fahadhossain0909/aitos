@@ -74,7 +74,7 @@ logger = get_logger("aitos.intelligence.scanner")
 FINANCIAL_ML_CONSUMER_GROUP = "scanner-financial-ml-v1"
 # Bound research fan-out so the durable trade stream can keep up with the
 # selected 50-symbol universe without allowing unbounded background work.
-FINANCIAL_ML_MAX_IN_FLIGHT = 8
+FINANCIAL_ML_MAX_IN_FLIGHT = 32
 
 
 async def _measure_event_loop_lag(
