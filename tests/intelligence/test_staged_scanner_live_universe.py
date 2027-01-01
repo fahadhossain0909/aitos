@@ -392,3 +392,27 @@ async def test_btc_is_preferred_as_market_reference_and_fx_xrp_rotate_into_deep_
         "S5",
         "S6",
     }
+
+
+@pytest.mark.asyncio
+async def test_staged_deep_scans_run_concurrently_within_scanner_budget():
+    scanner = Scanner()
+    scanner._scan_semaphore = asyncio.Semaphore(2)
+    active = 0
+    maximum_active = 0
+
+    async def scan_symbol(symbol, reference_klines):
+        nonlocal active, maximum_active
+        active += 1
+        maximum_active = max(maximum_active, active)
+        await asyncio.sleep(0.02)
+        active -= 1
+        return SimpleNamespace(symbol=symbol, composite_score=1.0)
+
+    scanner.scan_symbol = scan_symbol
+    await install_staged_scan(scanner)
+
+    await scanner.scan_all()
+
+    assert maximum_active == 2
+    assert active == 0

@@ -135,6 +135,52 @@ def _select_deep_symbols(scanner: Any, ranked_top10: list[str]) -> list[str]:
     return selected[:TOP_2]
 
 
+async def _scan_deep_symbols(
+    scanner: Any,
+    symbols: list[str],
+    reference_klines: list[Any] | None,
+    *,
+    failure_message: str,
+) -> list[Any]:
+    """Run independent deep scans concurrently within the scanner's CPU budget.
+
+    The staged path previously awaited each selected symbol serially and
+    bypassed the scanner semaphore used by the regular candidate path. Reuse
+    that semaphore and adaptive gate so two independent symbols can progress
+    in parallel without exceeding the configured expensive-analysis budget.
+    """
+
+    semaphore = getattr(scanner, "_scan_semaphore", None)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(1)
+    adaptive_gate = getattr(scanner, "_aitos_adaptive_concurrency_gate", None)
+    analysis = getattr(getattr(scanner, "_tuning", None), "analysis", None)
+    timeout = getattr(analysis, "timeout_seconds", None)
+
+    async def scan_one(symbol: str) -> Any | None:
+        async def bounded_scan() -> Any | None:
+            async with semaphore:
+                try:
+                    scan = scanner.scan_symbol(symbol, reference_klines)
+                    if timeout is not None and float(timeout) > 0:
+                        return await asyncio.wait_for(scan, timeout=float(timeout))
+                    return await scan
+                except Exception as exc:
+                    logger.error(
+                        failure_message,
+                        extra={"aitos_extra": {"symbol": symbol, "error": str(exc)}},
+                    )
+                    return None
+
+        if adaptive_gate is None:
+            return await bounded_scan()
+        async with adaptive_gate.slot():
+            return await bounded_scan()
+
+    results = await asyncio.gather(*(scan_one(symbol) for symbol in symbols))
+    return [candidate for candidate in results if candidate is not None]
+
+
 def _select_top5_cohort(
     scanner: Any, ranked_top10: list[str], deep_symbols: list[str]
 ) -> list[str]:
@@ -379,17 +425,12 @@ async def install_staged_scan(
             await on_subscription_change(top10_symbols, "TOP_10")
             await on_subscription_change(top5_symbols, "TOP_5")
             await on_subscription_change(deep, "TOP_2")
-            candidates = []
-            for symbol in deep:
-                try:
-                    candidate = await scanner.scan_symbol(symbol, reference_klines)
-                    if candidate is not None:
-                        candidates.append(candidate)
-                except Exception as exc:
-                    logger.error(
-                        "live-context candidate analysis failed",
-                        extra={"aitos_extra": {"symbol": symbol, "error": str(exc)}},
-                    )
+            candidates = await _scan_deep_symbols(
+                scanner,
+                deep,
+                reference_klines,
+                failure_message="live-context candidate analysis failed",
+            )
             candidates.sort(key=lambda item: float(item.composite_score), reverse=True)
             top2 = candidates[:TOP_2]
             await _enrich_promoted_candidates(scanner, top2)
@@ -458,17 +499,12 @@ async def install_staged_scan(
         await on_subscription_change(top5, "TOP_5")
         await on_subscription_change(deep_symbols, "TOP_2")
 
-        expensive: list[Any] = []
-        for symbol in deep_symbols:
-            try:
-                candidate = await scanner.scan_symbol(symbol, reference_klines)
-                if candidate is not None:
-                    expensive.append(candidate)
-            except Exception as exc:
-                logger.error(
-                    "staged expensive scan failed",
-                    extra={"aitos_extra": {"symbol": symbol, "error": str(exc)}},
-                )
+        expensive = await _scan_deep_symbols(
+            scanner,
+            deep_symbols,
+            reference_klines,
+            failure_message="staged expensive scan failed",
+        )
 
         expensive.sort(key=lambda candidate: candidate.composite_score, reverse=True)
         top2 = expensive[:TOP_2]
