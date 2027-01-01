@@ -1241,7 +1241,10 @@ class OpportunityScanner(AITOSModule):
         """Persist a bounded batch of secondary research and markout updates."""
         ordered = sorted(
             work_items,
-            key=lambda item: (str(item[0]).upper(), item[1].timestamp),
+            key=lambda item: (
+                str(item[0]).upper(),
+                getattr(item[1], "timestamp", ""),
+            ),
         )
         batch_ingest = getattr(self._financial_ml, "ingest_market_events", None)
         if callable(batch_ingest):
