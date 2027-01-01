@@ -290,7 +290,7 @@ async def test_full_discovery_universe_ranks_symbols_outside_initial_subscriptio
 
 
 @pytest.mark.asyncio
-async def test_btc_reference_reserves_one_slot_in_dynamic_top50_even_when_low_ranked():
+async def test_btc_reference_keeps_one_slot_in_top50():
     from aitos.intelligence.staged_scanner import _rank_live_universe
 
     symbols = ["BTCUSDT", *[f"S{i}" for i in range(60)]]

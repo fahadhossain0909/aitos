@@ -64,9 +64,7 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
         ((symbol, score) for symbol, score in ranked if symbol == anchor), None
     )
     if anchor_row is not None:
-        ranked = [anchor_row, *(
-            item for item in ranked if item[0] != anchor
-        )]
+        ranked = [anchor_row] + [item for item in ranked if item[0] != anchor]
         scanner._reference_symbol = anchor
     scanner._last_universe_snapshot_count = len(snapshots)
     scanner._last_universe_ranked_count = len(ranked)
