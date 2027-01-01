@@ -437,6 +437,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
         max_in_flight: int = 1,
         concurrency_class: str = "default",
         single_active_group: bool = False,
+        serialize_handlers: bool | None = None,
     ) -> None:
         streams_seen: set[str] = set()
         stream_tasks: dict[str, asyncio.Task] = {}
@@ -469,7 +470,11 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     group,
                     consumer,
                     scope=scope,
-                    serialize_handlers=single_active_group,
+                    serialize_handlers=(
+                        single_active_group
+                        if serialize_handlers is None
+                        else serialize_handlers
+                    ),
                 )
                 lease_managers[key] = lease_manager
             return lease_manager

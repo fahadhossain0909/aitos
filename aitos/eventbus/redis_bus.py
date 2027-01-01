@@ -1146,6 +1146,7 @@ class EventBus(AITOSModule):
         live_only: bool | None = None,
         concurrency_class: str = "default",
         single_active_group: bool = False,
+        serialize_handlers: bool | None = None,
     ) -> Subscription:
         """Subscribe to a Redis Stream.
 
@@ -1208,6 +1209,7 @@ class EventBus(AITOSModule):
                 max_in_flight=max_in_flight,
                 concurrency_class=concurrency_class,
                 single_active_group=single_active_group,
+                serialize_handlers=serialize_handlers,
             ),
             name=f"eventbus-{group}-{topic}",
         )
