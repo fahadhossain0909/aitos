@@ -32,9 +32,18 @@ class FakeBus:
         live_only=False,
         concurrency_class="default",
         single_active_group=False,
+        max_in_flight=1,
     ):
         self.subscriptions.append(
-            (topic, group, handler, start_id, live_only, single_active_group)
+            (
+                topic,
+                group,
+                handler,
+                start_id,
+                live_only,
+                single_active_group,
+                max_in_flight,
+            )
         )
         return FakeSubscription()
 
@@ -691,3 +700,34 @@ async def test_live_scanner_shutdown_awaits_cancelled_subscription_tasks():
     assert task.done()
     assert cache._subscriptions == []
     assert cache._initialized is False
+
+
+@pytest.mark.asyncio
+async def test_live_scanner_redis_fallback_uses_bounded_parallelism_and_ordered_updates():
+    bus = FakeBus()
+    cache = LiveScannerCache(bus, ["BTCUSDT"])
+    await cache.initialize(direct_market_data=True)
+    assert all(item[6] == 32 for item in bus.subscriptions)
+
+    active = 0
+    maximum_active = 0
+    started = []
+
+    async def delayed_handler(event):
+        nonlocal active, maximum_active
+        active += 1
+        maximum_active = max(maximum_active, active)
+        started.append(event.event_id)
+        await asyncio.sleep(0.01)
+        active -= 1
+
+    cache._on_trade_event_impl = delayed_handler
+    events = [
+        type("Event", (), {"symbol": "BTCUSDT", "event_id": f"BTCUSDT:{i}"})()
+        for i in (1, 2, 3)
+    ]
+    await asyncio.gather(*(cache._on_trade_event(event) for event in events))
+
+    assert maximum_active == 1
+    assert started == ["BTCUSDT:1", "BTCUSDT:2", "BTCUSDT:3"]
+    await cache.shutdown()

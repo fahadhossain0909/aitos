@@ -155,6 +155,8 @@ class LiveScannerCache:
             ),
         )
         self._state: dict[str, LiveSymbolCache] = {}
+        self._trade_event_locks: dict[str, asyncio.Lock] = {}
+        self._book_event_locks: dict[str, asyncio.Lock] = {}
         self._subscriptions: list[Subscription] = []
         self._initialized = False
 
@@ -267,6 +269,7 @@ class LiveScannerCache:
                         group=LIVE_SCANNER_GROUP,
                         live_only=True,
                         concurrency_class="critical",
+                        max_in_flight=32,
                         single_active_group=True,
                     ),
                     await self._event_bus.subscribe(
@@ -275,6 +278,7 @@ class LiveScannerCache:
                         group=LIVE_SCANNER_GROUP,
                         live_only=True,
                         concurrency_class="critical",
+                        max_in_flight=32,
                         single_active_group=True,
                     ),
                 ]
@@ -304,6 +308,7 @@ class LiveScannerCache:
                     group=LIVE_SCANNER_GROUP,
                     live_only=True,
                     concurrency_class="critical",
+                    max_in_flight=32,
                     single_active_group=True,
                 ),
                 await self._bus.subscribe(
@@ -312,6 +317,7 @@ class LiveScannerCache:
                     group=LIVE_SCANNER_GROUP,
                     live_only=True,
                     concurrency_class="critical",
+                    max_in_flight=32,
                     single_active_group=True,
                 ),
             ]
@@ -594,8 +600,11 @@ class LiveScannerCache:
 
     async def _on_trade_event(self, event) -> None:
         started = time.perf_counter()
+        symbol = str(getattr(event, "symbol", "") or "").upper()
+        lock = self._trade_event_locks.setdefault(symbol, asyncio.Lock())
         try:
-            await self._on_trade_event_impl(event)
+            async with lock:
+                await self._on_trade_event_impl(event)
         except Exception:
             _record_live_state_latency(
                 "live_state_trade_handler",
@@ -694,8 +703,11 @@ class LiveScannerCache:
 
     async def _on_book_event(self, event) -> None:
         started = time.perf_counter()
+        symbol = str(getattr(event, "symbol", "") or "").upper()
+        lock = self._book_event_locks.setdefault(symbol, asyncio.Lock())
         try:
-            await self._on_book_event_impl(event)
+            async with lock:
+                await self._on_book_event_impl(event)
         except Exception:
             _record_live_state_latency(
                 "live_state_order_book_handler",
