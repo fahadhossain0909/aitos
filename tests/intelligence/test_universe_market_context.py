@@ -316,3 +316,28 @@ def test_short_term_features_are_recomputed_only_at_one_hertz(monkeypatch):
     assert calls == 1
     assert len(service._price_history["FASTUSDT"]) == 1
     assert "momentum_1m_pct" in service._memory["FASTUSDT"]
+
+
+def test_universe_score_prefers_live_mover_over_dormant_24h_volume_leader():
+    common = {
+        "trade_count_24h": 100_000,
+        "spread_pct": 0.005,
+        "range_1m_pct": 0.25,
+        "range_5m_pct": 0.8,
+    }
+    dormant_high_volume = {
+        **common,
+        "quote_volume_24h": 5_000_000_000.0,
+        "momentum_1m_pct": 0.0,
+        "momentum_5m_pct": 0.0,
+    }
+    active_lower_volume = {
+        **common,
+        "quote_volume_24h": 25_000_000.0,
+        "momentum_1m_pct": 0.45,
+        "momentum_5m_pct": 1.1,
+    }
+
+    assert UniverseMarketContext.score(active_lower_volume) > UniverseMarketContext.score(
+        dormant_high_volume
+    )
