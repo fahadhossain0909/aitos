@@ -548,7 +548,7 @@ def test_scope_keyed_source_rejects_import_backup_fingerprint_mismatch():
                     ]
                 )
             if "cityHash64" in query:
-                if f"FROM {RUNTIME_SOURCE}" in query:
+                if query.endswith(f"FROM {RUNTIME_SOURCE}"):
                     assert " FINAL" not in query
                     return SimpleNamespace(result_rows=[(4, 987654321)])
                 assert " FINAL" not in query
