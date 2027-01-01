@@ -218,3 +218,32 @@ def test_clickhouse_backup_and_healthcheck_use_password_environment_not_argv():
         if line.startswith("    healthcheck:") and "clickhouse-client" in line
     )
     assert "--password" not in clickhouse_health
+
+
+def test_compose_policy_accepts_protected_redis_config_file():
+    from runpy import run_path
+
+    policy = run_path(str(ROOT / "scripts" / "validate_compose_policy.py"))
+    config = {
+        "services": {
+            "redis": {
+                "entrypoint": ["/bin/sh", "-ec"],
+                "command": [
+                    "set -eu\n"
+                    "printf 'maxmemory %s\\n' \"2gb\"\n"
+                    "printf 'requirepass %s\\n' \"$(printenv REDIS_PASSWORD)\"\n"
+                    "chmod 600 /tmp/redis.conf\n"
+                    "exec redis-server /tmp/redis.conf"
+                ],
+                "environment": {"REDIS_PASSWORD": "ci-only-not-used"},
+            },
+            "aitos-storage-maintenance": {
+                "environment": {"DATA_DISK_MIN_FREE_GB": "2.5"}
+            },
+            "aitos-paper": {
+                "environment": {"REDIS_PASSWORD": "ci-only-not-used"}
+            },
+        }
+    }
+
+    assert policy["validate"](config) == []
