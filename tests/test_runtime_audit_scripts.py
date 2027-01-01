@@ -213,7 +213,8 @@ def test_clickhouse_backup_and_healthcheck_use_password_environment_not_argv():
     assert "--password \"$ch_pass\"" not in backup
     assert "clickhouse-client --user" in backup
     clickhouse_health = next(
-        line for line in compose.splitlines()
+        line
+        for line in compose.splitlines()
         if line.startswith("    healthcheck:") and "clickhouse-client" in line
     )
     assert "--password" not in clickhouse_health
