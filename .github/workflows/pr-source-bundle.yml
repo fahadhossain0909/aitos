@@ -1,0 +1,46 @@
+name: PR Source Bundle
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  source-bundle:
+    if: github.event.pull_request.head.ref == 'perf/latency-remediation-2026-12-22' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Create reproducible source bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          printf '%s\n' "${GITHUB_SHA}" > dist/COMMIT_SHA
+          tar -czf dist/aitos-source.tar.gz \
+            --exclude='./.git' \
+            --exclude='./.venv' \
+            --exclude='./venv' \
+            --exclude='./data' \
+            --exclude='./.env' \
+            --exclude='./.env.*' \
+            --exclude='*/__pycache__' \
+            --exclude='*.pyc' \
+            --exclude='./.pytest_cache' \
+            --exclude='./.mypy_cache' \
+            --exclude='./.ruff_cache' \
+            --exclude='./.coverage*' \
+            .
+          sha256sum dist/aitos-source.tar.gz > dist/SHA256SUMS
+          du -h dist/aitos-source.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aitos-source-${{ github.event.pull_request.head.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
