@@ -342,3 +342,27 @@ def test_universe_score_prefers_live_mover_over_dormant_24h_volume_leader():
     assert UniverseMarketContext.score(active_lower_volume) > UniverseMarketContext.score(
         dormant_high_volume
     )
+
+
+def test_universe_score_penalizes_symbols_without_short_term_history():
+    base = {
+        "quote_volume_24h": 1_000_000_000.0,
+        "trade_count_24h": 1_000_000,
+        "spread_pct": 0.002,
+        "momentum_1m_pct": 0.0,
+        "momentum_5m_pct": 0.0,
+        "range_1m_pct": 0.25,
+        "range_5m_pct": 0.8,
+    }
+    cold = {
+        **base,
+        "momentum_1m_ready": False,
+        "momentum_5m_ready": False,
+    }
+    ready = {
+        **base,
+        "momentum_1m_ready": True,
+        "momentum_5m_ready": True,
+    }
+
+    assert UniverseMarketContext.score(ready) > UniverseMarketContext.score(cold)
