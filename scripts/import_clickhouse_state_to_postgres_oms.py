@@ -206,11 +206,27 @@ def _select_clickhouse_source(client: Any, source: str) -> tuple[str, bool]:
                 f"{selected_count} != {companion_count}"
             )
         scoped_fields = (
-            ("account_scope", "trade_id", "symbol", "state", "legacy_payload_json",
-             "updated_at", "source_fingerprint", "source_occurrence", "payload_sha256")
+            (
+                "account_scope",
+                "trade_id",
+                "symbol",
+                "state",
+                "legacy_payload_json",
+                "updated_at",
+                "source_fingerprint",
+                "source_occurrence",
+                "payload_sha256",
+            )
             if source == RUNTIME_SOURCE
-            else ("account_scope", "trade_id", "legacy_payload_json", "updated_at",
-                  "source_fingerprint", "source_occurrence", "payload_sha256")
+            else (
+                "account_scope",
+                "trade_id",
+                "legacy_payload_json",
+                "updated_at",
+                "source_fingerprint",
+                "source_occurrence",
+                "payload_sha256",
+            )
         )
         if all(
             field in columns.get(selected, set())
@@ -231,6 +247,8 @@ def _select_clickhouse_source(client: Any, source: str) -> tuple[str, bool]:
                     f"ClickHouse scoped source/backup fingerprint mismatch for {source}"
                 )
     return selected, scoped
+
+
 def _scoped_payload_hash(payload: dict[str, Any], account_scope: str) -> str:
     canonical = dict(payload)
     embedded = canonical.get("account_scope")
