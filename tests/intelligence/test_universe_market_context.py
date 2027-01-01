@@ -58,9 +58,10 @@ async def test_all_market_tickers_are_compacted_and_ranked_without_candles():
         )
         await service.on_ticker(event)
     ranked = await service.rank()
-    # Quote-activity priority is intentional: BTC has 10x ETH's quote volume.
-    assert ranked[0][0] == "BTCUSDT"
-    assert ranked[1][0] == "ETHUSDT"
+    # 24h turnover is only a small liquidity component; better spread and
+    # comparable trade activity can outrank a much larger dormant contract.
+    assert ranked[0][0] == "ETHUSDT"
+    assert ranked[1][0] == "BTCUSDT"
     assert len(await service.snapshot()) == 3
     assert service.health_snapshot()["memory_symbols"] == 3
 
