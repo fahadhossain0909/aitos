@@ -35,6 +35,10 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
     tradable Top-2 slot or a dynamic Top-50 slot.
     """
     allowed = set(getattr(scanner, "_aitos_discovery_symbols", scanner._symbols))
+    configured_anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
+    scanner._reference_symbol = (
+        "BTCUSDT" if "BTCUSDT" in allowed else configured_anchor
+    )
     fingerprints = getattr(scanner, "_lightweight_fingerprints", None)
     if fingerprints is None:
         fingerprints = {}
