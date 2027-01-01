@@ -743,6 +743,7 @@ class OpportunityScanner(AITOSModule):
         self._financial_ml_batch_count = 0
         self._financial_ml_batch_sizes: deque[int] = deque(maxlen=2048)
         self._financial_ml_batch_processing_ms: deque[float] = deque(maxlen=2048)
+        self._financial_ml_batch_queue_wait_ms: deque[float] = deque(maxlen=2048)
         self._financial_ml_events_processed = 0
         self._financial_ml_event_errors = 0
         # Decision diagnostics are durable secondary work, not synchronous
@@ -1132,6 +1133,9 @@ class OpportunityScanner(AITOSModule):
                     "batch_processing_ms_recent": list(
                         self._financial_ml_batch_processing_ms
                     )[-32:],
+                    "batch_queue_wait_ms_recent": list(
+                        self._financial_ml_batch_queue_wait_ms
+                    )[-32:],
                     "events_processed": self._financial_ml_events_processed,
                     "event_errors": self._financial_ml_event_errors,
                 },
@@ -1239,12 +1243,20 @@ class OpportunityScanner(AITOSModule):
             work_items,
             key=lambda item: (str(item[0]).upper(), item[1].timestamp),
         )
-        self._financial_ml.ingest_market_events(
-            [
-                (symbol, event, price, timestamp)
-                for symbol, event, price, timestamp in ordered
-            ]
-        )
+        batch_ingest = getattr(self._financial_ml, "ingest_market_events", None)
+        if callable(batch_ingest):
+            batch_ingest(
+                [
+                    (symbol, event, price, timestamp)
+                    for symbol, event, price, timestamp in ordered
+                ]
+            )
+        else:
+            # Preserve compatibility with lightweight test doubles and older
+            # injected implementations; production uses the atomic batch API.
+            for symbol, event, price, timestamp in ordered:
+                self._financial_ml.ingest_market_event(symbol, event)
+                self._financial_ml.observe_price(symbol, price, timestamp)
         for symbol, _event, price, timestamp in ordered:
             self._candidate_outcomes.update_price(symbol, price, timestamp)
 
@@ -1317,7 +1329,6 @@ class OpportunityScanner(AITOSModule):
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self._financial_ml_event_errors += len(batch)
                 for _work_item, future, _enqueued_at in batch:
                     if not future.done():
                         future.set_exception(exc)
@@ -1335,6 +1346,13 @@ class OpportunityScanner(AITOSModule):
                 self._financial_ml_batch_sizes.append(len(batch))
                 self._financial_ml_batch_processing_ms.append(
                     (time.perf_counter() - started) * 1000.0
+                )
+                self._financial_ml_batch_queue_wait_ms.append(
+                    max(
+                        0.0,
+                        (time.monotonic() - min(item[2] for item in batch))
+                        * 1000.0,
+                    )
                 )
                 for _work_item, _future, _enqueued_at in batch:
                     self._financial_ml_queue.task_done()

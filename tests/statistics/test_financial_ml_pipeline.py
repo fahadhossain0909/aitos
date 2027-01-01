@@ -489,3 +489,36 @@ def test_out_of_order_market_event_is_preserved_without_poisoning_consumer(tmp_p
     assert late_row is not None
     assert '"price":10.1' in late_row["event_json"]
     pipeline.close()
+
+
+def test_batch_ingestion_commits_ordered_events_and_markouts_atomically(tmp_path):
+    pipeline = FinancialMLPipeline(
+        tmp_path / "financial-ml-batch.sqlite3",
+        volume_bar_threshold=100,
+        dollar_bar_threshold=1_000,
+        imbalance_bar_threshold=100,
+    )
+    older = MarketEvent(
+        "2026-01-01T00:00:00+00:00", 10.0, 1.0, 1.0, event_id="BTCUSDT:200"
+    )
+    newer = MarketEvent(
+        "2026-01-01T00:00:01+00:00", 10.1, 1.0, 1.0, event_id="BTCUSDT:201"
+    )
+
+    results = pipeline.ingest_market_events(
+        [
+            ("BTCUSDT", newer, 10.1, "2026-01-01T00:00:01+00:00"),
+            ("BTCUSDT", older, 10.0, "2026-01-01T00:00:00+00:00"),
+        ]
+    )
+
+    assert len(results) == 2
+    assert pipeline.snapshot()["processed_market_events"] == 2
+    state = pipeline._conn.execute(
+        "SELECT end_at,event_count,close FROM financial_ml_event_bar_state "
+        "WHERE symbol='BTCUSDT' AND bar_type='volume'"
+    ).fetchone()
+    assert state["end_at"] == newer.timestamp
+    assert state["event_count"] == 2
+    assert state["close"] == pytest.approx(10.1)
+    pipeline.close()

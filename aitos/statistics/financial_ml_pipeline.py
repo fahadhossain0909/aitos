@@ -578,10 +578,17 @@ class FinancialMLPipeline:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 for original_index, (symbol, event, price, timestamp) in indexed:
+                    latest = self._conn.execute(
+                        "SELECT MAX(end_at) FROM financial_ml_event_bar_state "
+                        "WHERE symbol=?",
+                        (symbol.upper(),),
+                    ).fetchone()[0]
+                    is_late = latest is not None and event.timestamp < latest
                     results[original_index] = self._ingest_market_event_locked(
                         symbol, event
                     )
-                    self.observe_price(symbol, price, timestamp)
+                    if not is_late:
+                        self.observe_price(symbol, price, timestamp)
                 self._conn.execute("COMMIT")
             except Exception:
                 self._conn.execute("ROLLBACK")
