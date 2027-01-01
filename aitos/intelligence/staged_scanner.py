@@ -94,7 +94,7 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
                 ],
                 "reference_symbol": scanner._reference_symbol,
                 "ranking_basis": "short_horizon_1m_5m",
-                "quote_volume_24h_weight": 0.10,
+                "quote_volume_24h_weight": 0.05,
             }
         },
     )
