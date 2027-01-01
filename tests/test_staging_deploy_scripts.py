@@ -169,7 +169,10 @@ def test_staging_deployment_is_paper_only_and_uses_simulated_execution():
     assert "BINANCE_API_KEY=" in deploy
     assert "BINANCE_API_SECRET=" in deploy
     assert "AITOS_BINANCE_FUTURES_ENVIRONMENT=mainnet" in deploy
-    assert "order_executor=SimulatedOrderExecutor()" in runner
+    assert "raw_order_executor = SimulatedOrderExecutor(" in runner
+    assert "raw_order_executor.bind_postgres_intent_store(canonical_intents)" in runner
+    assert "paper_order_executor = IdempotentOrderExecutor(raw_order_executor)" in runner
+    assert "order_executor=paper_order_executor" in runner
     assert "profiles: [live]" in compose
     assert (
         "docker compose up -d aitos-paper aitos-learning aitos-storage-maintenance"
