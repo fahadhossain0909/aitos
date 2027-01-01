@@ -9,10 +9,12 @@ set -euo pipefail
 BACKUP_DIR="${1:?usage: restore_drill_vps.sh <backup-dir>}"
 ENV_FILE="${AITOS_ENV_FILE:-/home/aitos/aitos-paper-run-clean/.env}"
 WORK="$(mktemp -d /tmp/opencode/aitos-restore-drill.XXXXXX)"
+NEO4J_IMAGE="${NEO4J_IMAGE:-neo4j:5.19-community}"
+NEO4J_RESTORE_CONTAINER="aitos-restore-drill-neo4j"
 
 log() { printf '[restore-drill] %s\n' "$*"; }
 cleanup() {
-    docker rm -f aitos-restore-drill-redis aitos-restore-drill-ch aitos-restore-drill-pg >/dev/null 2>&1 || true
+    docker rm -f aitos-restore-drill-redis aitos-restore-drill-ch aitos-restore-drill-pg "$NEO4J_RESTORE_CONTAINER" >/dev/null 2>&1 || true
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -111,4 +113,50 @@ if [ -n "$CH_BACKUP" ]; then
     [ "$CH_TABLES" -gt 0 ]
 fi
 
-log "RESTORE DRILL PASSED (Redis, PostgreSQL, ClickHouse and Neo4j artifacts verified)"
+log "Neo4j: recovering and consistency-checking a copy of the backed-up stores"
+NEO4J_CHECK_DIR="${WORK}/neo4j-restore-check"
+mkdir -p "$NEO4J_CHECK_DIR"
+cp -a "${BACKUP_DIR}/neo4j/." "$NEO4J_CHECK_DIR/"
+chown -R 7474:7474 "$NEO4J_CHECK_DIR"
+docker run -d --name "$NEO4J_RESTORE_CONTAINER" \
+    --hostname "$NEO4J_RESTORE_CONTAINER" \
+    --add-host "$NEO4J_RESTORE_CONTAINER:127.0.0.1" \
+    --network none --memory=2g --cpus=1 \
+    -e NEO4J_AUTH=none \
+    -e NEO4J_server_memory_heap_initial__size=256m \
+    -e NEO4J_server_memory_heap_max__size=512m \
+    -e NEO4J_server_memory_pagecache_size=256m \
+    -v "${NEO4J_CHECK_DIR}:/data" "$NEO4J_IMAGE" >/dev/null
+NEO4J_READY=0
+for _ in $(seq 1 90); do
+    NEO4J_STATE="$(docker inspect -f '{{.State.Status}}' "$NEO4J_RESTORE_CONTAINER")"
+    if [ "$NEO4J_STATE" = "exited" ] || [ "$NEO4J_STATE" = "dead" ]; then
+        docker logs "$NEO4J_RESTORE_CONTAINER" >&2 || true
+        log "ERROR: Neo4j backup recovery container exited before startup"
+        exit 1
+    fi
+    if [ "$NEO4J_STATE" = "running" ] && \
+        docker logs "$NEO4J_RESTORE_CONTAINER" 2>&1 | grep -q 'Started.'; then
+        NEO4J_READY=1
+        break
+    fi
+    sleep 2
+done
+[ "$NEO4J_READY" -eq 1 ] || {
+    docker logs "$NEO4J_RESTORE_CONTAINER" >&2 || true
+    log "ERROR: Neo4j backup recovery startup timed out"
+    exit 1
+}
+log "Neo4j: isolated recovery succeeded; cleanly stopping restored copy"
+docker stop -t 60 "$NEO4J_RESTORE_CONTAINER" >/dev/null
+docker rm "$NEO4J_RESTORE_CONTAINER" >/dev/null
+for database in neo4j system; do
+    docker run --rm --network none --memory=1g --cpus=1 \
+        -v "${NEO4J_CHECK_DIR}:/backup" "$NEO4J_IMAGE" \
+        neo4j-admin database check --threads=1 --max-off-heap-memory=256m \
+        --from-path-data=/backup/databases --from-path-txn=/backup/transactions \
+        "$database" --report-path="/tmp/aitos-${database}-backup-check.report"
+done
+log "Neo4j restored copy passed consistency checks (neo4j, system)"
+
+log "RESTORE DRILL PASSED (Redis, PostgreSQL, ClickHouse and Neo4j restored and consistency-checked)"
