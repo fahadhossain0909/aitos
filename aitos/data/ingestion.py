@@ -73,13 +73,12 @@ def _configured_bool(name: str, default: bool) -> bool:
 def _persistence_worker_configuration(cpu_worker_budget: int) -> tuple[int, int]:
     """Size async persistence fan-out and per-worker batch headroom."""
     budget = max(1, int(cpu_worker_budget))
-    # Durable inbox/projection is network-I/O bound. Allow one extra I/O
-    # worker on larger hosts, but keep each subscription within the public
-    # Keep the durable subscription below the process-wide Redis consumer
-    # concurrency budget while allowing enough in-flight work to amortize
-    # durable batch writes on the six-vCPU staging profile.
-    workers = min(4, budget + 1 if budget >= 3 else budget)
-    return workers, min(48, max(16, workers * 16))
+    # Durable inbox/projection is network-I/O bound. Allow one I/O worker
+    # beyond the CPU budget, capped at six so six-vCPU hosts can overlap
+    # independent database writes while retaining headroom for the event loop.
+    # Keep bounded in-flight headroom for useful durable batches.
+    workers = min(6, budget + 1 if budget >= 3 else budget)
+    return workers, min(64, max(16, workers * 16))
 
 
 class DataIngestionService(_LegacyDataIngestionService):
