@@ -475,15 +475,9 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
         "scanner_universe_5m_ready_symbols": _number(
             universe_context.get("short_term_5m_ready_symbols")
         ),
-        "scanner_ranked_top50_symbols": scanner_details.get(
-            "ranked_top50_symbols", []
-        ),
-        "scanner_ranked_top10_symbols": scanner_details.get(
-            "ranked_top10_symbols", []
-        ),
-        "scanner_ranked_top2_symbols": scanner_details.get(
-            "ranked_top2_symbols", []
-        ),
+        "scanner_ranked_top50_symbols": scanner_details.get("ranked_top50_symbols", []),
+        "scanner_ranked_top10_symbols": scanner_details.get("ranked_top10_symbols", []),
+        "scanner_ranked_top2_symbols": scanner_details.get("ranked_top2_symbols", []),
         "scanner_last_candidate_symbols": scanner_details.get(
             "last_candidate_symbols", []
         ),

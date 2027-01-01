@@ -4277,9 +4277,7 @@ class OpportunityScanner(AITOSModule):
             and not (
                 financial_ml is not None
                 and getattr(financial_ml, "enforce", False)
-                and financial_ml.should_block(
-                    predictions_by_id[candidate.candidate_id]
-                )
+                and financial_ml.should_block(predictions_by_id[candidate.candidate_id])
             )
         ]
         eligible_candidate_ids = {candidate.candidate_id for candidate in eligible}

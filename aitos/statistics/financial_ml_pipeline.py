@@ -1340,10 +1340,7 @@ class FinancialMLPipeline:
                     for candidate_id, _ in candidates
                 )
             vectors = [
-                [
-                    _finite(features.get(name, 0.0), name)
-                    for name in self.FEATURE_NAMES
-                ]
+                [_finite(features.get(name, 0.0), name) for name in self.FEATURE_NAMES]
                 for _, features in candidates
             ]
             raw_probabilities = model.predict_probability(vectors)

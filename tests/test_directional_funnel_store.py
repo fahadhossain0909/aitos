@@ -37,8 +37,7 @@ def test_directional_funnel_persists_and_aggregates_gate_events(tmp_path):
     before_close = store.snapshot()
     assert before_close["events_retained"] == 4
     assert (
-        before_close["stages"]["capital_gate"]["by_symbol"]["XRPUSDT"]["rejected"]
-        == 1
+        before_close["stages"]["capital_gate"]["by_symbol"]["XRPUSDT"]["rejected"] == 1
     )
     assert (
         before_close["stages"]["directional_gate"]["by_side"]["LONG"]["accepted"] == 1

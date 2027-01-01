@@ -412,9 +412,7 @@ async def test_rank_batches_financial_ml_off_event_loop_and_keeps_side_identity(
     assert [item.candidate_id for item in ranked] == ["long-candidate"]
 
     funnel = scanner._directional_funnel.snapshot()
-    by_side = funnel["stages"]["scanner_score_gate"]["by_symbol"]["BTCUSDT"][
-        "by_side"
-    ]
+    by_side = funnel["stages"]["scanner_score_gate"]["by_symbol"]["BTCUSDT"]["by_side"]
     assert by_side["LONG"]["accepted"] == 1
     assert by_side["SHORT"]["rejected"] == 1
 
