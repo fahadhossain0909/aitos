@@ -326,7 +326,7 @@ class UniverseMarketContext:
     @staticmethod
     def _short_term_features(
         history: deque[tuple[float, float]], timestamp: float, price: float
-    ) -> dict[str, float]:
+    ) -> dict[str, float | bool]:
         cutoff_1m = timestamp - 60.0
         cutoff_5m = timestamp - 300.0
         price_1m = price_5m = 0.0
