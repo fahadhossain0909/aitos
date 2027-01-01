@@ -30,7 +30,7 @@ services:
         } > /tmp/redis.conf
         chmod 600 /tmp/redis.conf
         exec redis-server /tmp/redis.conf
-    healthcheck: {test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG && test \"$(redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" INFO persistence | awk -F: '/^loading:/{print $2}' | tr -d '\\r')\" = 0"], interval: 5s, timeout: 3s, retries: 20, start_period: 120s}
+    healthcheck: {test: ["CMD-SHELL", "REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli --no-auth-warning ping | grep -q PONG && test \"$(REDISCLI_AUTH=\"$REDIS_PASSWORD\" redis-cli --no-auth-warning INFO persistence | awk -F: '/^loading:/{print $2}' | tr -d '\\r')\" = 0"], interval: 5s, timeout: 3s, retries: 20, start_period: 120s}
     mem_limit: "${REDIS_MEM_LIMIT:-2.5g}"
     logging: {driver: json-file, options: {max-size: "20m", max-file: "3"}}
     restart: unless-stopped
