@@ -243,9 +243,7 @@ def test_compose_policy_accepts_protected_redis_config_file():
             "aitos-storage-maintenance": {
                 "environment": {"DATA_DISK_MIN_FREE_GB": "2.5"}
             },
-            "aitos-paper": {
-                "environment": {"REDIS_PASSWORD": "ci-only-not-used"}
-            },
+            "aitos-paper": {"environment": {"REDIS_PASSWORD": "ci-only-not-used"}},
         }
     }
 
