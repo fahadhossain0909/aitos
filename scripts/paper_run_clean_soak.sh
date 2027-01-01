@@ -10,7 +10,7 @@ SMOKE_SECONDS="${AITOS_SOAK_SMOKE_SECONDS:-300}"
 SOAK_SECONDS="${AITOS_SOAK_DURATION_SECONDS:-1800}"
 INTERVAL_SECONDS="${AITOS_SOAK_INTERVAL_SECONDS:-60}"
 
-read -r -a CONTAINERS <<< "${AITOS_SOAK_CONTAINERS:-aitos-paper-run aitos-paper-run-redis aitos-paper-run-clickhouse aitos-paper-run-neo4j}"
+read -r -a CONTAINERS <<< "${AITOS_SOAK_CONTAINERS:-aitos-paper-run aitos-paper-run-redis aitos-paper-run-clickhouse aitos-paper-run-neo4j aitos-paper-run-postgres}"
 
 exec python3 "$SCRIPT_DIR/latency_stability_acceptance.py" \
     --health-url "$HEALTH_URL" \

@@ -21,6 +21,7 @@ DEFAULT_CONTAINERS = (
     "aitos-paper-run-redis",
     "aitos-paper-run-clickhouse",
     "aitos-paper-run-neo4j",
+    "aitos-paper-run-postgres",
 )
 
 
@@ -297,7 +298,17 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
     }
     event_bus = modules.get("event-bus", {})
     ingestion = modules.get("data-ingestion-service", {})
-    scanner = modules.get("opportunity-scanner", {}).get("scan_runtime", {})
+    scanner_details = modules.get("opportunity-scanner", {})
+    scanner = scanner_details.get("scan_runtime", {})
+    directional_funnel = scanner_details.get("directional_funnel", {})
+    capital_gate = directional_funnel.get("stages", {}).get("capital_gate", {})
+    deep_rotation = scanner_details.get("deep_rotation", {})
+    live_trade_symbols = scanner_details.get("live_trade_events_by_symbol", {})
+    universe_context = scanner_details.get("universe_market_context", {})
+    financial_ml = scanner_details.get("financial_ml", {})
+    financial_ml_consumer = scanner_details.get("background_work", {}).get(
+        "financial_ml_consumer", {}
+    )
     scanner_stage_latency = scanner.get("stage_latency", {})
     scanner_cpu_execution = scanner.get("cpu_execution", {})
     scanner_cpu_counts = scanner_cpu_execution.get("counts", {})
@@ -451,6 +462,58 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
         "market_publish_max_ms": _number(market_publish.get("max_ms")),
         "scanner_symbol_p95_ms": _number(_dig(scanner, "symbol_execution", "p95_ms")),
         "scanner_batch_p95_ms": _number(_dig(scanner, "batch_execution", "p95_ms")),
+        "scanner_symbols_tracked": _number(scanner_details.get("symbols_tracked")),
+        "scanner_universe_snapshot_symbols": _number(
+            scanner_details.get("universe_snapshot_symbols")
+        ),
+        "scanner_universe_ranked_symbols": _number(
+            scanner_details.get("universe_ranked_symbols")
+        ),
+        "scanner_universe_1m_ready_symbols": _number(
+            universe_context.get("short_term_1m_ready_symbols")
+        ),
+        "scanner_universe_5m_ready_symbols": _number(
+            universe_context.get("short_term_5m_ready_symbols")
+        ),
+        "scanner_ranked_top50_symbols": scanner_details.get(
+            "ranked_top50_symbols", []
+        ),
+        "scanner_ranked_top10_symbols": scanner_details.get(
+            "ranked_top10_symbols", []
+        ),
+        "scanner_ranked_top2_symbols": scanner_details.get(
+            "ranked_top2_symbols", []
+        ),
+        "scanner_last_candidate_symbols": scanner_details.get(
+            "last_candidate_symbols", []
+        ),
+        "scanner_deep_rotation_pool_symbols": deep_rotation.get("pool_symbols", []),
+        "scanner_deep_rotation_last_selected_symbol": deep_rotation.get(
+            "last_selected_symbol"
+        ),
+        "scanner_live_trade_symbols": (
+            sorted(live_trade_symbols) if isinstance(live_trade_symbols, dict) else []
+        ),
+        "scanner_fresh_live_book_symbols": scanner_details.get(
+            "fresh_live_book_symbols", []
+        ),
+        "scanner_stale_live_book_symbols": scanner_details.get(
+            "stale_live_book_symbols", []
+        ),
+        "capital_gate_events": _number(capital_gate.get("events")),
+        "capital_gate_by_symbol": capital_gate.get("by_symbol", {}),
+        "capital_gate_reasons": capital_gate.get("reasons", {}),
+        "financial_ml_processed_market_events": _number(
+            financial_ml.get("processed_market_events")
+        ),
+        "financial_ml_event_bars": _number(financial_ml.get("event_bars")),
+        "financial_ml_open_event_bar_states": _number(
+            financial_ml.get("open_event_bar_states")
+        ),
+        "financial_ml_late_market_events": _number(
+            financial_ml.get("late_market_events")
+        ),
+        "financial_ml_consumer": financial_ml_consumer,
         "scanner_stage_latency": scanner_stage_latency,
         "scanner_stage_p95_max_ms": (
             max(scanner_stage_p95_values) if scanner_stage_p95_values else None

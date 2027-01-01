@@ -991,6 +991,13 @@ class OpportunityScanner(AITOSModule):
             for symbol, state in live_states.items()
             if state.order_book is not None
         }
+        universe_context = getattr(self, "_aitos_universe_market_context", None)
+        universe_context_health = (
+            universe_context.health_snapshot()
+            if universe_context is not None
+            and callable(getattr(universe_context, "health_snapshot", None))
+            else {}
+        )
         return HealthStatus(
             module_id=self.module_id,
             status=(
@@ -1013,6 +1020,7 @@ class OpportunityScanner(AITOSModule):
                 "universe_ranked_symbols": int(
                     getattr(self, "_last_universe_ranked_count", 0)
                 ),
+                "universe_market_context": universe_context_health,
                 "ranked_top50_symbols": list(
                     getattr(self, "_last_universe_ranked_top50_symbols", ())
                 ),

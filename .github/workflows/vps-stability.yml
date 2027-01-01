@@ -120,7 +120,7 @@ jobs:
             AITOS_SOAK_DURATION_SECONDS=1800 \
             AITOS_SOAK_INTERVAL_SECONDS=60 \
             AITOS_SOAK_HEALTH_URL=http://127.0.0.1:18090/health \
-            AITOS_SOAK_CONTAINERS="$PAPER_CONTAINER $REDIS_CONTAINER $CLICKHOUSE_CONTAINER $NEO4J_CONTAINER" \
+            AITOS_SOAK_CONTAINERS="$PAPER_CONTAINER $REDIS_CONTAINER $CLICKHOUSE_CONTAINER $NEO4J_CONTAINER $POSTGRES_CONTAINER" \
             AITOS_SOAK_OUTPUT="/home/aitos/aitos-paper-run-clean/latency-soak-$(date -u +%Y%m%dT%H%M%SZ).jsonl" \
             bash "$REPO_DIR/scripts/paper_run_clean_soak.sh"
 

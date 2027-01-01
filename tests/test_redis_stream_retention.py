@@ -104,5 +104,6 @@ def test_kline_market_streams_are_bounded_and_overridable(
     assert _stream_maxlen("market.kline") == 8000
 
 
-def test_global_ticker_stream_retains_recent_universe_context():
+def test_global_market_streams_retain_recovery_headroom():
     assert _stream_maxlen("market.ticker") == 20_000
+    assert _stream_maxlen("market.book.snapshot") == 10_000

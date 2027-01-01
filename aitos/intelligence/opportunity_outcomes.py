@@ -416,6 +416,8 @@ class DirectionalFunnelStore:
             );
             CREATE INDEX IF NOT EXISTS idx_directional_funnel_stage_time
             ON directional_funnel_events(stage, created_at);
+            CREATE INDEX IF NOT EXISTS idx_directional_funnel_stage_symbol
+            ON directional_funnel_events(stage, symbol);
             """
         )
         self._conn.commit()
@@ -480,11 +482,20 @@ class DirectionalFunnelStore:
                 ORDER BY stage, side, accepted, reason
                 """
             ).fetchall()
+            symbol_rows = self._conn.execute(
+                """
+                SELECT stage, symbol, side, accepted, COUNT(*) AS events
+                FROM directional_funnel_events
+                GROUP BY stage, symbol, side, accepted
+                ORDER BY stage, symbol, side, accepted
+                """
+            ).fetchall()
         stages: dict[str, dict[str, Any]] = {}
         for row in rows:
             stage = str(row["stage"])
             stage_data = stages.setdefault(
-                stage, {"events": 0, "by_side": {}, "reasons": {}}
+                stage,
+                {"events": 0, "by_side": {}, "reasons": {}, "by_symbol": {}},
             )
             count = int(row["events"])
             side = str(row["side"])
@@ -496,6 +507,25 @@ class DirectionalFunnelStore:
             stage_data["events"] += count
             reason_key = f"{side}:{outcome}:{row['reason']}"
             stage_data["reasons"][reason_key] = count
+        for row in symbol_rows:
+            stage = str(row["stage"])
+            stage_data = stages.setdefault(
+                stage,
+                {"events": 0, "by_side": {}, "reasons": {}, "by_symbol": {}},
+            )
+            symbol = str(row["symbol"])
+            symbol_data = stage_data["by_symbol"].setdefault(
+                symbol, {"events": 0, "accepted": 0, "rejected": 0, "by_side": {}}
+            )
+            count = int(row["events"])
+            side = str(row["side"])
+            outcome = "accepted" if row["accepted"] else "rejected"
+            side_data = symbol_data["by_side"].setdefault(
+                side, {"accepted": 0, "rejected": 0}
+            )
+            side_data[outcome] += count
+            symbol_data[outcome] += count
+            symbol_data["events"] += count
         return {"events_retained": total, "stages": stages}
 
     def close(self) -> None:

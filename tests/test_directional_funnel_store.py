@@ -27,8 +27,19 @@ def test_directional_funnel_persists_and_aggregates_gate_events(tmp_path):
         accepted=False,
         reason="countertrend_without_confirmed_reversal",
     )
+    store.record(
+        symbol="XRPUSDT",
+        side="SHORT",
+        stage="capital_gate",
+        accepted=False,
+        reason="loss_probability_above_limit",
+    )
     before_close = store.snapshot()
-    assert before_close["events_retained"] == 3
+    assert before_close["events_retained"] == 4
+    assert (
+        before_close["stages"]["capital_gate"]["by_symbol"]["XRPUSDT"]["rejected"]
+        == 1
+    )
     assert (
         before_close["stages"]["directional_gate"]["by_side"]["LONG"]["accepted"] == 1
     )

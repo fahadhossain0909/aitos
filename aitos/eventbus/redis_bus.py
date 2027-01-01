@@ -106,7 +106,7 @@ STREAM_MAXLEN_DEFAULTS = {
     "market.kline": 25_000,
     "market.kline.": 25_000,
     "market.book.delta": 25_000,
-    "market.book.snapshot": 5_000,
+    "market.book.snapshot": 10_000,
     "market.ticker": 20_000,
     "market.funding": 5_000,
     "market.open_interest": 10_000,
