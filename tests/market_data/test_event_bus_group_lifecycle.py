@@ -37,7 +37,6 @@ async def test_live_subscription_can_reset_existing_group_cursor():
     )
 
 
-
 @pytest.mark.asyncio
 async def test_live_only_subscription_with_pending_recovery_resets_unread_cursor():
     redis = AsyncMock()
