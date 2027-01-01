@@ -301,6 +301,15 @@ def test_streaming_dry_run_reads_already_scope_keyed_cutover_tables(
                         (CLOSED_SOURCE + "_legacy_pre_scope_v1", "trade_id"),
                     ]
                 )
+            if "system.tables" in query:
+                return SimpleNamespace(
+                    result_rows=[
+                        (RUNTIME_SOURCE, "MergeTree"),
+                        (RUNTIME_SOURCE + "_legacy_pre_scope_v1", "MergeTree"),
+                        (CLOSED_SOURCE, "MergeTree"),
+                        (CLOSED_SOURCE + "_legacy_pre_scope_v1", "MergeTree"),
+                    ]
+                )
             if "SELECT count()" in query:
                 return SimpleNamespace(result_rows=[(1,)])
             raise AssertionError(f"unexpected ClickHouse query: {query}")
@@ -434,9 +443,59 @@ def test_scope_keyed_source_uses_and_verifies_import_backup():
     ]
 
     class FakeClient:
+        queries = []
+
         def query(self, query):
+            self.queries.append(query)
             if "system.columns" in query:
                 return SimpleNamespace(result_rows=rows)
+            if "system.tables" in query:
+                return SimpleNamespace(
+                    result_rows=[
+                        (RUNTIME_SOURCE, "MergeTree"),
+                        (f"{RUNTIME_SOURCE}_import_backup_v1", "MergeTree"),
+                    ]
+                )
+            if "cityHash64" in query:
+                assert " FINAL" not in query
+                return SimpleNamespace(result_rows=[(4, 987654321)])
+            return SimpleNamespace(result_rows=[(86,)])
+
+    assert _select_clickhouse_source(FakeClient(), RUNTIME_SOURCE) == (
+        RUNTIME_SOURCE,
+        True,
+    )
+
+
+def test_scope_keyed_replacing_merge_tree_backup_verification_uses_final():
+    fields = (
+        "account_scope",
+        "trade_id",
+        "symbol",
+        "state",
+        "legacy_payload_json",
+        "updated_at",
+        "source_fingerprint",
+        "source_occurrence",
+        "payload_sha256",
+    )
+    rows = [(RUNTIME_SOURCE, field) for field in fields] + [
+        (f"{RUNTIME_SOURCE}_import_backup_v1", field) for field in fields
+    ]
+    queries = []
+
+    class FakeClient:
+        def query(self, query):
+            queries.append(query)
+            if "system.columns" in query:
+                return SimpleNamespace(result_rows=rows)
+            if "system.tables" in query:
+                return SimpleNamespace(
+                    result_rows=[
+                        (RUNTIME_SOURCE, "ReplacingMergeTree"),
+                        (f"{RUNTIME_SOURCE}_import_backup_v1", "ReplacingMergeTree"),
+                    ]
+                )
             if "cityHash64" in query:
                 return SimpleNamespace(result_rows=[(4, 987654321)])
             return SimpleNamespace(result_rows=[(86,)])
@@ -445,6 +504,9 @@ def test_scope_keyed_source_uses_and_verifies_import_backup():
         RUNTIME_SOURCE,
         True,
     )
+    hash_queries = [query for query in queries if "cityHash64" in query]
+    assert len(hash_queries) == 2
+    assert all(" FINAL" in query for query in hash_queries)
 
 
 def test_scope_keyed_source_without_retained_backup_fails_closed():
@@ -478,9 +540,18 @@ def test_scope_keyed_source_rejects_import_backup_fingerprint_mismatch():
         def query(self, query):
             if "system.columns" in query:
                 return SimpleNamespace(result_rows=rows)
+            if "system.tables" in query:
+                return SimpleNamespace(
+                    result_rows=[
+                        (RUNTIME_SOURCE, "MergeTree"),
+                        (f"{RUNTIME_SOURCE}_import_backup_v1", "MergeTree"),
+                    ]
+                )
             if "cityHash64" in query:
-                if f"FROM {RUNTIME_SOURCE} FINAL" in query:
+                if f"FROM {RUNTIME_SOURCE}" in query:
+                    assert " FINAL" not in query
                     return SimpleNamespace(result_rows=[(4, 987654321)])
+                assert " FINAL" not in query
                 return SimpleNamespace(result_rows=[(4, 123456789)])
             return SimpleNamespace(result_rows=[(86,)])
 
