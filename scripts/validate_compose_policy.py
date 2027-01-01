@@ -85,9 +85,7 @@ def validate(config: dict[str, Any]) -> list[str]:
                     f"Redis protected config startup is missing {directive!r}."
                 )
         if "--requirepass" in shell_command:
-            errors.append(
-                "Redis password must not be passed as a process argument."
-            )
+            errors.append("Redis password must not be passed as a process argument.")
         if not re.search(
             r'printf \'maxmemory %s\\n\' "[1-9][0-9]*(?:\\.[0-9]+)?(?:kb|mb|gb)"',
             shell_command,
@@ -121,7 +119,9 @@ def validate(config: dict[str, Any]) -> list[str]:
         else None
     )
     if not isinstance(redis_password, str) or not redis_password.strip():
-        errors.append("Redis must receive a non-empty REDIS_PASSWORD environment value.")
+        errors.append(
+            "Redis must receive a non-empty REDIS_PASSWORD environment value."
+        )
 
     maintenance = services.get("aitos-storage-maintenance", {})
     environment = maintenance.get("environment", {})
