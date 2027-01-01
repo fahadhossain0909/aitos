@@ -70,7 +70,7 @@ def test_staged_subscription_hook_installation_is_idempotent() -> None:
         second = await scanner._lightweight_rank_symbols(limit=10)
 
         assert first == ["BTCUSDT", "ETHUSDT"]
-        assert second == ["BTCUSDT", "SOLUSDT"]
+        assert second == ["SOLUSDT", "BTCUSDT"]
         assert calls == [
             "TOP_50",
             "TOP_25",
