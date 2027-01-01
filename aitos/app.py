@@ -982,16 +982,12 @@ async def run_scan_and_trade_cycle(
                 "kernel_direction": str(kernel_decision.direction).lower(),
                 "direction_matches": direction_matches,
                 "kernel_confidence": float(kernel_decision.confidence),
-                "kernel_min_confidence": float(
-                    components.kernel.fusion_min_confidence
-                ),
+                "kernel_min_confidence": float(components.kernel.fusion_min_confidence),
                 "confidence_passes": confidence_passes,
                 "candidate_composite_score": float(candidate.composite_score),
                 "trace_id": str(getattr(candidate, "trace_id", "") or ""),
             }
-            record_kernel_gate = getattr(
-                components.scanner, "_record_funnel", None
-            )
+            record_kernel_gate = getattr(components.scanner, "_record_funnel", None)
             if not direction_matches or not confidence_passes:
                 components.scanner.record_candidate_rejection(
                     candidate,
