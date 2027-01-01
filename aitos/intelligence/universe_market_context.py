@@ -411,11 +411,11 @@ class UniverseMarketContext:
             else max(0.0, min(10.0, 10.0 - max(0.0, float(spread_pct)) * 200.0))
         )
         score = (
-            0.40 * momentum
-            + 0.20 * volatility
-            + 0.10 * liquidity
-            + 0.15 * spread
-            + 0.15 * activity
+            0.45 * momentum
+            + 0.25 * volatility
+            + 0.05 * liquidity
+            + 0.20 * spread
+            + 0.05 * activity
         )
         # Cold-start symbols should not beat symbols with proven short-horizon
         # observations solely because their 24h turnover is large.
