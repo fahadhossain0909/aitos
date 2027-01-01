@@ -106,28 +106,38 @@ async def test_funnel_persistence_is_queued_off_scanner_decision_path():
 
     instance = object.__new__(OpportunityScanner)
     instance._funnel_queue = asyncio.Queue(maxsize=2)
-    instance._funnel_worker_task = asyncio.create_task(
-        instance._run_funnel_persistence()
-    )
+    instance._funnel_batch_size = 8
+    instance._funnel_batch_window_seconds = 0.001
     instance._funnel_enqueued = 0
     instance._funnel_persisted = 0
     instance._funnel_errors = 0
+    instance._decision_attribution_errors = 0
+    instance._funnel_batch_count = 0
     instance._funnel_queue_wait_ms = deque(maxlen=2048)
-    instance._funnel_processing_ms = __import__("collections").deque(maxlen=2048)
+    instance._funnel_processing_ms = deque(maxlen=2048)
+    instance._decision_attribution_wait_ms = deque(maxlen=2048)
+    instance._decision_ledger_processing_ms = deque(maxlen=2048)
+    instance._funnel_store_processing_ms = deque(maxlen=2048)
+    instance._funnel_batch_sizes = deque(maxlen=2048)
+    instance._funnel_batch_processing_ms = deque(maxlen=2048)
     persisted = threading.Event()
     ledger_events = []
 
     class SlowFunnel:
-        def record(self, **_event):
-            time.sleep(0.1)
+        def record_many(self, events):
+            time.sleep(0.2)
             persisted.set()
 
     class Ledger:
-        def record_decision(self, decision_id, **_event):
-            ledger_events.append(decision_id)
+        def record_decisions(self, decisions):
+            ledger_events.extend(decisions)
+            return [True for _ in decisions]
 
     instance._directional_funnel = SlowFunnel()
     instance._decision_outcome_ledger = Ledger()
+    instance._funnel_worker_task = asyncio.create_task(
+        instance._run_funnel_persistence()
+    )
 
     started = time.perf_counter()
     await instance._record_funnel(
@@ -139,14 +149,18 @@ async def test_funnel_persistence_is_queued_off_scanner_decision_path():
     )
     enqueue_elapsed = time.perf_counter() - started
 
-    assert enqueue_elapsed < 0.05
-    assert instance._funnel_queue.qsize() == 1
+    # The durable ledger batch completes before the caller returns; the slower
+    # optional funnel projection remains in the background.
+    assert enqueue_elapsed < 0.1
+    assert not persisted.is_set()
+    assert instance._funnel_queue.qsize() == 0
     await asyncio.wait_for(instance._funnel_queue.join(), timeout=1.0)
     assert persisted.is_set()
     assert len(ledger_events) == 1
     assert instance._funnel_persisted == 1
     assert len(instance._funnel_queue_wait_ms) == 1
     assert len(instance._funnel_processing_ms) == 1
+    assert instance._funnel_batch_count == 1
 
     instance._funnel_worker_task.cancel()
     await asyncio.gather(instance._funnel_worker_task, return_exceptions=True)
