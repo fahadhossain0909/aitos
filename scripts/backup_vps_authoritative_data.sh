@@ -4,8 +4,8 @@
 # Produces a timestamped, checksummed backup directory containing:
 #   - Redis: consistent RDB dump + AOF manifest/incr files, integrity-checked on copies
 #   - ClickHouse: native BACKUP of the `aitos` database (consistent part snapshot)
-#   - PostgreSQL: custom-format pg_dump when a local OMS instance is available
-#   - Neo4j: database/transaction/dbms file copy (community-edition file-level copy)
+#   - PostgreSQL: mandatory custom-format pg_dump from the running OMS container
+#   - Neo4j: community-edition file-level snapshot; isolated restore is not proven here
 #
 # No production data is deleted, no live database is repaired, and no credentials
 # are printed. Retention removes only directories previously created by this script.
