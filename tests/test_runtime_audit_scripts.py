@@ -179,9 +179,7 @@ def test_authoritative_backup_fails_closed_and_targets_running_oms_postgres():
 
 
 def test_restore_drill_requires_and_actually_restores_postgres_backup():
-    script = (ROOT / "scripts" / "restore_drill_vps.sh").read_text(
-        encoding="utf-8"
-    )
+    script = (ROOT / "scripts" / "restore_drill_vps.sh").read_text(encoding="utf-8")
     assert "required backup artifact missing or empty: postgres/aitos.dump" in script
     assert "pg_restore -U drill -d aitos_oms" in script
     assert "PG_TABLES=" in script
