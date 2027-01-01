@@ -329,7 +329,9 @@ async def test_rank_filters_below_threshold(event_bus):
 
 
 @pytest.mark.asyncio
-async def test_rank_batches_financial_ml_off_event_loop_and_keeps_side_identity(event_bus):
+async def test_rank_batches_financial_ml_off_event_loop_and_keeps_side_identity(
+    event_bus,
+):
     scanner = OpportunityScanner(
         event_bus=event_bus,
         exchange=FakeScannerExchange(),
