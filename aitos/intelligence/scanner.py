@@ -734,6 +734,15 @@ class OpportunityScanner(AITOSModule):
         # per-symbol event order while allowing independent symbols to use
         # separate worker threads and avoid serialising the entire market.
         self._financial_ml_symbol_locks: dict[str, asyncio.Lock] = {}
+        self._financial_ml_queue: asyncio.Queue[
+            tuple[tuple[Any, ...], asyncio.Future[None], float]
+        ] = asyncio.Queue(maxsize=4096)
+        self._financial_ml_worker_task: asyncio.Task | None = None
+        self._financial_ml_batch_max_size = 64
+        self._financial_ml_batch_wait_seconds = 0.025
+        self._financial_ml_batch_count = 0
+        self._financial_ml_batch_sizes: deque[int] = deque(maxlen=2048)
+        self._financial_ml_batch_processing_ms: deque[float] = deque(maxlen=2048)
         self._financial_ml_events_processed = 0
         self._financial_ml_event_errors = 0
         # Decision diagnostics are durable secondary work, not synchronous
@@ -792,6 +801,10 @@ class OpportunityScanner(AITOSModule):
         await self._exchange.connect()
         await self._live_cache.initialize(direct_market_data=True)
         if self._financial_ml_bus is not None:
+            self._financial_ml_worker_task = asyncio.create_task(
+                self._run_financial_ml_batch_worker(),
+                name="scanner-financial-ml-batch-writer",
+            )
             self._financial_ml_subscription = await self._financial_ml_bus.subscribe(
                 MarketEventType.TRADE,
                 self._handle_financial_ml_market_event,
@@ -1185,16 +1198,25 @@ class OpportunityScanner(AITOSModule):
     async def handle_event(self, event: Event) -> EventResponse | None:
         return None
 
-    def _process_live_trade_analytics(self, work_item: tuple[Any, ...]) -> None:
-        """Run secondary learning and rejected-candidate markouts off-loop."""
-        symbol, event, price, timestamp = work_item
-        self._financial_ml.ingest_market_event(symbol, event)
-        self._financial_ml.observe_price(symbol, price, timestamp)
-        self._candidate_outcomes.update_price(symbol, price, timestamp)
+    def _process_live_trade_analytics_batch(
+        self, work_items: list[tuple[Any, ...]]
+    ) -> None:
+        """Persist a bounded batch of secondary research and markout updates."""
+        ordered = sorted(
+            work_items,
+            key=lambda item: (str(item[0]).upper(), item[1].timestamp),
+        )
+        self._financial_ml.ingest_market_events(
+            [
+                (symbol, event, price, timestamp)
+                for symbol, event, price, timestamp in ordered
+            ]
+        )
+        for symbol, _event, price, timestamp in ordered:
+            self._candidate_outcomes.update_price(symbol, price, timestamp)
+
         # Reconciliation scans the SQLite decision ledger and is idempotent.
-        # Running it on every trade event saturated the shared worker thread
-        # pool and global consumer semaphore; gate it to a bounded interval
-        # while keeping per-event price/feature ingestion unchanged.
+        # Run once per durable batch rather than once per trade tick.
         gate = getattr(self, "_financial_ml_reconcile_gate", None)
         if gate is None:
             gate = threading.Lock()
@@ -1207,8 +1229,6 @@ class OpportunityScanner(AITOSModule):
             self._financial_ml_last_reconcile_at = now
         self._reconcile_financial_ml_labels()
         self._reconcile_candidate_markouts()
-        # Periodically expire stale intermediate GATE diagnostics with an
-        # explicit recorded reason, keeping genuine pending decisions visible.
         ledger = getattr(self, "_decision_outcome_ledger", None)
         last_expire = getattr(self, "_last_gate_expiration_at", 0.0)
         if ledger is not None and now - last_expire >= 300.0:
@@ -1221,6 +1241,70 @@ class OpportunityScanner(AITOSModule):
             )
             if callable(expire_rejections):
                 expire_rejections()
+
+    def _process_live_trade_analytics(self, work_item: tuple[Any, ...]) -> None:
+        """Compatibility wrapper for one-event callers and existing tests."""
+        self._process_live_trade_analytics_batch([work_item])
+
+    async def _run_financial_ml_batch_worker(self) -> None:
+        """Commit several trade observations in one FULL-synchronous SQLite transaction."""
+        while True:
+            first = await self._financial_ml_queue.get()
+            batch = [first]
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + self._financial_ml_batch_wait_seconds
+            while len(batch) < self._financial_ml_batch_max_size:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    break
+                try:
+                    item = await asyncio.wait_for(
+                        self._financial_ml_queue.get(), timeout=remaining
+                    )
+                except asyncio.TimeoutError:
+                    break
+                batch.append(item)
+
+            started = time.perf_counter()
+            try:
+                worker = asyncio.create_task(
+                    asyncio.to_thread(
+                        self._process_live_trade_analytics_batch,
+                        [item[0] for item in batch],
+                    )
+                )
+                try:
+                    await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    await worker
+                    raise
+                for _work_item, future, _enqueued_at in batch:
+                    if not future.done():
+                        future.set_result(None)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._financial_ml_event_errors += len(batch)
+                for _work_item, future, _enqueued_at in batch:
+                    if not future.done():
+                        future.set_exception(exc)
+                logger.exception(
+                    "financial-ML trade batch persistence failed",
+                    extra={
+                        "aitos_extra": {
+                            "batch_size": len(batch),
+                            "error_type": type(exc).__name__,
+                        }
+                    },
+                )
+            finally:
+                self._financial_ml_batch_count += 1
+                self._financial_ml_batch_sizes.append(len(batch))
+                self._financial_ml_batch_processing_ms.append(
+                    (time.perf_counter() - started) * 1000.0
+                )
+                for _work_item, _future, _enqueued_at in batch:
+                    self._financial_ml_queue.task_done()
 
     async def _handle_financial_ml_market_event(self, event: Any) -> None:
         """Persist research features from the durable trade stream before ACK."""
@@ -1248,22 +1332,23 @@ class OpportunityScanner(AITOSModule):
             event_id=str(event.event_id or f"{symbol}:{trade.trade_id}"),
         )
         work_item = (symbol, research_event, float(trade.price), event.event_time)
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         symbol_lock = self._financial_ml_symbol_locks.setdefault(symbol, asyncio.Lock())
         async with symbol_lock:
-            worker = asyncio.create_task(
-                asyncio.to_thread(self._process_live_trade_analytics, work_item)
+            await self._financial_ml_queue.put(
+                (work_item, future, time.monotonic())
             )
-            try:
-                # Shield the thread operation so cancellation leaves the Redis
-                # entry pending only after the SQLite operation has actually ended.
-                await asyncio.shield(worker)
-            except asyncio.CancelledError:
-                await worker
-                raise
-            except Exception:
-                self._financial_ml_event_errors += 1
-                raise
-            self._financial_ml_events_processed += 1
+        try:
+            # The Redis entry is ACKed only after the batch's durable SQLite
+            # transaction and candidate markout updates have completed.
+            await asyncio.shield(future)
+        except asyncio.CancelledError:
+            await future
+            raise
+        except Exception:
+            self._financial_ml_event_errors += 1
+            raise
+        self._financial_ml_events_processed += 1
 
     async def accept_live_trade(self, trade):
         state = self._live_cache.snapshot_immutable(trade.symbol)
