@@ -1166,7 +1166,7 @@ class EventBus(AITOSModule):
             )
         consumer_name = f"{group}-{id(handler)}"
         if live_only is None:
-            live_only = start_id == "$" and not recover_pending
+            live_only = start_id == "$"
         if "*" in topic:
             resolved_topics = [
                 t for t in self._known_topics if fnmatch.fnmatch(t, topic)
