@@ -210,7 +210,7 @@ def test_clickhouse_backup_and_healthcheck_use_password_environment_not_argv():
         encoding="utf-8"
     )
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "--password \"$ch_pass\"" not in backup
+    assert '--password "$ch_pass"' not in backup
     assert "clickhouse-client --user" in backup
     clickhouse_health = next(
         line
