@@ -109,7 +109,7 @@ async def test_live_universe_path_uses_tickers_then_deep_scans_top_two_only():
 
 
 @pytest.mark.asyncio
-async def test_reference_anchor_reserves_top_two_slot_when_low_ranked():
+async def test_low_ranked_reference_does_not_reserve_a_tradable_top_two_slot():
     class LowRankAnchorUniverse(LiveUniverse):
         async def snapshot(self):
             rows = await super().snapshot()
@@ -287,7 +287,7 @@ async def test_full_discovery_universe_ranks_symbols_outside_initial_subscriptio
 
 
 @pytest.mark.asyncio
-async def test_btc_reference_keeps_one_slot_in_top50():
+async def test_btc_reference_does_not_reserve_a_dynamic_top50_slot():
     from aitos.intelligence.staged_scanner import _rank_live_universe
 
     symbols = ["BTCUSDT", *[f"S{i}" for i in range(60)]]
@@ -376,7 +376,6 @@ async def test_btc_is_preferred_as_market_reference_and_fx_xrp_rotate_into_deep_
         await scanner.scan_all()
 
     top2 = [symbols for stage, symbols in stages if stage == "TOP_2"]
-    assert len(top2) == 9
     assert len(top2) == 9
     assert scanner._reference_symbol == "BTCUSDT"
     assert {symbol for symbols in top2 for symbol in symbols} == {
