@@ -372,22 +372,34 @@ class UniverseMarketContext:
 
     @staticmethod
     def score(row):
-        """Rank liquid contracts using liquidity, short-horizon movement and spread."""
+        """Score fresh short-horizon opportunity; 24h turnover is eligibility context.
+
+        The 24h quote volume is deliberately capped to a small liquidity
+        contribution. It must not dominate the ranking or keep yesterday's
+        leaders permanently ahead of symbols that are moving now.
+        """
         quote_volume = max(0.0, float(row.get("quote_volume_24h", 0.0)))
         if quote_volume <= 0:
             return -1.0
         trade_count = max(0.0, float(row.get("trade_count_24h", 0.0)))
         liquidity = min(10.0, max(0.0, (math.log10(quote_volume) - 5.0) * 2.5))
         activity = min(10.0, math.log10(trade_count + 1.0) * 1.25)
-        momentum = min(
-            10.0,
-            abs(float(row.get("momentum_1m_pct", 0.0))) * 10.0
-            + abs(float(row.get("momentum_5m_pct", 0.0))) * 2.0,
+        momentum_1m = abs(float(row.get("momentum_1m_pct", 0.0)))
+        momentum_5m = abs(float(row.get("momentum_5m_pct", 0.0)))
+        momentum = min(10.0, momentum_1m * 8.0 + momentum_5m * 2.5)
+        range_1m = max(0.0, float(row.get("range_1m_pct", 0.0)))
+        range_5m = max(0.0, float(row.get("range_5m_pct", 0.0)))
+        volatility_1m = (
+            max(0.0, 10.0 - abs(range_1m - 0.25) * 15.0)
+            if range_1m > 0
+            else 4.0
         )
-        short_range = float(row.get("range_1m_pct", 0.0))
-        volatility = (
-            max(0.0, 10.0 - abs(short_range - 0.25) * 15.0) if short_range > 0 else 5.0
+        volatility_5m = (
+            max(0.0, 10.0 - abs(range_5m - 0.8) * 5.0)
+            if range_5m > 0
+            else 4.0
         )
+        volatility = 0.6 * volatility_1m + 0.4 * volatility_5m
         spread_pct = row.get("spread_pct")
         spread = (
             5.0
@@ -395,11 +407,11 @@ class UniverseMarketContext:
             else max(0.0, min(10.0, 10.0 - max(0.0, float(spread_pct)) * 200.0))
         )
         return round(
-            0.35 * liquidity
-            + 0.25 * momentum
-            + 0.15 * volatility
+            0.40 * momentum
+            + 0.20 * volatility
+            + 0.10 * liquidity
             + 0.15 * spread
-            + 0.10 * activity,
+            + 0.15 * activity,
             6,
         )
 
