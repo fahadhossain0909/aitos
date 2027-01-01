@@ -89,6 +89,7 @@ class CanonicalMarketDataPersistenceSink:
         self._batch_size_samples: deque[int] = deque(maxlen=2048)
         self._inbox_register_samples_ms: deque[float] = deque(maxlen=2048)
         self._inbox_batch_freeze_samples_ms: deque[float] = deque(maxlen=2048)
+        self._inbox_freeze_claim_samples_ms: deque[float] = deque(maxlen=2048)
         self._inbox_claim_samples_ms: deque[float] = deque(maxlen=2048)
         self._projection_samples_ms: deque[float] = deque(maxlen=2048)
         self._inbox_complete_samples_ms: deque[float] = deque(maxlen=2048)
@@ -714,6 +715,9 @@ class CanonicalMarketDataPersistenceSink:
                 existing_batch_id,
             ), batch_events in grouped.items():
                 batch_id = existing_batch_id
+                lease_owner = self._inbox_lease_owner
+                claim = None
+                combined_claim = False
                 if batch_id is None:
                     entry_ids = list(
                         dict.fromkeys(
@@ -721,37 +725,63 @@ class CanonicalMarketDataPersistenceSink:
                             for event in batch_events
                         )
                     )
-                    freeze_started = time.perf_counter()
-                    try:
-                        frozen = await inbox.create_market_event_batch(
-                            stream_key=stream_key,
-                            consumer_group=consumer_group,
-                            entry_ids=entry_ids,
-                        )
-                    finally:
-                        self._inbox_batch_freeze_samples_ms.append(
-                            (time.perf_counter() - freeze_started) * 1000.0
-                        )
-                    if frozen is None:
-                        raise RuntimeError(
-                            "could not freeze exact Redis entries into a durable batch"
-                        )
-                    batch_id = str(frozen["batch_id"])
+                    freeze_and_claim = getattr(
+                        inbox, "freeze_and_claim_market_event_batch", None
+                    )
+                    if callable(freeze_and_claim):
+                        combined_claim = True
+                        combined_started = time.perf_counter()
+                        try:
+                            claim = await freeze_and_claim(
+                                stream_key=stream_key,
+                                consumer_group=consumer_group,
+                                entry_ids=entry_ids,
+                                lease_owner=lease_owner,
+                                lease_seconds=120.0,
+                            )
+                        finally:
+                            self._inbox_freeze_claim_samples_ms.append(
+                                (time.perf_counter() - combined_started) * 1000.0
+                            )
+                        if claim is None:
+                            raise RuntimeError(
+                                "could not freeze exact Redis entries into a durable batch"
+                            )
+                        batch_id = str(claim["batch_id"])
+                        if not claim.get("claimed", False):
+                            claim = None
+                    else:
+                        freeze_started = time.perf_counter()
+                        try:
+                            frozen = await inbox.create_market_event_batch(
+                                stream_key=stream_key,
+                                consumer_group=consumer_group,
+                                entry_ids=entry_ids,
+                            )
+                        finally:
+                            self._inbox_batch_freeze_samples_ms.append(
+                                (time.perf_counter() - freeze_started) * 1000.0
+                            )
+                        if frozen is None:
+                            raise RuntimeError(
+                                "could not freeze exact Redis entries into a durable batch"
+                            )
+                        batch_id = str(frozen["batch_id"])
                 if batch_id in seen_batch_ids:
                     continue
                 seen_batch_ids.add(batch_id)
-                lease_owner = self._inbox_lease_owner
-                claim_started = time.perf_counter()
-                try:
-                    claim = await inbox.claim_market_event_batch(
-                        batch_id=batch_id,
-                        lease_owner=lease_owner,
-                        lease_seconds=120.0,
-                    )
-                finally:
-                    self._inbox_claim_samples_ms.append(
-                        (time.perf_counter() - claim_started) * 1000.0
-                    )
+                if not combined_claim:
+                    claim_started = time.perf_counter()
+                    try:
+                        claim = await inbox.claim_market_event_batch(
+                            batch_id=batch_id,
+                            lease_owner=lease_owner,
+                            lease_seconds=120.0,
+                        )
+                    finally:
+                        self._inbox_claim_samples_ms.append(
+                            (time.perf_counter() - claim_started) * 1000.0
+                        )
                 lease_fence = int(claim["lease_fence"]) if claim is not None else None
                 if claim is None:
                     # Another consumer may already be projecting this fixed batch.
@@ -1316,6 +1346,9 @@ class CanonicalMarketDataPersistenceSink:
                 "registration": self._latency_summary(self._inbox_register_samples_ms),
                 "batch_freeze": self._latency_summary(
                     self._inbox_batch_freeze_samples_ms
+                ),
+                "freeze_and_claim": self._latency_summary(
+                    self._inbox_freeze_claim_samples_ms
                 ),
                 "claim": self._latency_summary(self._inbox_claim_samples_ms),
                 "projection": self._latency_summary(self._projection_samples_ms),
