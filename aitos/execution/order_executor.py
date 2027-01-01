@@ -256,6 +256,10 @@ class SimulatedOrderExecutor(OrderExecutor):
         self, client_order_id: str, trade_id: str
     ) -> None:
         if self._canonical_intent_store is None:
+            # Preserve executor-specific synchronous acknowledgement hooks.
+            # Live/test adapters may subclass the paper executor to observe or
+            # persist acknowledgement without binding a PostgreSQL intent store.
+            self.acknowledge_execution(client_order_id, trade_id)
             self._pending_execution.pop(client_order_id, None)
             return
         row = await self._canonical_intent_store.get(client_order_id)
