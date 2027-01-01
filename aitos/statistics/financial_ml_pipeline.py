@@ -603,6 +603,130 @@ class FinancialMLPipeline:
             for result in results
         )
 
+    def event_features(self, symbol: str) -> dict[str, float]:
+        key = symbol.upper()
+        with self._lock:
+            volume_rows = self._conn.execute(
+                """SELECT close FROM financial_ml_event_bars
+                WHERE symbol=? AND bar_type='volume'
+                ORDER BY end_at DESC LIMIT 128""",
+                (key,),
+            ).fetchall()
+            dollar_rows = self._conn.execute(
+                """SELECT dollar_volume FROM financial_ml_event_bars
+                WHERE symbol=? AND bar_type='dollar'
+                ORDER BY end_at DESC LIMIT 128""",
+                (key,),
+            ).fetchall()
+            imbalance_rows = self._conn.execute(
+                """SELECT volume,signed_volume FROM financial_ml_event_bars
+                WHERE symbol=? AND bar_type='imbalance'
+                ORDER BY end_at DESC LIMIT 128""",
+                (key,),
+            ).fetchall()
+        if not volume_rows and not dollar_rows and not imbalance_rows:
+            return {
+                "event_volume_imbalance": 0.0,
+                "event_dollar_activity": 0.0,
+                "fractional_log_price": 0.0,
+            }
+        signed = sum(float(row["signed_volume"]) for row in imbalance_rows)
+        volume = sum(float(row["volume"]) for row in imbalance_rows)
+        dollar_activity = sum(float(row["dollar_volume"]) for row in dollar_rows)
+        closes = [
+            float(row["close"])
+            for row in reversed(volume_rows)
+            if float(row["close"]) > 0
+        ]
+        diff = fractional_difference(
+            [math.log(close) for close in closes],
+            order=0.4,
+            threshold=1e-3,
+        )
+        valid = [value for value in diff if value is not None]
+        return {
+            "event_volume_imbalance": signed / volume if volume > 0 else 0.0,
+            "event_dollar_activity": math.log1p(dollar_activity),
+            "fractional_log_price": float(valid[-1]) if valid else 0.0,
+        }
+
+    def register_candidate(
+        self,
+        *,
+        candidate_id: str,
+        symbol: str,
+        side: str,
+        entry_price: float,
+        volatility: float,
+        features: Mapping[str, float],
+        created_at: Any = None,
+        trace_id: str | None = None,
+    ) -> bool:
+        if not candidate_id or not symbol:
+            raise ValueError("candidate_id and symbol are required")
+        side = str(side).upper()
+        if side not in {"LONG", "SHORT"}:
+            raise ValueError("side must be LONG or SHORT")
+        entry = _finite(entry_price, "entry_price")
+        vol = _finite(volatility, "volatility")
+        if entry <= 0 or vol <= 0:
+            raise ValueError("entry price and volatility must be positive")
+        clean = {str(k): _finite(v, str(k)) for k, v in features.items()}
+        clean.setdefault("side_sign", 1.0 if side == "LONG" else -1.0)
+        now = _utc(created_at)
+        direction = 1.0 if side == "LONG" else -1.0
+        take = entry * (1.0 + direction * self.profit_take_multiple * vol)
+        stop = entry * (1.0 - direction * self.stop_loss_multiple * vol)
+        if min(take, stop) <= 0:
+            raise ValueError("barrier prices must be positive")
+        with self._lock:
+            cursor = self._conn.execute(
+                """INSERT OR IGNORE INTO financial_ml_candidates
+                (candidate_id,symbol,side,created_at,entry_price,volatility,
+                 take_price,stop_price,expires_at,features_json,trace_id)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    candidate_id,
+                    symbol.upper(),
+                    side,
+                    now.isoformat(),
+                    entry,
+                    vol,
+                    take,
+                    stop,
+                    _iso(now.timestamp() + self.max_holding_seconds),
+                    json.dumps(clean, sort_keys=True, allow_nan=False),
+                    trace_id,
+                ),
+            )
+            self._conn.commit()
+            return cursor.rowcount == 1
+
+    def has_candidate(self, candidate_id: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM financial_ml_candidates WHERE candidate_id=?",
+                (candidate_id,),
+            ).fetchone()
+        return row is not None
+
+    def reject_candidate(self, candidate_id: str, reason: str) -> bool:
+        if not candidate_id or not reason:
+            return False
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE financial_ml_candidates SET status='REJECTED', outcome_json=? "
+                "WHERE candidate_id=? AND status='PENDING'",
+                (
+                    json.dumps(
+                        {"rejection_reason": str(reason), "counterfactual": True}
+                    ),
+                    candidate_id,
+                ),
+            )
+            self._conn.commit()
+            return cursor.rowcount == 1
+
     def observe_price(self, symbol: str, price: float, timestamp: Any = None) -> int:
         """Resolve unfilled proposals as counterfactual markouts, never realised PnL."""
         value = _finite(price, "price")

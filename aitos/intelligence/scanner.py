@@ -1382,10 +1382,34 @@ class OpportunityScanner(AITOSModule):
             event_id=str(event.event_id or f"{symbol}:{trade.trade_id}"),
         )
         work_item = (symbol, research_event, float(trade.price), event.event_time)
-        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        worker_task = getattr(self, "_financial_ml_worker_task", None)
+        queue = getattr(self, "_financial_ml_queue", None)
         symbol_lock = self._financial_ml_symbol_locks.setdefault(symbol, asyncio.Lock())
+
+        if queue is None or worker_task is None:
+            # Compatibility path for pre-initialize callers and isolated tests.
+            # The production path starts the batch worker before subscribing.
+            try:
+                async with symbol_lock:
+                    worker = asyncio.create_task(
+                        asyncio.to_thread(self._process_live_trade_analytics, work_item)
+                    )
+                    try:
+                        await asyncio.shield(worker)
+                    except asyncio.CancelledError:
+                        await worker
+                        raise
+            except Exception:
+                self._financial_ml_event_errors += 1
+                raise
+            self._financial_ml_events_processed += 1
+            return
+        if worker_task.done():
+            raise RuntimeError("financial-ML batch worker is not running")
+
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         async with symbol_lock:
-            await self._financial_ml_queue.put((work_item, future, time.monotonic()))
+            await queue.put((work_item, future, time.monotonic()))
         try:
             # The Redis entry is ACKed only after the batch's durable SQLite
             # transaction and candidate markout updates have completed.
