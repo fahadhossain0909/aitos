@@ -1030,16 +1030,27 @@ class OpportunityScanner(AITOSModule):
                 "ranked_top10_symbols": list(
                     getattr(self, "_last_universe_ranked_top10_symbols", ())
                 ),
+                "ranked_top10_scores": [
+                    {"symbol": symbol, "score": score}
+                    for symbol, score in getattr(
+                        self, "_aitos_last_universe_ranked_scores", ()
+                    )[:10]
+                ],
                 "ranked_top5_symbols": list(
                     getattr(self, "_last_universe_ranked_top5_symbols", ())
                 ),
+                "market_reference_symbol": self._reference_symbol,
                 "deep_rotation": {
                     "cursor": int(getattr(self, "_aitos_deep_rotation_cursor", 0)),
+                    "cycles": int(getattr(self, "_aitos_deep_rotation_cycles", 0)),
                     "pool_size": len(
                         getattr(self, "_aitos_deep_rotation_pool_symbols", ())
                     ),
                     "pool_symbols": list(
                         getattr(self, "_aitos_deep_rotation_pool_symbols", ())
+                    ),
+                    "last_selected_symbols": list(
+                        getattr(self, "_aitos_deep_rotation_last_symbols", ())
                     ),
                     "last_selected_symbol": getattr(
                         self, "_aitos_deep_rotation_last_symbol", None
