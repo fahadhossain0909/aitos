@@ -1248,9 +1248,7 @@ class OpportunityScanner(AITOSModule):
             event_id=str(event.event_id or f"{symbol}:{trade.trade_id}"),
         )
         work_item = (symbol, research_event, float(trade.price), event.event_time)
-        symbol_lock = self._financial_ml_symbol_locks.setdefault(
-            symbol, asyncio.Lock()
-        )
+        symbol_lock = self._financial_ml_symbol_locks.setdefault(symbol, asyncio.Lock())
         async with symbol_lock:
             worker = asyncio.create_task(
                 asyncio.to_thread(self._process_live_trade_analytics, work_item)
