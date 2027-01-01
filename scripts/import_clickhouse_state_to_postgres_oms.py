@@ -289,6 +289,18 @@ def _select_clickhouse_source(client: Any, source: str) -> tuple[str, bool, str]
     return selected, scoped, final_clause
 
 
+def _clickhouse_fixed_string(value: Any) -> str:
+    """Decode ClickHouse FixedString values returned as bytes by clickhouse-connect."""
+    if isinstance(value, bytes):
+        try:
+            text = value.decode("ascii")
+        except UnicodeDecodeError as exc:
+            raise ValueError("ClickHouse FixedString contains non-ASCII bytes") from exc
+    else:
+        text = str(value)
+    return text.rstrip("\x00")
+
+
 def _scoped_payload_hash(payload: dict[str, Any], account_scope: str) -> str:
     canonical = dict(payload)
     embedded = canonical.get("account_scope")
@@ -539,7 +551,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                                         )
                                         if scoped:
                                             occurrence = int(stored_occurrence)
-                                            if fingerprint != str(stored_fingerprint):
+                                            if fingerprint != _clickhouse_fixed_string(stored_fingerprint):
                                                 raise RuntimeError(
                                                     "scoped ClickHouse source fingerprint mismatch"
                                                 )
@@ -554,9 +566,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                                             expected_hash = _scoped_payload_hash(
                                                 item["payload"], scope
                                             )
-                                            if expected_hash != str(
-                                                stored_payload_hash
-                                            ):
+                                            if expected_hash != _clickhouse_fixed_string(stored_payload_hash):
                                                 raise RuntimeError(
                                                     "scoped ClickHouse canonical payload hash mismatch"
                                                 )
