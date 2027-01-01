@@ -218,8 +218,7 @@ class UniverseMarketContext:
             # five-minute baseline for the whole 600-symbol universe.
             sampled = (
                 not history
-                or timestamp - history[-1][0]
-                >= PRICE_HISTORY_SAMPLE_INTERVAL_SECONDS
+                or timestamp - history[-1][0] >= PRICE_HISTORY_SAMPLE_INTERVAL_SECONDS
             )
             if sampled:
                 history.append((timestamp, price))
