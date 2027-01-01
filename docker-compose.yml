@@ -13,9 +13,8 @@ services:
     command:
       - |
         set -eu
-        : "$REDIS_PASSWORD"
+        : "$(printenv REDIS_PASSWORD)"
         umask 077
-        escaped_password="$(printf '%s' "$REDIS_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')"
         {
           printf '%s\n' 'bind 0.0.0.0'
           printf '%s\n' 'protected-mode yes'
@@ -27,7 +26,7 @@ services:
           printf '%s\n' 'auto-aof-rewrite-min-size 64mb'
           printf 'maxmemory %s\n' "${REDIS_MAXMEMORY:-2gb}"
           printf '%s\n' 'maxmemory-policy noeviction'
-          printf 'requirepass "%s"\n' "$escaped_password"
+          printf 'requirepass %s\n' "$(printenv REDIS_PASSWORD)"
         } > /tmp/redis.conf
         chmod 600 /tmp/redis.conf
         exec redis-server /tmp/redis.conf
