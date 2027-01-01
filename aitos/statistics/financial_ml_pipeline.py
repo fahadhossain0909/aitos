@@ -601,57 +601,66 @@ class FinancialMLPipeline:
         now = _utc(timestamp)
         resolved = 0
         with self._lock:
-            rows = self._conn.execute(
-                """SELECT * FROM financial_ml_candidates
-                WHERE symbol=? AND status='REJECTED' AND created_at<=?
-                ORDER BY created_at ASC LIMIT 5000""",
-                (symbol.upper(), now.isoformat()),
-            ).fetchall()
-            for row in rows:
-                side = 1.0 if row["side"] == "LONG" else -1.0
-                take_hit = (
-                    value >= row["take_price"]
-                    if side > 0
-                    else value <= row["take_price"]
-                )
-                stop_hit = (
-                    value <= row["stop_price"]
-                    if side > 0
-                    else value >= row["stop_price"]
-                )
-                expired = now >= _utc(row["expires_at"])
-                if not (take_hit or stop_hit or expired):
-                    continue
-                gross = side * (value / float(row["entry_price"]) - 1.0)
-                net = gross - self.round_trip_cost_bps / 10_000.0
-                label = 1 if net > 0 else 0
-                barrier = "take" if take_hit else "stop" if stop_hit else "vertical"
-                outcome = {
-                    "barrier": barrier,
-                    "counterfactual": True,
-                    "replay_type": "live_market_markout",
-                    "gross_return": gross,
-                    "net_return": net,
-                    "cost_bps": self.round_trip_cost_bps,
-                    "entry_price": float(row["entry_price"]),
-                    "observed_price": value,
-                }
-                cursor = self._conn.execute(
-                    """UPDATE financial_ml_candidates SET status='RESOLVED',
-                    label=?,gross_return=?,net_return=?,label_resolution_time=?,
-                    outcome_provenance='COUNTERFACTUAL_LIVE_MARKOUT',outcome_json=?
-                    WHERE candidate_id=? AND status='REJECTED'""",
-                    (
-                        label,
-                        gross,
-                        net,
-                        now.isoformat(),
-                        json.dumps(outcome, sort_keys=True),
-                        row["candidate_id"],
-                    ),
-                )
-                resolved += max(0, cursor.rowcount)
-            self._conn.commit()
+            owns_transaction = not self._conn.in_transaction
+            if owns_transaction:
+                self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._conn.execute(
+                    """SELECT * FROM financial_ml_candidates
+                    WHERE symbol=? AND status='REJECTED' AND created_at<=?
+                    ORDER BY created_at ASC LIMIT 5000""",
+                    (symbol.upper(), now.isoformat()),
+                ).fetchall()
+                for row in rows:
+                    side = 1.0 if row["side"] == "LONG" else -1.0
+                    take_hit = (
+                        value >= row["take_price"]
+                        if side > 0
+                        else value <= row["take_price"]
+                    )
+                    stop_hit = (
+                        value <= row["stop_price"]
+                        if side > 0
+                        else value >= row["stop_price"]
+                    )
+                    expired = now >= _utc(row["expires_at"])
+                    if not (take_hit or stop_hit or expired):
+                        continue
+                    gross = side * (value / float(row["entry_price"]) - 1.0)
+                    net = gross - self.round_trip_cost_bps / 10_000.0
+                    label = 1 if net > 0 else 0
+                    barrier = "take" if take_hit else "stop" if stop_hit else "vertical"
+                    outcome = {
+                        "barrier": barrier,
+                        "counterfactual": True,
+                        "replay_type": "live_market_markout",
+                        "gross_return": gross,
+                        "net_return": net,
+                        "cost_bps": self.round_trip_cost_bps,
+                        "entry_price": float(row["entry_price"]),
+                        "observed_price": value,
+                    }
+                    cursor = self._conn.execute(
+                        """UPDATE financial_ml_candidates SET status='RESOLVED',
+                        label=?,gross_return=?,net_return=?,label_resolution_time=?,
+                        outcome_provenance='COUNTERFACTUAL_LIVE_MARKOUT',outcome_json=?
+                        WHERE candidate_id=? AND status='REJECTED'""",
+                        (
+                            label,
+                            gross,
+                            net,
+                            now.isoformat(),
+                            json.dumps(outcome, sort_keys=True),
+                            row["candidate_id"],
+                        ),
+                    )
+                    resolved += max(0, cursor.rowcount)
+                if owns_transaction:
+                    self._conn.execute("COMMIT")
+            except Exception:
+                if owns_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
         return resolved
 
     def pending_counterfactual_labels(
