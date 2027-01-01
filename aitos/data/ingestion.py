@@ -73,11 +73,12 @@ def _configured_bool(name: str, default: bool) -> bool:
 def _persistence_worker_configuration(cpu_worker_budget: int) -> tuple[int, int]:
     """Size async persistence fan-out and per-worker batch headroom."""
     budget = max(1, int(cpu_worker_budget))
-    # Durable inbox/projection is network-I/O bound. On the six-vCPU staging
-    # profile, allow one extra I/O worker while keeping the five-connection
-    # PostgreSQL pool and the event bus's bounded 64-message in-flight ceiling intact.
+    # Durable inbox/projection is network-I/O bound. Allow one extra I/O
+    # worker on larger hosts, but keep each subscription within the public
+    # EventBus max_in_flight contract (1..32). The global Redis consumer
+    # semaphore independently caps aggregate concurrency across subscriptions.
     workers = min(4, budget + 1 if budget >= 3 else budget)
-    return workers, min(64, max(16, workers * 16))
+    return workers, min(32, max(16, workers * 8))
 
 
 class DataIngestionService(_LegacyDataIngestionService):
