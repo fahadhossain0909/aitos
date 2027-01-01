@@ -149,6 +149,19 @@ async def _import_one(
     )
 
 
+def _clickhouse_final_clause(engine: str) -> str:
+    """Return FINAL only for engines that support merge-on-read semantics."""
+    engine_name = engine.split("(", 1)[0].strip()
+    final_engines = (
+        "ReplacingMergeTree",
+        "SummingMergeTree",
+        "AggregatingMergeTree",
+        "CollapsingMergeTree",
+        "GraphiteMergeTree",
+    )
+    return " FINAL" if any(engine_name.endswith(name) for name in final_engines) else ""
+
+
 def _select_clickhouse_source(client: Any, source: str) -> tuple[str, bool]:
     """Select the scoped source and verify a retained physical-source backup."""
     target = f"{source}_v2"
@@ -233,14 +246,30 @@ def _select_clickhouse_source(client: Any, source: str) -> tuple[str, bool]:
             and field in columns.get(companion, set())
             for field in scoped_fields
         ):
+            engine_rows = client.query(
+                "SELECT name,engine FROM system.tables "
+                "WHERE database=currentDatabase() AND name IN "
+                f"({quoted_names})"
+            ).result_rows
+            engines = {str(name): str(engine) for name, engine in engine_rows}
+            if selected not in engines or companion not in engines:
+                raise RuntimeError(
+                    f"ClickHouse source/backup engine metadata is missing for {source}"
+                )
+            if engines[selected] != engines[companion]:
+                raise RuntimeError(
+                    f"ClickHouse source/backup engine mismatch for {source}: "
+                    f"{engines[selected]} != {engines[companion]}"
+                )
+            final_clause = _clickhouse_final_clause(engines[selected])
             tuple_fields = ",".join(scoped_fields)
             selected_hash = client.query(
                 f"SELECT count(),sum(cityHash64(tuple({tuple_fields}))) "
-                f"FROM {selected} FINAL"
+                f"FROM {selected}{final_clause}"
             ).result_rows[0]
             companion_hash = client.query(
                 f"SELECT count(),sum(cityHash64(tuple({tuple_fields}))) "
-                f"FROM {companion} FINAL"
+                f"FROM {companion}{final_clause}"
             ).result_rows[0]
             if tuple(selected_hash) != tuple(companion_hash):
                 raise RuntimeError(
