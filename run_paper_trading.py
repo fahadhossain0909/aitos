@@ -657,6 +657,11 @@ async def _run_paper_trading(cleanup: AsyncExitStack) -> None:
     canonical_restore = await canonical_writer.restore_lifecycle(
         components.trade_lifecycle
     )
+    if legacy_restored_count > 0 and canonical_restore["open"] == 0:
+        raise RuntimeError(
+            "paper startup blocked: ClickHouse has open legacy trades but PostgreSQL "
+            "OMS restored none; import/restore the canonical OMS before projection repair"
+        )
     restored_count = canonical_restore["open"]
     logger.warning(
         "canonical PostgreSQL OMS restored paper lifecycle state",
