@@ -430,6 +430,7 @@ def test_deep_rotation_tracks_last_symbol_when_rank_order_changes():
     assert first == ["S0", "S1"]
     # Continue after S1 in the newly ranked pool, not at a stale numeric index.
     assert second == ["S3", "S2"]
+    assert scanner._aitos_deep_rotation_last_symbol == "S2"
 
 
 def test_higher_timeframe_context_remains_mandatory_after_short_term_discovery():
