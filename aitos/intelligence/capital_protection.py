@@ -650,14 +650,22 @@ class CapitalReservation:
             try:
                 self._conn.execute("BEGIN IMMEDIATE")
                 old = self._conn.execute(
-                    "SELECT owner_id FROM capital_reservations WHERE symbol=?",
+                    "SELECT owner_id, expires_at FROM capital_reservations WHERE symbol=?",
                     (reservation.symbol.upper(),),
                 ).fetchone()
-                if old is not None and old[0] != self._owner_id:
+                # A confirmed open position may reclaim an expired lease after
+                # a Paper/runtime restart. Never steal an unexpired reservation
+                # from another active owner.
+                if (
+                    old is not None
+                    and old[0] != self._owner_id
+                    and float(old[1]) > time.time()
+                ):
                     raise ValueError("restored reservation belongs to another owner")
                 self._conn.execute(
                     "INSERT INTO capital_reservations VALUES (?,?,?,?,?) "
                     "ON CONFLICT(symbol) DO UPDATE SET "
+                    "owner_id=excluded.owner_id, "
                     "capital_usd=MAX(capital_usd,excluded.capital_usd), "
                     "risk_budget_usd=MAX(risk_budget_usd,excluded.risk_budget_usd), "
                     "expires_at=excluded.expires_at",
