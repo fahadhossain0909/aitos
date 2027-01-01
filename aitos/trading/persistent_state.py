@@ -1797,7 +1797,32 @@ class IdempotentOrderExecutor(OrderExecutor):
                         self._completed[key] = result
 
             task.add_done_callback(settle)
-        return await asyncio.shield(task)
+        # Use a per-caller proxy future rather than asyncio.shield. A shield
+        # future can be orphaned if caller cancellation races with inner-task
+        # failure; the owned task remains observed by the settle callback above.
+        waiter: asyncio.Future[OrderResult] = asyncio.get_running_loop().create_future()
+
+        def relay_submission_result(
+            finished: asyncio.Future[OrderResult],
+        ) -> None:
+            if waiter.done():
+                return
+            if finished.cancelled():
+                waiter.cancel()
+                return
+            exception = finished.exception()
+            if exception is not None:
+                waiter.set_exception(exception)
+            else:
+                waiter.set_result(finished.result())
+
+        task.add_done_callback(relay_submission_result)
+        try:
+            return await waiter
+        except asyncio.CancelledError:
+            if not waiter.done():
+                waiter.cancel()
+            raise
 
     async def _submit_with_recovery(
         self, key: str, request: OrderRequest
