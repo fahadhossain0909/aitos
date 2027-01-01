@@ -41,6 +41,18 @@ async def test_high_volume_market_streams_are_bounded() -> None:
 
 
 @pytest.mark.asyncio
+async def test_global_trade_stream_retains_enough_events_for_bounded_research_replay() -> None:
+    redis = RecordingRedis()
+    bus = EventBus(redis)
+    await bus.initialize({})
+
+    await bus.publish(Event(topic="market.trade", payload={"symbol": "BTCUSDT"}))
+
+    assert RecordingRedis.xadd.await_args.kwargs["maxlen"] == 100_000
+    assert RecordingRedis.xadd.await_args.kwargs["approximate"] is True
+
+
+@pytest.mark.asyncio
 async def test_protected_streams_remain_unbounded() -> None:
     redis = RecordingRedis()
     bus = EventBus(redis)
