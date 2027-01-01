@@ -9,6 +9,7 @@ import pytest
 from scripts.import_clickhouse_state_to_postgres_oms import (
     _manifest_row,
     _scoped_payload_hash,
+    _select_clickhouse_source,
     run,
 )
 from scripts.migrate_scoped_clickhouse_state import (
@@ -414,3 +415,80 @@ def test_unattributed_source_rows_are_quarantined_and_block_import(
     row = json.loads(quarantine.read_text(encoding="utf-8").strip())
     assert row["reason"].startswith("ValueError:")
     assert row["raw_payload"] == raw
+
+
+def test_scope_keyed_source_uses_and_verifies_import_backup():
+    fields = (
+        "account_scope",
+        "trade_id",
+        "symbol",
+        "state",
+        "legacy_payload_json",
+        "updated_at",
+        "source_fingerprint",
+        "source_occurrence",
+        "payload_sha256",
+    )
+    rows = [
+        (RUNTIME_SOURCE, field) for field in fields
+    ] + [
+        (f"{RUNTIME_SOURCE}_import_backup_v1", field) for field in fields
+    ]
+
+    class FakeClient:
+        def query(self, query):
+            if "system.columns" in query:
+                return SimpleNamespace(result_rows=rows)
+            if "cityHash64" in query:
+                return SimpleNamespace(result_rows=[(4, 987654321)])
+            return SimpleNamespace(result_rows=[(86,)])
+
+    assert _select_clickhouse_source(FakeClient(), RUNTIME_SOURCE) == (
+        RUNTIME_SOURCE,
+        True,
+    )
+
+
+def test_scope_keyed_source_without_retained_backup_fails_closed():
+    class FakeClient:
+        def query(self, query):
+            if "system.columns" in query:
+                return SimpleNamespace(
+                    result_rows=[(RUNTIME_SOURCE, "account_scope")]
+                )
+            raise AssertionError("no data query should run without a backup")
+
+    with pytest.raises(RuntimeError, match="no retained source backup"):
+        _select_clickhouse_source(FakeClient(), RUNTIME_SOURCE)
+
+
+def test_scope_keyed_source_rejects_import_backup_fingerprint_mismatch():
+    fields = (
+        "account_scope",
+        "trade_id",
+        "symbol",
+        "state",
+        "legacy_payload_json",
+        "updated_at",
+        "source_fingerprint",
+        "source_occurrence",
+        "payload_sha256",
+    )
+    rows = [
+        (RUNTIME_SOURCE, field) for field in fields
+    ] + [
+        (f"{RUNTIME_SOURCE}_import_backup_v1", field) for field in fields
+    ]
+
+    class FakeClient:
+        def query(self, query):
+            if "system.columns" in query:
+                return SimpleNamespace(result_rows=rows)
+            if "cityHash64" in query:
+                if f"FROM {RUNTIME_SOURCE} FINAL" in query:
+                    return SimpleNamespace(result_rows=[(4, 987654321)])
+                return SimpleNamespace(result_rows=[(4, 123456789)])
+            return SimpleNamespace(result_rows=[(86,)])
+
+    with pytest.raises(RuntimeError, match="fingerprint mismatch"):
+        _select_clickhouse_source(FakeClient(), RUNTIME_SOURCE)
