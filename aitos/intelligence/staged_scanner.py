@@ -157,6 +157,7 @@ def _select_deep_symbols(scanner: Any, ranked_top10: list[str]) -> list[str]:
     )
     return selected
 
+
 async def _scan_deep_symbols(
     scanner: Any,
     symbols: list[str],
