@@ -83,11 +83,10 @@ backup_clickhouse() {
     mkdir -p "${DEST}/clickhouse"
     local backup_id="aitos_${STAMP}"
     local ch_user="${CLICKHOUSE_USER:-default}"
-    local ch_pass="${CLICKHOUSE_PASSWORD:-}"
     log "ClickHouse: BACKUP DATABASE aitos TO File('${backup_id}')"
     local query_result
     query_result="$(docker exec "$CH_CONTAINER" clickhouse-client \
-        --user "$ch_user" --password "$ch_pass" \
+        --user "$ch_user" \
         --query "BACKUP DATABASE aitos TO File('${backup_id}')")"
     case "$query_result" in
         *BACKUP_CREATED*) ;;
