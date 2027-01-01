@@ -569,6 +569,157 @@ class PostgresMarketDataRepository:
         )
         return results[0]
 
+    async def freeze_and_claim_market_event_batch(
+        self,
+        *,
+        stream_key: str,
+        consumer_group: str,
+        entry_ids: list[str],
+        lease_owner: str,
+        lease_seconds: float = 120.0,
+    ) -> dict[str, Any] | None:
+        """Freeze exact inbox membership and acquire its fenced lease atomically.
+
+        Fresh Redis deliveries previously required separate registration, batch
+        freeze, and claim transactions. This combines the latter two while
+        preserving immutable membership and the PostgreSQL fencing generation.
+        """
+        self._require_initialized()
+        if not str(stream_key).strip() or not str(consumer_group).strip():
+            raise ValueError("Redis stream and consumer group must be non-empty")
+        if not str(lease_owner).strip():
+            raise ValueError("a non-empty lease owner is required")
+        requested = list(dict.fromkeys(str(item) for item in entry_ids))
+        if not requested or any(not item for item in requested):
+            raise ValueError("entry_ids must contain non-empty Redis IDs")
+        if len(requested) > 1000:
+            raise ValueError("market event batch cannot exceed 1000 entries")
+        duration = max(1.0, min(300.0, float(lease_seconds)))
+        material = "\n".join([stream_key, consumer_group, *requested]).encode(
+            "utf-8"
+        )
+        batch_id = hashlib.sha256(material).hexdigest()
+
+        async with self._pool.acquire() as conn, conn.transaction():
+            existing = await conn.fetchrow(
+                """
+                SELECT batch_id, expected_count
+                FROM aitos_market_event_batches
+                WHERE batch_id = $1
+                FOR UPDATE
+                """,
+                batch_id,
+            )
+            if existing is None:
+                rows = await conn.fetch(
+                    """
+                    SELECT entry_id
+                    FROM aitos_market_event_inbox
+                    WHERE stream_key = $1 AND consumer_group = $2
+                      AND status = 'pending' AND batch_id IS NULL
+                      AND entry_id = ANY($3::text[])
+                    ORDER BY array_position($3::text[], entry_id)
+                    FOR UPDATE SKIP LOCKED
+                    """,
+                    stream_key,
+                    consumer_group,
+                    requested,
+                )
+                if len(rows) != len(requested):
+                    return None
+                await conn.execute(
+                    """
+                    INSERT INTO aitos_market_event_batches
+                        (batch_id, stream_key, consumer_group, expected_count)
+                    VALUES ($1, $2, $3, $4)
+                    """,
+                    batch_id,
+                    stream_key,
+                    consumer_group,
+                    len(requested),
+                )
+                item_rows = await conn.fetch(
+                    """
+                    WITH requested AS (
+                        SELECT entry_id, (ordinality - 1)::integer AS ordinal
+                        FROM unnest($3::text[]) WITH ORDINALITY
+                             AS requested_entries(entry_id, ordinality)
+                    ),
+                    updated AS (
+                        UPDATE aitos_market_event_inbox AS inbox
+                        SET status = 'batched',
+                            batch_id = $4,
+                            batch_position = requested.ordinal,
+                            updated_at = now()
+                        FROM requested
+                        WHERE inbox.stream_key = $1
+                          AND inbox.consumer_group = $2
+                          AND inbox.entry_id = requested.entry_id
+                          AND inbox.status = 'pending'
+                          AND inbox.batch_id IS NULL
+                        RETURNING inbox.entry_id, inbox.batch_position
+                    )
+                    INSERT INTO aitos_market_event_batch_items
+                        (batch_id, stream_key, consumer_group, entry_id, ordinal)
+                    SELECT $4, $1, $2, updated.entry_id, updated.batch_position
+                    FROM updated
+                    RETURNING entry_id
+                    """,
+                    stream_key,
+                    consumer_group,
+                    requested,
+                    batch_id,
+                )
+                if len(item_rows) != len(requested):
+                    raise RuntimeError(
+                        "durable market inbox batch membership changed during freeze"
+                    )
+            elif int(existing["expected_count"]) != len(requested):
+                raise RuntimeError("durable market batch identity count mismatch")
+
+            claim = await conn.fetchrow(
+                """
+                UPDATE aitos_market_event_batches
+                SET state = 'leased', lease_owner = $2, lease_fence = lease_fence + 1,
+                    lease_until = now() + ($3 * interval '1 second'),
+                    attempts = attempts + 1, updated_at = now(), last_error = NULL
+                WHERE batch_id = $1
+                  AND state IN ('pending','leased')
+                  AND (state = 'pending' OR lease_until < now())
+                RETURNING batch_id, stream_key, consumer_group, expected_count,
+                          lease_owner, lease_fence, lease_until, attempts
+                """,
+                batch_id,
+                lease_owner,
+                duration,
+            )
+            if claim is None:
+                return {"batch_id": batch_id, "claimed": False}
+            items = await conn.fetch(
+                """
+                SELECT i.entry_id, i.event_id, i.payload::text AS payload,
+                       bi.ordinal
+                FROM aitos_market_event_batch_items bi
+                JOIN aitos_market_event_inbox i
+                  ON i.stream_key = bi.stream_key
+                 AND i.consumer_group = bi.consumer_group
+                 AND i.entry_id = bi.entry_id
+                WHERE bi.batch_id = $1
+                ORDER BY bi.ordinal
+                """,
+                batch_id,
+            )
+            if len(items) != int(claim["expected_count"]):
+                raise RuntimeError("durable batch membership is incomplete")
+            return {
+                **dict(claim),
+                "claimed": True,
+                "items": [
+                    {**dict(item), "payload": self._decode_payload(item["payload"])}
+                    for item in items
+                ],
+            }
+
     async def create_market_event_batch(
         self,
         *,
