@@ -368,6 +368,8 @@ class UniverseMarketContext:
             ),
             "range_1m_pct": range_1m,
             "range_5m_pct": range_5m,
+            "momentum_1m_ready": price_1m > 0 and count_1m >= 2,
+            "momentum_5m_ready": price_5m > 0 and count_5m >= 2,
         }
 
     @staticmethod
@@ -406,14 +408,21 @@ class UniverseMarketContext:
             if spread_pct is None
             else max(0.0, min(10.0, 10.0 - max(0.0, float(spread_pct)) * 200.0))
         )
-        return round(
+        score = (
             0.40 * momentum
             + 0.20 * volatility
             + 0.10 * liquidity
             + 0.15 * spread
-            + 0.15 * activity,
-            6,
+            + 0.15 * activity
         )
+        # Cold-start symbols should not beat symbols with proven short-horizon
+        # observations solely because their 24h turnover is large.
+        readiness = 1.0
+        if "momentum_1m_ready" in row and not row["momentum_1m_ready"]:
+            readiness *= 0.65
+        if "momentum_5m_ready" in row and not row["momentum_5m_ready"]:
+            readiness *= 0.80
+        return round(score * readiness, 6)
 
     async def rank(self):
         rows = await self.snapshot()
