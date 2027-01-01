@@ -30,7 +30,8 @@ SubscriptionCallback = Callable[[list[str], str], Awaitable[None]]
 async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, float]]:
     """Rank configured symbols and preserve the scanner's cooldown policy."""
     allowed = set(getattr(scanner, "_aitos_discovery_symbols", scanner._symbols))
-    anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
+    configured_anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
+    anchor = "BTCUSDT" if "BTCUSDT" in allowed else configured_anchor
     fingerprints = getattr(scanner, "_lightweight_fingerprints", None)
     if fingerprints is None:
         fingerprints = {}
@@ -53,6 +54,20 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
         )
         ranked.append((symbol, score))
     ranked.sort(key=lambda item: (-item[1], item[0]))
+    # Reserve one of the 50 API-key symbol slots for the stable BTC market
+    # reference. The remaining 49 slots continue to be selected dynamically
+    # from the complete eligible Futures universe by opportunity score.
+    if not any(symbol == anchor for symbol, _score in ranked):
+        if any(symbol == configured_anchor for symbol, _score in ranked):
+            anchor = configured_anchor
+    anchor_row = next(
+        ((symbol, score) for symbol, score in ranked if symbol == anchor), None
+    )
+    if anchor_row is not None:
+        ranked = [anchor_row, *(
+            item for item in ranked if item[0] != anchor
+        )]
+        scanner._reference_symbol = anchor
     scanner._last_universe_snapshot_count = len(snapshots)
     scanner._last_universe_ranked_count = len(ranked)
     scanner._last_universe_ranked_top50_symbols = tuple(

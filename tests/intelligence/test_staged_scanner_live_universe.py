@@ -290,6 +290,53 @@ async def test_full_discovery_universe_ranks_symbols_outside_initial_subscriptio
 
 
 @pytest.mark.asyncio
+async def test_btc_reference_reserves_one_slot_in_dynamic_top50_even_when_low_ranked():
+    from aitos.intelligence.staged_scanner import _rank_live_universe
+
+    symbols = ["BTCUSDT", *[f"S{i}" for i in range(60)]]
+    scanner = SimpleNamespace(
+        _symbols=symbols[:50],
+        _aitos_discovery_symbols=symbols,
+        _reference_symbol="S0",
+    )
+
+    class LowRankedBtcUniverse:
+        async def snapshot(self):
+            rows = {
+                symbol: {
+                    "last_price": 100.0,
+                    "change_pct_24h": 0.0,
+                    "quote_volume_24h": float(1000 - index) * 1e8,
+                    "range_pct_24h": 1.0,
+                }
+                for index, symbol in enumerate(symbols[1:])
+            }
+            rows["BTCUSDT"] = {
+                "last_price": 100.0,
+                "change_pct_24h": 0.0,
+                "quote_volume_24h": 1.0,
+                "range_pct_24h": 1.0,
+            }
+            return rows
+
+        @staticmethod
+        def score(row):
+            return row["quote_volume_24h"]
+
+    ranked = await _rank_live_universe(scanner, LowRankedBtcUniverse())
+    top50 = list(scanner._last_universe_ranked_top50_symbols)
+    assert len(ranked) == 61
+    assert top50[0] == "BTCUSDT"
+    assert len(top50) == 50
+    assert "S48" in top50
+    assert "S49" not in top50
+    assert scanner._reference_symbol == "BTCUSDT"
+    assert scanner._last_universe_ranked_top25_symbols[0] == "BTCUSDT"
+    assert scanner._last_universe_ranked_top10_symbols[0] == "BTCUSDT"
+    assert scanner._last_universe_ranked_top5_symbols[0] == "BTCUSDT"
+
+
+@pytest.mark.asyncio
 async def test_btc_is_preferred_as_market_reference_and_fx_xrp_rotate_into_deep_analysis():
     scanner = Scanner()
     scanner._symbols = ["BTCUSDT", "XRPUSDT", "FXSUSDT", *[f"S{i}" for i in range(7)]]
