@@ -631,9 +631,7 @@ async def _run_paper_trading(cleanup: AsyncExitStack) -> None:
     # Create the ClickHouse projection schema before reading legacy state.
     await trade_state_persistence.initialize()
     legacy_restored_count = await trade_state_persistence.restore()
-    components.trade_lifecycle.bind_postgres_canonical_oms(
-        postgres_oms, writer_fence
-    )
+    components.trade_lifecycle.bind_postgres_canonical_oms(postgres_oms, writer_fence)
     canonical_writer = components.trade_lifecycle._postgres_canonical_oms_writer
 
     async def read_projected_trade_state():
