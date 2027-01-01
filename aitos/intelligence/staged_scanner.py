@@ -117,7 +117,11 @@ def _select_deep_symbols(scanner: Any, ranked_top10: list[str]) -> list[str]:
 
     rotation = getattr(scanner, "_candidate_rotation", None)
     fingerprints = getattr(scanner, "_lightweight_fingerprints", {})
-    cursor = int(getattr(scanner, "_aitos_deep_rotation_cursor", 0)) % len(pool)
+    last_symbol = getattr(scanner, "_aitos_deep_rotation_last_symbol", None)
+    if last_symbol in pool:
+        cursor = (pool.index(last_symbol) + 1) % len(pool)
+    else:
+        cursor = int(getattr(scanner, "_aitos_deep_rotation_cursor", 0)) % len(pool)
     selected: list[str] = []
     last_index: int | None = None
     for offset in range(len(pool)):
@@ -140,6 +144,7 @@ def _select_deep_symbols(scanner: Any, ranked_top10: list[str]) -> list[str]:
         int(getattr(scanner, "_aitos_deep_rotation_cycles", 0)) + 1
     )
     scanner._aitos_deep_rotation_last_symbols = tuple(selected)
+    scanner._aitos_deep_rotation_last_symbol = selected[-1] if selected else None
     logger.info(
         "live universe deep-analysis cohort selected",
         extra={
