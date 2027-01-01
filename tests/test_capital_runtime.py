@@ -55,6 +55,52 @@ def make_opportunity(**overrides) -> Opportunity:
     return Opportunity(**values)
 
 
+def test_open_position_reconciliation_adopts_expired_prior_owner_reservation(
+    tmp_path,
+):
+    path = tmp_path / "capital_reservations.sqlite3"
+    previous = CapitalReservation(path=path, owner_id="previous-runtime")
+    current = CapitalReservation(path=path, owner_id="aitos-paper")
+    try:
+        assert previous.reserve(
+            Reservation("BTCUSDT", 50.0, 5.0),
+            available_capital_usd=100.0,
+            available_risk_usd=10.0,
+            capital_limit_usd=100.0,
+            risk_limit_usd=10.0,
+        )
+        previous._conn.execute(
+            "UPDATE capital_reservations SET expires_at=? WHERE symbol=?",
+            (datetime.now(timezone.utc).timestamp() - 1.0, "BTCUSDT"),
+        )
+        lifecycle = SimpleNamespace(
+            get_open_trades=lambda: [
+                SimpleNamespace(
+                    trade_id="restored-trade",
+                    symbol="BTCUSDT",
+                    position_size_usd=500.0,
+                    leverage=5.0,
+                    risk_amount_usd=8.0,
+                )
+            ]
+        )
+        _reconcile_open_position_reservations(
+            lifecycle, CapitalGateway(reservation=current)
+        )
+        row = current._conn.execute(
+            "SELECT owner_id, capital_usd, risk_budget_usd, expires_at "
+            "FROM capital_reservations WHERE symbol=?",
+            ("BTCUSDT",),
+        ).fetchone()
+        assert row[0] == "aitos-paper"
+        assert row[1] == pytest.approx(100.0)
+        assert row[2] == pytest.approx(8.0)
+        assert row[3] == float("inf")
+    finally:
+        previous.close()
+        current.close()
+
+
 def test_gateway_reservation_coverage_requires_owned_full_open_exposure():
     ledger = CapitalReservation()
     gateway = CapitalGateway(reservation=ledger)
