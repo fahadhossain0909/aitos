@@ -871,8 +871,7 @@ async def test_scan_and_trade_cycle_accepts_a_high_confidence_short_candidate(
         assert open_trades[0].symbol == "ETHUSDT"
         assert open_trades[0].side == TradeSide.SHORT
         assert any(
-            event.get("side") == TradeSide.SHORT.value
-            and event.get("accepted") is True
+            event.get("side") == TradeSide.SHORT.value and event.get("accepted") is True
             for event in kernel_gate_events
         )
     finally:
