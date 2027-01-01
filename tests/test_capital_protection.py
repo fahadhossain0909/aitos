@@ -340,6 +340,7 @@ def test_confirmed_exposure_can_adopt_an_expired_reservation_from_previous_owner
             "UPDATE capital_reservations SET expires_at=? WHERE symbol=?",
             (time.time() - 1.0, "BTCUSDT"),
         )
+        previous_owner._conn.commit()
         current_owner.restore_confirmed_exposure(Reservation("BTCUSDT", 80.0, 8.0))
         row = current_owner._conn.execute(
             "SELECT owner_id, capital_usd, risk_budget_usd, expires_at "
