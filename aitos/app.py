@@ -1192,6 +1192,10 @@ async def run_scan_and_trade_cycle(
                         "score": candidate.composite_score,
                         "kernel_confidence": decision.confidence,
                         "trade_state": trade.state.value,
+                        "rejection_reason": trade.rejection_reason,
+                        "portfolio_risk_rejection": portfolio_rejection,
+                        "candidate_id": getattr(candidate, "candidate_id", None),
+                        "opportunity_id": opportunity.opportunity_id,
                         "accepted_opportunities": accepted_opportunities,
                         "target_opportunities": target_opportunities,
                     }
