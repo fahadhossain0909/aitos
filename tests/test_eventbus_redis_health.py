@@ -152,3 +152,25 @@ async def test_health_clears_previous_error_after_stream_pressure_recovers():
 
     assert status.status is ModuleStatus.HEALTHY
     assert status.details["last_error"] is None
+
+
+
+@pytest.mark.asyncio
+async def test_health_degrades_when_stream_pressure_sample_is_unavailable():
+    from types import SimpleNamespace
+
+    bus = EventBus(_Redis())
+    bus._subscriptions = [
+        SimpleNamespace(topic_pattern="market.trade", group="market-persistence")
+    ]
+    bus._known_topics = {"market.trade"}
+
+    async def pressure_snapshot(*, max_groups=8):
+        raise TimeoutError("injected stream pressure timeout")
+
+    bus.queue_pressure_snapshot = pressure_snapshot
+    status = await bus.health_check()
+
+    assert status.status is ModuleStatus.DEGRADED
+    assert "pressure sample unavailable" in status.details["last_error"]
+    assert status.details["queue_pressure_sample_error"] == "TimeoutError"
