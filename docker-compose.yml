@@ -17,17 +17,17 @@ services:
         umask 077
         escaped_password="$(printf '%s' "$REDIS_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')"
         {
-          printf '%s\\n' 'bind 0.0.0.0'
-          printf '%s\\n' 'protected-mode yes'
-          printf '%s\\n' 'port 6379'
-          printf '%s\\n' 'appendonly yes'
-          printf '%s\\n' 'appendfsync everysec'
-          printf '%s\\n' 'aof-use-rdb-preamble yes'
-          printf '%s\\n' 'auto-aof-rewrite-percentage 50'
-          printf '%s\\n' 'auto-aof-rewrite-min-size 64mb'
-          printf 'maxmemory %s\\n' "${REDIS_MAXMEMORY:-2gb}"
-          printf '%s\\n' 'maxmemory-policy noeviction'
-          printf 'requirepass "%s"\\n' "$escaped_password"
+          printf '%s\n' 'bind 0.0.0.0'
+          printf '%s\n' 'protected-mode yes'
+          printf '%s\n' 'port 6379'
+          printf '%s\n' 'appendonly yes'
+          printf '%s\n' 'appendfsync everysec'
+          printf '%s\n' 'aof-use-rdb-preamble yes'
+          printf '%s\n' 'auto-aof-rewrite-percentage 50'
+          printf '%s\n' 'auto-aof-rewrite-min-size 64mb'
+          printf 'maxmemory %s\n' "${REDIS_MAXMEMORY:-2gb}"
+          printf '%s\n' 'maxmemory-policy noeviction'
+          printf 'requirepass "%s"\n' "$escaped_password"
         } > /tmp/redis.conf
         chmod 600 /tmp/redis.conf
         exec redis-server /tmp/redis.conf
