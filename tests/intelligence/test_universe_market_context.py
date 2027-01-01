@@ -269,3 +269,21 @@ def test_universe_score_rewards_short_term_opportunity_without_ignoring_liquidit
     }
 
     assert UniverseMarketContext.score(moving) > UniverseMarketContext.score(base)
+
+
+def test_high_frequency_tickers_retain_a_real_five_minute_baseline():
+    service = UniverseMarketContext()
+    for index in range(3_001):
+        timestamp = 999.0 + index * 0.1
+        price = 100.0 + index * (10.0 / 3_000.0)
+        service._apply_ticker_rows(
+            [("FASTUSDT", {"timestamp": timestamp, "last_price": price})]
+        )
+
+    row = service._memory["FASTUSDT"]
+    history = service._price_history["FASTUSDT"]
+    assert history[-1][0] - history[0][0] >= 300.0
+    assert len(history) <= 360
+    assert row["momentum_5m_pct"] == pytest.approx(10.0)
+    assert row["range_5m_pct"] > 9.0
+    assert service.health_snapshot()["short_term_5m_ready_symbols"] == 1

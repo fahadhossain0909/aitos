@@ -20,6 +20,8 @@ from aitos.market_data.bus import MarketDataBus
 from aitos.market_data.contracts import MarketEvent, MarketEventType
 
 KEY = "aitos:hmie:universe-context:v1"
+PRICE_HISTORY_SAMPLE_INTERVAL_SECONDS = 1.0
+PRICE_HISTORY_MAX_SAMPLES = 360
 
 
 def _normalize_ticker_payload(
@@ -203,14 +205,22 @@ class UniverseMarketContext:
             self.metrics["ticker_events"] += 1
             history = self._price_history.get(symbol)
             if history is None:
-                history = deque(maxlen=360)
+                history = deque(maxlen=PRICE_HISTORY_MAX_SAMPLES)
                 self._price_history[symbol] = history
             timestamp = float(row["timestamp"])
             price = float(row["last_price"])
             if history and timestamp < history[-1][0]:
                 # Out-of-order ticker frames must not corrupt rolling returns.
                 continue
-            if not history or timestamp > history[-1][0]:
+            # Ticker updates can arrive many times per second for liquid
+            # contracts. Keep a time-bounded 1 Hz sample so maxlen=360 spans
+            # six minutes instead of only a few seconds, preserving a real
+            # five-minute baseline for the whole 600-symbol universe.
+            if (
+                not history
+                or timestamp - history[-1][0]
+                >= PRICE_HISTORY_SAMPLE_INTERVAL_SECONDS
+            ):
                 history.append((timestamp, price))
             cutoff = timestamp - 300.0
             while len(history) > 2 and history[0][0] < cutoff:
@@ -391,6 +401,8 @@ class UniverseMarketContext:
             **self.metrics,
             "memory_symbols": len(self._memory),
             "price_history_symbols": len(self._price_history),
+            "price_history_sample_interval_seconds": PRICE_HISTORY_SAMPLE_INTERVAL_SECONDS,
+            "price_history_max_samples": PRICE_HISTORY_MAX_SAMPLES,
             "short_term_1m_ready_symbols": sum(
                 len(history) > 1 and history[-1][0] - history[0][0] >= 60.0
                 for history in self._price_history.values()
