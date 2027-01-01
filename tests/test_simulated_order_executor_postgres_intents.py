@@ -198,3 +198,19 @@ def test_simulated_executor_rejects_mismatched_postgres_scope():
 
     with pytest.raises(ValueError, match="scope differs"):
         executor.bind_postgres_intent_store(store)
+
+@pytest.mark.asyncio
+async def test_async_acknowledgement_preserves_sync_executor_hook_without_store():
+    class RecordingExecutor(SimulatedOrderExecutor):
+        def __init__(self):
+            super().__init__()
+            self.acknowledged = []
+
+        def acknowledge_execution(self, client_order_id, trade_id):
+            self.acknowledged.append((client_order_id, trade_id))
+
+    executor = RecordingExecutor()
+
+    await executor.acknowledge_execution_async("client-123", "trade-456")
+
+    assert executor.acknowledged == [("client-123", "trade-456")]
