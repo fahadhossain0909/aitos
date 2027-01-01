@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import socket
 from contextlib import AsyncExitStack
 
 from aitos.agents import LearningAgent, MarketAgent, PortfolioAgent, RiskAgent
@@ -18,7 +19,7 @@ from aitos.app import (
     shutdown_all,
 )
 from aitos.config.paths import get_model_data_dir
-from aitos.config.settings import get_settings
+from aitos.config.settings import get_settings, resolve_postgres_oms_dsn
 from aitos.data.market_os_persistence import MarketOSPersistence
 from aitos.data.protected_position_monitor import (
     install_protected_position_monitor,
@@ -26,6 +27,9 @@ from aitos.data.protected_position_monitor import (
 )
 from aitos.exchange.binance import BinanceFuturesAdapter
 from aitos.execution.order_executor import SimulatedOrderExecutor
+from aitos.execution.postgres_intents import PostgresCanonicalExecutionIntentStore
+from aitos.execution.postgres_oms import PostgresCanonicalOMS
+from aitos.execution.postgres_outbox_projector import PostgresOMSOutboxProjector
 from aitos.health_server import HealthServer
 from aitos.intelligence.deep_rl_policy import DeepValueRLScorer
 from aitos.learning.recorder import LearningExperienceRecorder
@@ -38,6 +42,10 @@ from aitos.runtime_connections import (
     try_connect_neo4j,
 )
 from aitos.runtime_signals import install_signal_handlers
+from aitos.storage.postgres_migrations import (
+    apply_postgres_migrations,
+    verify_postgres_schema,
+)
 from aitos.trading.persistent_state import (
     DurableTradingStateStore,
     IdempotentOrderExecutor,
@@ -515,10 +523,49 @@ async def _run_paper_trading(cleanup: AsyncExitStack) -> None:
             ),
         )
         logger.info("WIATS scanner evidence enabled in shadow-only mode")
+    paper_scope = (
+        os.getenv("AITOS_PAPER_ACCOUNT_SCOPE", "paper:default").strip()
+        or "paper:default"
+    )
+    try:
+        postgres_dsn = resolve_postgres_oms_dsn()
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
+    import asyncpg
+
+    postgres_pool = await asyncpg.create_pool(
+        dsn=postgres_dsn,
+        min_size=1,
+        max_size=5,
+        command_timeout=10,
+    )
+    cleanup.push_async_callback(postgres_pool.close)
+    await apply_postgres_migrations(postgres_pool)
+    await verify_postgres_schema(postgres_pool)
+    postgres_oms = PostgresCanonicalOMS(postgres_pool)
+    writer_id = f"paper:{socket.gethostname()}:{os.getpid()}"
+    current_generation = await postgres_oms.writer_generation(paper_scope)
+    writer_fence = await postgres_oms.acquire_writer(
+        paper_scope,
+        writer_id,
+        expected_generation=current_generation,
+    )
+    canonical_intents = PostgresCanonicalExecutionIntentStore(
+        postgres_oms, writer_fence
+    )
+    raw_order_executor = SimulatedOrderExecutor(execution_scope=paper_scope)
+    raw_order_executor.bind_postgres_intent_store(canonical_intents)
+    intent_cache = await raw_order_executor.refresh_canonical_intent_cache()
+    logger.info(
+        "paper PostgreSQL execution-intent cache refreshed",
+        extra={"aitos_extra": intent_cache},
+    )
+    paper_order_executor = IdempotentOrderExecutor(raw_order_executor)
+
     components = await build_system(
         event_bus=event_bus,
         exchange=exchange,
-        order_executor=SimulatedOrderExecutor(),
+        order_executor=paper_order_executor,
         symbols=symbols,
         kline_timeframe=KLINE_TIMEFRAME,
         scanner_timeframe=KLINE_TIMEFRAME,
@@ -547,7 +594,7 @@ async def _run_paper_trading(cleanup: AsyncExitStack) -> None:
     )
     state_store = DurableTradingStateStore(
         market_repo,
-        account_scope=os.getenv("AITOS_PAPER_ACCOUNT_SCOPE", "paper:default"),
+        account_scope=paper_scope,
         require_scoped_schema=True,
     )
     # Explicitly opted-in shadow mirror only: legacy recovery remains authoritative.
@@ -581,46 +628,74 @@ async def _run_paper_trading(cleanup: AsyncExitStack) -> None:
         event_bus, components.trade_lifecycle, persistence_store
     )
     cleanup.push_async_callback(trade_state_persistence.shutdown)
-    # Ensure runtime-state tables and event subscriptions exist before recovery.
-    # Restoring before initialization could query a table that has not yet been
-    # created on a fresh/recreated ClickHouse volume.
+    # Create the ClickHouse projection schema before reading legacy state.
     await trade_state_persistence.initialize()
-    # Persist every entry intent before submission and recover uncertain submits
-    # by exchange client-order-id lookup after a process restart.
-    if not isinstance(
-        components.trade_lifecycle._order_executor, IdempotentOrderExecutor
-    ):
-        components.trade_lifecycle._order_executor = IdempotentOrderExecutor(
-            components.trade_lifecycle._order_executor, state_store
+    legacy_restored_count = await trade_state_persistence.restore()
+    components.trade_lifecycle.bind_postgres_canonical_oms(
+        postgres_oms, writer_fence
+    )
+    canonical_writer = components.trade_lifecycle._postgres_canonical_oms_writer
+
+    async def read_projected_trade_state():
+        projected_open = await state_store.load_open_trades()
+        projected_closed = await state_store.load_closed_trades()
+        return [*projected_open, *projected_closed]
+
+    outbox_projector = PostgresOMSOutboxProjector(
+        postgres_oms,
+        canonical_writer,
+        worker_id=writer_id,
+        batch_size=100,
+        lease_seconds=60,
+        projection_reader=read_projected_trade_state,
+    )
+    startup_projection = await outbox_projector.run_once()
+    if startup_projection["failed"]:
+        raise RuntimeError(
+            "paper canonical OMS projection recovery failed; startup remains blocked"
+        )
+    canonical_restore = await canonical_writer.restore_lifecycle(
+        components.trade_lifecycle
+    )
+    restored_count = canonical_restore["open"]
+    logger.warning(
+        "canonical PostgreSQL OMS restored paper lifecycle state",
+        extra={
+            "aitos_extra": {
+                "legacy_clickhouse_open_trades": legacy_restored_count,
+                **canonical_restore,
+            }
+        },
+    )
+    projection_audit = await outbox_projector.audit_and_repair_scope()
+    if projection_audit["after"].get("in_sync") is not True:
+        raise RuntimeError(
+            "canonical PostgreSQL OMS and ClickHouse paper projections are not in sync"
+        )
+    if projection_audit["repaired"]:
+        logger.warning(
+            "repaired paper ClickHouse projection drift from canonical PostgreSQL OMS",
+            extra={
+                "aitos_extra": {
+                    "before": projection_audit["before"],
+                    "rebuild": projection_audit["rebuild"],
+                }
+            },
         )
     order_recovery = (
         await components.trade_lifecycle._order_executor.reconcile_pending_orders()
     )
     logger.info(
-        "durable order-intent reconciliation complete",
+        "paper PostgreSQL execution-intent reconciliation complete",
         extra={"aitos_extra": order_recovery},
     )
     if order_recovery["filled_unlinked"]:
-        logger.critical(
-            "paper startup blocked: exchange fills lack durable trade snapshots",
-            extra={"aitos_extra": order_recovery},
-        )
         raise RuntimeError(
-            "unlinked exchange fills require operator reconciliation before new entries"
+            "unlinked paper fills require operator reconciliation before new entries"
         )
+    await canonical_intents.assert_ready()
     set_open_position_provider(components.trade_lifecycle.get_open_trades)
-    # Install protection before recovery/resubscription so every subsequent
-    # scanner-driven subscription update preserves restored position symbols.
     install_protected_position_monitor()
-    restored_count = await trade_state_persistence.restore()
-    logger.info(
-        "paper lifecycle recovery initialized",
-        extra={
-            "aitos_extra": {
-                "restored_open_trades": restored_count,
-            }
-        },
-    )
     scanner_worker_pids = await warm_scanner_cpu_executor()
     logger.info(
         "scanner CPU worker pool warmed before market streams",
