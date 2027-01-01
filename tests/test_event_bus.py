@@ -184,6 +184,49 @@ async def test_live_only_subscription_discards_abandoned_consumer_pending_entrie
 
 
 @pytest.mark.asyncio
+async def test_live_only_subscription_recovers_pending_without_replaying_unread_history(
+    event_bus, monkeypatch
+):
+    group_calls = []
+    cleanup_calls = []
+    consume_calls = []
+
+    async def ensure_group(stream_key, group, *, start_id, reset_existing):
+        group_calls.append((stream_key, group, start_id, reset_existing))
+
+    async def prune_idle(*_args):
+        return None
+
+    async def cleanup_idle(*args):
+        cleanup_calls.append(args)
+
+    async def consume_loop(**kwargs):
+        consume_calls.append(kwargs)
+
+    monkeypatch.setattr(event_bus, "_ensure_group", ensure_group)
+    monkeypatch.setattr(event_bus, "_prune_idle_consumer_records", prune_idle)
+    monkeypatch.setattr(event_bus, "_cleanup_idle_live_consumers", cleanup_idle)
+    monkeypatch.setattr(event_bus, "_consume_loop", consume_loop)
+
+    async def handler(event: Event):
+        return None
+
+    await event_bus.subscribe(
+        "market.trade",
+        handler,
+        group="live-only-recovery",
+        live_only=True,
+        recover_pending=True,
+    )
+    await asyncio.sleep(0)
+
+    assert group_calls == [("stream:market.trade", "live-only-recovery", "$", True)]
+    assert consume_calls[0]["live_only"] is True
+    assert consume_calls[0]["recover_pending"] is True
+    assert cleanup_calls == []
+
+
+@pytest.mark.asyncio
 async def test_subscribe_rejects_invalid_in_flight_limit(event_bus):
     async def handler(event: Event):
         return None
@@ -194,6 +237,14 @@ async def test_subscribe_rejects_invalid_in_flight_limit(event_bus):
             handler,
             group="invalid-parallel",
             max_in_flight=0,
+        )
+
+    with pytest.raises(ValueError, match="max_in_flight"):
+        await event_bus.subscribe(
+            "market.parallel.too-large",
+            handler,
+            group="invalid-parallel-too-large",
+            max_in_flight=65,
         )
 
 

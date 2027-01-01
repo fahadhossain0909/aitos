@@ -45,7 +45,7 @@ _original_subscribe = EventBus.subscribe
 
 async def _subscribe_with_live_only(self, *args, **kwargs):
     """Accept the explicit live-only contract while preserving start_id API."""
-    live_only = kwargs.pop("live_only", None)
+    live_only = kwargs.get("live_only", None)
     if live_only is True and "start_id" not in kwargs:
         kwargs["start_id"] = "$"
     subscription = await _original_subscribe(self, *args, **kwargs)

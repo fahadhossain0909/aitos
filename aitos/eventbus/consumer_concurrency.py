@@ -56,7 +56,7 @@ def _bounded_read_count(batch_size: int, max_in_flight: int) -> int:
     return max(1, min(int(batch_size), max(1, int(max_in_flight))))
 
 
-MAX_CONSUMER_CONCURRENCY = 32
+MAX_CONSUMER_CONCURRENCY = 64
 # Revisit the Pending Entries List while a consumer is running. A one-time
 # startup reclaim strands entries that were delivered just before a previous
 # process exited (they are not idle long enough during that first scan).
@@ -432,6 +432,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
         handler: Any,
         *,
         live_only: bool = False,
+        recover_pending: bool = False,
         start_id: str = "0",
         max_in_flight: int = 1,
         concurrency_class: str = "default",
@@ -536,7 +537,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
             try:
                 while True:
                     loop_time = asyncio.get_running_loop().time()
-                    if live_only and loop_time >= next_live_cleanup_at:
+                    if live_only and not recover_pending and loop_time >= next_live_cleanup_at:
                         # Live-only groups must not replay abandoned history.
                         # Remove only old, inactive consumer identities; this
                         # bounds their PEL without touching the active reader.
@@ -554,7 +555,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                     # reclaim then stops permanently, those entries remain in
                     # the PEL forever and the group backlog grows without bound.
                     if (
-                        not live_only
+                        (not live_only or recover_pending)
                         and asyncio.get_running_loop().time() >= next_reclaim_at
                     ):
                         pending = await self._reclaim_pending(
@@ -762,7 +763,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                             f"stream:{stream_topic}",
                             group,
                             start_id=start_id,
-                            reset_existing=False,
+                            reset_existing=live_only,
                         )
                     streams_seen |= matching
                 else:
@@ -771,7 +772,7 @@ def install_eventbus_consumer_concurrency(event_bus_cls: type[Any]) -> None:
                         f"stream:{topic_pattern}",
                         group,
                         start_id=start_id,
-                        reset_existing=False,
+                        reset_existing=live_only,
                     )
 
                 for stream_topic in sorted(streams_seen):

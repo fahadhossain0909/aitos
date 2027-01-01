@@ -75,9 +75,9 @@ def _persistence_worker_configuration(cpu_worker_budget: int) -> tuple[int, int]
     budget = max(1, int(cpu_worker_budget))
     # Durable inbox/projection is network-I/O bound. On the six-vCPU staging
     # profile, allow one extra I/O worker while keeping the five-connection
-    # PostgreSQL pool and the event bus's 32-message in-flight ceiling intact.
+    # PostgreSQL pool and the event bus's bounded 64-message in-flight ceiling intact.
     workers = min(4, budget + 1 if budget >= 3 else budget)
-    return workers, min(32, max(8, workers * 8))
+    return workers, min(64, max(16, workers * 16))
 
 
 class DataIngestionService(_LegacyDataIngestionService):

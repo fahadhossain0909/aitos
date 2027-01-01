@@ -18,7 +18,7 @@ def test_consumer_concurrency_is_bounded(monkeypatch):
     assert consumer_concurrency() == 1
 
     monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "999")
-    assert consumer_concurrency() == 32
+    assert consumer_concurrency() == 64
 
     monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "invalid")
     assert consumer_concurrency() == DEFAULT_CONSUMER_CONCURRENCY
@@ -175,8 +175,14 @@ async def test_consumer_loops_share_one_process_wide_semaphore(monkeypatch):
     second.release()
 
 
+@pytest.mark.parametrize(
+    ("live_only", "recover_pending"),
+    [(False, False), (True, True)],
+)
 @pytest.mark.asyncio
-async def test_consumer_reclaims_pending_entries_after_startup_scan(monkeypatch):
+async def test_consumer_reclaims_pending_entries_after_startup_scan(
+    monkeypatch, live_only, recover_pending
+):
     import aitos.eventbus.consumer_concurrency as concurrency
 
     monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "2")
@@ -214,6 +220,8 @@ async def test_consumer_reclaims_pending_entries_after_startup_scan(monkeypatch)
             "market-persistence",
             "new-consumer",
             lambda _event: None,
+            live_only=live_only,
+            recover_pending=recover_pending,
         )
     )
     try:

@@ -98,7 +98,7 @@ PENDING_RECLAIM_MAX_PAGES = 2
 REDIS_HEALTH_PING_TIMEOUT_SECONDS = 1.5
 LIVE_CONSUMER_CLEANUP_IDLE_MS = 60_000
 IDLE_CONSUMER_RECORD_PRUNE_IDLE_MS = 3_600_000
-MAX_EVENTBUS_IN_FLIGHT = 32
+MAX_EVENTBUS_IN_FLIGHT = 64
 
 STREAM_MAXLEN_DEFAULTS = {
     "intelligence.events.normalized": 25_000,
@@ -1143,14 +1143,15 @@ class EventBus(AITOSModule):
         start_id: str = "0",
         max_in_flight: int = 1,
         recover_pending: bool = False,
+        live_only: bool | None = None,
         concurrency_class: str = "default",
         single_active_group: bool = False,
     ) -> Subscription:
         """Subscribe to a Redis Stream.
 
-        A start_id of 0 preserves replay semantics. A live-tail start creates
-        new groups at the current end; recover_pending preserves an existing
-        group cursor and reclaims pending entries after restart.
+        A start_id of 0 preserves replay semantics. live_only=True moves the
+        group cursor to the current tail even when recover_pending is enabled;
+        in that combination only already-pending entries are reclaimed.
         """
         self._require_initialized()
         if (
@@ -1163,7 +1164,8 @@ class EventBus(AITOSModule):
                 f"max_in_flight must be between 1 and {MAX_EVENTBUS_IN_FLIGHT}"
             )
         consumer_name = f"{group}-{id(handler)}"
-        live_only = start_id == "$" and not recover_pending
+        if live_only is None:
+            live_only = start_id == "$" and not recover_pending
         if "*" in topic:
             resolved_topics = [
                 t for t in self._known_topics if fnmatch.fnmatch(t, topic)
@@ -1177,7 +1179,7 @@ class EventBus(AITOSModule):
                 stream_key, group, start_id=start_id, reset_existing=live_only
             )
             await self._prune_idle_consumer_records(stream_key, group, consumer_name)
-            if live_only:
+            if live_only and not recover_pending:
                 await self._cleanup_idle_live_consumers(
                     stream_key, group, consumer_name
                 )
@@ -1201,6 +1203,7 @@ class EventBus(AITOSModule):
                 consumer=consumer_name,
                 handler=measured_handler,
                 live_only=live_only,
+                recover_pending=recover_pending,
                 start_id=start_id,
                 max_in_flight=max_in_flight,
                 concurrency_class=concurrency_class,
@@ -1589,6 +1592,7 @@ class EventBus(AITOSModule):
         handler: EventHandler,
         *,
         live_only: bool = False,
+        recover_pending: bool = False,
         start_id: str = "0",
         max_in_flight: int = 1,
     ) -> None:
@@ -1616,14 +1620,14 @@ class EventBus(AITOSModule):
                             stream_key,
                             group,
                             start_id=start_id,
-                            reset_existing=False,
+                            reset_existing=live_only,
                         )
                         streams_seen.add(stream_key)
                 if not stream_names:
                     await asyncio.sleep(POLL_INTERVAL_SECONDS)
                     continue
                 pending_entries: list[tuple[str, Any, dict[str, Any]]] = []
-                if not live_only:
+                if not live_only or recover_pending:
                     for stream_key in stream_names:
                         remaining = CONSUMER_BATCH_SIZE - len(pending_entries)
                         if remaining <= 0:
