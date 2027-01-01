@@ -1939,6 +1939,9 @@ class IdempotentOrderExecutor(OrderExecutor):
     async def reconcile_pending_orders(self) -> dict[str, Any]:
         """Reconcile crash-window intents and detect fills without trade snapshots."""
         if self._state_store is None:
+            reconcile = getattr(self._inner, "reconcile_pending_orders", None)
+            if callable(reconcile):
+                return await reconcile()
             return {"pending": 0, "filled_unlinked": [], "terminal_unfilled": []}
         unlinked = list(await self._state_store.load_unlinked_acknowledged_orders())
         pending = await self._state_store.load_pending_order_intents()
