@@ -78,7 +78,7 @@ def _persistence_worker_configuration(cpu_worker_budget: int) -> tuple[int, int]
     # independent database writes while retaining headroom for the event loop.
     # Keep bounded in-flight headroom for useful durable batches.
     workers = min(6, budget + 1 if budget >= 3 else budget)
-    return workers, min(64, max(16, workers * 16))
+    return workers, min(128, max(32, workers * 32))
 
 
 class DataIngestionService(_LegacyDataIngestionService):
