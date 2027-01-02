@@ -29,6 +29,32 @@ if [[ ! "$TAG" =~ ^staging-sha-[a-f0-9]{40}$ ]]; then
 fi
 
 cd "$APP_DIR"
+
+# Acceptance failures are not, by themselves, proof that the candidate is worse.
+# Preserve a distinct candidate image whenever the Paper process is live and
+# strict market-data readiness is healthy. The workflow may still report the
+# failed benchmark/soak/audit gate; the next repair then builds on this image
+# instead of silently discarding a partial improvement.
+candidate_state="$(docker inspect --format '{{.State.Status}}' aitos-paper 2>/dev/null || true)"
+candidate_health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' aitos-paper 2>/dev/null || true)"
+candidate_id="$(docker inspect --format '{{.Image}}' aitos-paper 2>/dev/null || true)"
+previous_id="$(docker image inspect "$IMAGE" --format '{{.Id}}' 2>/dev/null || true)"
+candidate_ready=false
+if [[ "$candidate_state" == running && "$candidate_health" == healthy && -n "$candidate_id" && -n "$previous_id" && "$candidate_id" != "$previous_id" ]]; then
+  for port in 8092 8090; do
+    if curl -fsS --connect-timeout 2 --max-time 5 \
+        "http://127.0.0.1:${port}/ready?compact=market-data" \
+        | python3 -c 'import json,sys; raise SystemExit(0 if json.load(sys.stdin).get("status") == "healthy" else 1)'; then
+      candidate_ready=true
+      break
+    fi
+  done
+fi
+if [[ "$candidate_ready" == true ]]; then
+  echo "Candidate image is live and strict-ready; preserving it despite incomplete acceptance. Continue remediation from this image."
+  exit 0
+fi
+
 : "${AITOS_IMAGE:=ghcr.io/fahadhossain0909/aitos}"
 export AITOS_IMAGE AITOS_IMAGE_TAG="$TAG" AITOS_RUNTIME_IMAGE="$IMAGE"
 
