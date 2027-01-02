@@ -56,7 +56,7 @@ def _bounded_read_count(batch_size: int, max_in_flight: int) -> int:
     return max(1, min(int(batch_size), max(1, int(max_in_flight))))
 
 
-MAX_CONSUMER_CONCURRENCY = 64
+MAX_CONSUMER_CONCURRENCY = 128
 # Revisit the Pending Entries List while a consumer is running. A one-time
 # startup reclaim strands entries that were delivered just before a previous
 # process exited (they are not idle long enough during that first scan).
