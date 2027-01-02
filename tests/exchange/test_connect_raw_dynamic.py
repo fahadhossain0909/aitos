@@ -37,6 +37,10 @@ def make_transport(**overrides):
         "last_market_event_at": None,
         "last_first_frame_at": None,
         "close_count": 0,
+        "lifecycle_rotation_count": 0,
+        "recv_timeout_count": 0,
+        "ping_timeout_count": 0,
+        "last_disconnect_class": None,
     }
     transport.update(overrides)
     return transport
