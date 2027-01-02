@@ -103,6 +103,95 @@ def _write_json(tmp_path: Path, payload: dict) -> Path:
     return path
 
 
+
+def test_preexisting_unhealthy_state_does_not_block_partial_improvement(tmp_path):
+    baseline = tmp_path / "baseline.json"
+    candidate = tmp_path / "candidate.json"
+    _write(
+        baseline,
+        {
+            "health_status": "unhealthy",
+            "module_statuses": {"event-bus": "unhealthy"},
+            "dependency_statuses": {"redis": "degraded"},
+            "metrics": {
+                "scanner_symbol_p95_ms": {"value": 2_000, "count": 12},
+                "event_loop_p95_ms": {"value": 400, "count": 120},
+            },
+        },
+    )
+    payload = _health(1_800, 360, status="unhealthy")
+    payload["readiness_summary"] = {"dependencies": {"redis": "degraded"}}
+    payload["modules"][1]["status"] = "unhealthy"
+    _write(candidate, payload)
+
+    compared = subprocess.run(
+        [sys.executable, str(SCRIPT), "compare", str(baseline), str(candidate)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert compared.returncode == 0, compared.stderr + compared.stdout
+    assert "PARTIAL_IMPROVEMENT scanner_symbol_p95_ms" in compared.stdout
+
+
+def test_new_unhealthy_state_blocks_partial_improvement(tmp_path):
+    baseline = tmp_path / "baseline.json"
+    candidate = tmp_path / "candidate.json"
+    _write(
+        baseline,
+        {
+            "health_status": "degraded",
+            "module_statuses": {"event-bus": "degraded"},
+            "dependency_statuses": {"redis": "degraded"},
+            "metrics": {
+                "scanner_symbol_p95_ms": {"value": 2_000, "count": 12},
+                "event_loop_p95_ms": {"value": 400, "count": 120},
+            },
+        },
+    )
+    payload = _health(1_500, 300, status="unhealthy")
+    payload["readiness_summary"] = {"dependencies": {"redis": "degraded"}}
+    payload["modules"][1]["status"] = "unhealthy"
+    _write(candidate, payload)
+
+    compared = subprocess.run(
+        [sys.executable, str(SCRIPT), "compare", str(baseline), str(candidate)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert compared.returncode == 1
+    assert "introduced an unhealthy overall state" in compared.stdout
+
+
+def test_new_dependency_degradation_blocks_partial_improvement(tmp_path):
+    baseline = tmp_path / "baseline.json"
+    candidate = tmp_path / "candidate.json"
+    _write(
+        baseline,
+        {
+            "health_status": "degraded",
+            "module_statuses": {"event-bus": "degraded"},
+            "dependency_statuses": {"redis": "healthy"},
+            "metrics": {
+                "scanner_symbol_p95_ms": {"value": 2_000, "count": 12},
+                "event_loop_p95_ms": {"value": 400, "count": 120},
+            },
+        },
+    )
+    payload = _health(1_500, 300, status="degraded")
+    payload["readiness_summary"] = {"dependencies": {"redis": "degraded"}}
+    _write(candidate, payload)
+
+    compared = subprocess.run(
+        [sys.executable, str(SCRIPT), "compare", str(baseline), str(candidate)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert compared.returncode == 1
+    assert "introduced dependency regressions" in compared.stdout
+
 def test_small_measured_latency_improvement_is_preserved(tmp_path):
     baseline = tmp_path / "baseline.json"
     candidate = tmp_path / "candidate.json"
