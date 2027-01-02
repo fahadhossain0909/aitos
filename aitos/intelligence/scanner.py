@@ -753,7 +753,9 @@ class OpportunityScanner(AITOSModule):
         ] = asyncio.Queue(maxsize=4096)
         self._funnel_worker_task: asyncio.Task | None = None
         self._funnel_batch_size = 32
-        self._funnel_batch_window_seconds = 0.01
+        # A slightly wider window groups short bursts from one symbol scan,
+        # reducing SQLite transaction frequency without meaningful gate delay.
+        self._funnel_batch_window_seconds = 0.025
         self._funnel_enqueued = 0
         self._funnel_persisted = 0
         self._funnel_errors = 0
@@ -1595,10 +1597,71 @@ class OpportunityScanner(AITOSModule):
                         max(0.0, loop.time() - enqueued_at) * 1000.0
                     )
 
+                batch_started = time.perf_counter()
                 ledger_started = time.perf_counter()
+                funnel_started = time.perf_counter()
+                # These stores are independent SQLite databases. Run their
+                # blocking writes concurrently, but release scanner callers as
+                # soon as the authoritative decision journal has completed.
+                ledger_task = asyncio.create_task(
+                    asyncio.to_thread(self._persist_decision_attributions, events)
+                )
+                funnel_task = asyncio.create_task(
+                    asyncio.to_thread(self._persist_funnel_events, events)
+                )
                 try:
-                    await asyncio.to_thread(self._persist_decision_attributions, events)
+                    await ledger_task
                 except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    self._decision_attribution_errors += len(events)
+                    logger.exception(
+                        "scanner decision attribution batch persistence failed",
+                        extra={
+                            "aitos_extra": {
+                                "batch_size": len(events),
+                                "queue_depth": self._funnel_queue.qsize(),
+                                "error_count": self._decision_attribution_errors,
+                            }
+                        },
+                    )
+                finally:
+                    ledger_ms = max(0.0, time.perf_counter() - ledger_started) * 1000.0
+                    self._decision_ledger_processing_ms.append(ledger_ms)
+
+                # The decision journal is the durable audit record. Its
+                # completion, not the secondary funnel projection, releases
+                # the scanner gate. The projection continues concurrently.
+                for _, _, future in batch:
+                    if not future.done():
+                        future.set_result(None)
+
+                try:
+                    await funnel_task
+                    self._funnel_persisted += len(events)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    self._funnel_errors += len(events)
+                    logger.exception(
+                        "scanner funnel batch persistence failed",
+                        extra={
+                            "aitos_extra": {
+                                "batch_size": len(events),
+                                "queue_depth": self._funnel_queue.qsize(),
+                                "error_count": self._funnel_errors,
+                            }
+                        },
+                    )
+                finally:
+                    funnel_ms = max(0.0, time.perf_counter() - funnel_started) * 1000.0
+                    self._funnel_store_processing_ms.append(funnel_ms)
+                    self._funnel_processing_ms.append(funnel_ms / max(1, len(events)))
+                    batch_ms = max(0.0, time.perf_counter() - batch_started) * 1000.0
+                    self._funnel_batch_processing_ms.append(batch_ms)
+                    self._funnel_batch_sizes.append(len(events))
+                    self._funnel_batch_count += 1
+            except asyncio.CancelledError:
                     raise
                 except Exception:
                     self._decision_attribution_errors += len(events)
