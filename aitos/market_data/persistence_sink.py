@@ -273,7 +273,7 @@ class CanonicalMarketDataPersistenceSink:
             "AITOS_DURABLE_INBOX_CLEANUP_INTERVAL_SECONDS", 900.0
         )
         batch_limit = self._bounded_env_int(
-            "AITOS_DURABLE_INBOX_CLEANUP_BATCH_SIZE", 2_000, minimum=1, maximum=10_000
+            "AITOS_DURABLE_INBOX_CLEANUP_BATCH_SIZE", 500, minimum=1, maximum=10_000
         )
         max_batches = self._bounded_env_int(
             "AITOS_DURABLE_INBOX_CLEANUP_MAX_BATCHES", 25, minimum=1, maximum=500
