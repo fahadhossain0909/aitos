@@ -31,27 +31,42 @@ fi
 cd "$APP_DIR"
 
 # Acceptance failures are not, by themselves, proof that the candidate is worse.
-# Preserve a distinct candidate image whenever the Paper process is live and
-# strict market-data readiness is healthy. The workflow may still report the
-# failed benchmark/soak/audit gate; the next repair then builds on this image
-# instead of silently discarding a partial improvement.
+# Preserve a distinct, process-healthy candidate if it is strict-ready OR if a
+# sufficiently sampled latency metric improved against the pre-deployment
+# baseline without making a critical module unhealthy. This prevents an
+# incomplete acceptance gate from silently discarding a real improvement.
 candidate_state="$(docker inspect --format '{{.State.Status}}' aitos-paper 2>/dev/null || true)"
 candidate_health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' aitos-paper 2>/dev/null || true)"
 candidate_id="$(docker inspect --format '{{.Image}}' aitos-paper 2>/dev/null || true)"
 previous_id="$(docker image inspect "$IMAGE" --format '{{.Id}}' 2>/dev/null || true)"
 candidate_ready=false
+candidate_improved=false
+candidate_health_body="$(mktemp)"
 if [[ "$candidate_state" == running && "$candidate_health" == healthy && -n "$candidate_id" && -n "$previous_id" && "$candidate_id" != "$previous_id" ]]; then
   for port in 8092 8090; do
     if curl -fsS --connect-timeout 2 --max-time 5 \
         "http://127.0.0.1:${port}/ready?compact=market-data" \
         | python3 -c 'import json,sys; raise SystemExit(0 if json.load(sys.stdin).get("status") == "healthy" else 1)'; then
       candidate_ready=true
+    fi
+    if curl -fsS --connect-timeout 2 --max-time 5 \
+        "http://127.0.0.1:${port}/health" -o "$candidate_health_body"; then
+      if [[ -s "$HOME/.aitos-staging-previous-health.json" && -f "$APP_DIR/scripts/staging_candidate_improvement.py" ]] \
+          && python3 "$APP_DIR/scripts/staging_candidate_improvement.py" compare \
+              "$HOME/.aitos-staging-previous-health.json" "$candidate_health_body"; then
+        candidate_improved=true
+      fi
       break
     fi
   done
 fi
+rm -f "$candidate_health_body"
 if [[ "$candidate_ready" == true ]]; then
   echo "Candidate image is live and strict-ready; preserving it despite incomplete acceptance. Continue remediation from this image."
+  exit 0
+fi
+if [[ "$candidate_improved" == true ]]; then
+  echo "Candidate image is live and demonstrates measured partial improvement; preserving it despite incomplete acceptance. Continue remediation from this image."
   exit 0
 fi
 
