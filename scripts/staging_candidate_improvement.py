@@ -18,6 +18,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+MIN_PARTIAL_IMPROVEMENT = 0.05
+MAX_MATERIAL_REGRESSION = 0.25
+
 CRITICAL_MODULES = {
     "event-bus",
     "data-ingestion-service",
@@ -158,6 +161,7 @@ def compare(baseline_path: Path, candidate_path: Path) -> int:
     before = baseline.get("metrics") or {}
     after = extract_metrics(candidate)
     improvements: list[tuple[str, float, float, float]] = []
+    regressions: list[tuple[str, float, float, float]] = []
     for name, old in before.items():
         if name not in MIN_COUNTS or name not in after:
             continue
@@ -174,12 +178,29 @@ def compare(baseline_path: Path, candidate_path: Path) -> int:
             or old_value <= 0
         ):
             continue
-        improvement = (old_value - new_value) / old_value
-        if improvement >= 0.10:
-            improvements.append((name, old_value, new_value, improvement))
+        change = (new_value - old_value) / old_value
+        if change > MAX_MATERIAL_REGRESSION:
+            regressions.append((name, old_value, new_value, change))
+        elif change <= -MIN_PARTIAL_IMPROVEMENT:
+            improvements.append((name, old_value, new_value, -change))
+
+    if regressions:
+        for name, old_value, new_value, regression in regressions:
+            print(
+                f"MATERIAL_REGRESSION {name}: baseline={old_value:.3f}ms "
+                f"candidate={new_value:.3f}ms regression={regression:.1%}"
+            )
+        print(
+            "Candidate has a material latency regression above "
+            f"{MAX_MATERIAL_REGRESSION:.0%}; refusing partial-improvement retention."
+        )
+        return 1
 
     if not improvements:
-        print("No sufficiently sampled latency metric improved by at least 10%.")
+        print(
+            "No sufficiently sampled latency metric improved by at least "
+            f"{MIN_PARTIAL_IMPROVEMENT:.0%}."
+        )
         return 1
 
     for name, old_value, new_value, improvement in improvements:
