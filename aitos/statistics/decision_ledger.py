@@ -78,6 +78,14 @@ class DecisionOutcomeLedger:
                 "CREATE INDEX IF NOT EXISTS idx_decision_cohort "
                 "ON decision_outcomes(symbol, side, decision_type, decision_at)"
             )
+            # Expiry workers filter by decision type/time and unresolved state;
+            # a partial index avoids repeatedly scanning the full attribution
+            # history while the scanner is persisting new gate events.
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_decision_unresolved_expiry "
+                "ON decision_outcomes(decision_type, decision_at) "
+                "WHERE outcome_value IS NULL AND unresolved_reason IS NULL"
+            )
 
     # WAL mode is persisted in the SQLite file header; re-issuing
     # PRAGMA journal_mode=WAL on every short-lived connection takes a write
@@ -93,6 +101,13 @@ class DecisionOutcomeLedger:
         if self.database_path not in self._WAL_INITIALIZED:
             connection.execute("PRAGMA journal_mode=WAL")
             self._WAL_INITIALIZED.add(self.database_path)
+        # This is a research/decision-attribution journal, not the financial
+        # system of record. PostgreSQL OMS remains authoritative for trades.
+        # WAL + NORMAL retains atomic consistency while avoiding a full fsync
+        # for every small scanner-gate batch.
+        connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute("PRAGMA cache_size=-8192")
+        connection.execute("PRAGMA temp_store=MEMORY")
         return connection
 
     def record_decisions(self, decisions: list[Mapping[str, Any]]) -> list[bool]:
