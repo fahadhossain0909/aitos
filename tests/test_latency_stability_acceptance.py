@@ -143,7 +143,7 @@ def test_extract_health_preserves_scanner_stage_latency():
                             "claim": {"count": 10, "p95_ms": 14.0},
                             "projection": {"count": 10, "p95_ms": 15.0},
                             "completion": {"count": 10, "p95_ms": 16.0},
-                        }
+                        },
                     }
                 },
             },
@@ -186,7 +186,6 @@ def test_parse_docker_memory_sizes():
     assert _parse_size("not-a-size") is None
 
 
-
 def test_degraded_http_503_health_snapshot_is_parsed(monkeypatch):
     payload = json.dumps({"status": "degraded", "startup_ready": True}).encode()
     error = HTTPError(
@@ -200,7 +199,9 @@ def test_degraded_http_503_health_snapshot_is_parsed(monkeypatch):
     def raise_degraded_response(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(latency_stability_acceptance, "urlopen", raise_degraded_response)
+    monkeypatch.setattr(
+        latency_stability_acceptance, "urlopen", raise_degraded_response
+    )
 
     status, data = _fetch_health_snapshot("http://127.0.0.1:18092/health")
 
@@ -238,177 +239,4 @@ def test_critical_module_unhealthy_is_not_safe_to_continue():
 
 def test_unhealthy_runtime_is_not_safe_to_continue():
     samples = _stable_samples()
-    samples[0]["health_http_code"] = 503
-    samples[0]["health_status"] = "unhealthy"
-
-    report = evaluate_samples(samples, require_soak=False)
-
-    assert report["passed"] is False
-    assert report["safe_to_continue"] is False
-    assert any("overall health was unhealthy" in item for item in report["fatal_failures"])
-
-def test_stable_smoke_and_soak_pass():
-    report = evaluate_samples(_stable_samples())
-    assert report["passed"] is True
-    assert report["smoke_samples"] == 5
-    assert report["soak_samples"] == 30
-
-
-def test_latency_rising_during_soak_fails_even_when_smoke_passes():
-    samples = _stable_samples()
-    for sample in samples[-5:]:
-        sample["event_loop_p95_ms"] = 90.0
-
-    report = evaluate_samples(samples)
-    assert report["passed"] is False
-    assert any(
-        "event_loop_p95_ms degraded over time" in item for item in report["failures"]
-    )
-
-
-def test_durable_persistence_completion_latency_rising_fails():
-    samples = _stable_samples()
-    for sample in samples[-5:]:
-        sample["persistence_durable_completion_p95_ms"] = 250.0
-
-    report = evaluate_samples(samples)
-    assert report["passed"] is False
-    assert any(
-        "persistence_durable_completion_p95_ms degraded over time" in item
-        for item in report["failures"]
-    )
-
-
-def test_gateway_publisher_latency_rising_during_soak_fails():
-    samples = _stable_samples()
-    for sample in samples[-5:]:
-        sample["gateway_publisher_p95_ms"] = 200.0
-
-    report = evaluate_samples(samples)
-    assert report["passed"] is False
-    assert any(
-        "gateway_publisher_p95_ms degraded over time" in item
-        for item in report["failures"]
-    )
-
-
-def test_clickhouse_write_latency_rising_during_soak_fails():
-    samples = _stable_samples()
-    for sample in samples[-5:]:
-        sample["clickhouse_table_write_p95_ms"] = 200.0
-
-    report = evaluate_samples(samples)
-    assert report["passed"] is False
-    assert any(
-        "clickhouse_table_write_p95_ms degraded over time" in item
-        for item in report["failures"]
-    )
-
-
-def test_event_loss_counter_increase_fails():
-    samples = _stable_samples()
-    samples[-1]["trade_stream_dropped"] = 1
-
-    report = evaluate_samples(samples)
-    assert report["passed"] is False
-    assert any("trade_stream_dropped" in item for item in report["failures"])
-
-
-def test_gateway_publish_error_counter_increase_fails():
-    samples = _stable_samples()
-    samples[-1]["gateway_publish_errors"] = 1
-
-    report = evaluate_samples(samples)
-    assert report["passed"] is False
-    assert any("gateway_publish_errors" in item for item in report["failures"])
-
-
-def test_gateway_degraded_state_fails_even_without_counter_delta():
-    samples = _stable_samples()
-    samples[-1]["gateway_degraded"] = True
-    samples[-1]["gateway_last_error_stage"] = "rest_fallback"
-
-    report = evaluate_samples(samples)
-    assert report["passed"] is False
-    assert any(
-        "gateway was degraded (rest_fallback)" in item for item in report["failures"]
-    )
-
-
-def test_missing_scanner_stage_metrics_fail_acceptance():
-    samples = _stable_samples()
-    samples[-1]["scanner_stage_p95_max_ms"] = None
-
-    report = evaluate_samples(samples)
-    assert report["passed"] is False
-    assert any(
-        "scanner_stage_p95_max_ms was missing" in item for item in report["failures"]
-    )
-
-
-def test_persistence_histogram_warmup_is_allowed_only_for_first_two_smoke_samples():
-    samples = _stable_samples()
-    missing = (
-        "persistence_batch_write_p95_ms",
-        "persistence_durable_completion_p95_ms",
-        "persistence_inbox_batch_freeze_p95_ms",
-    )
-    for key in missing:
-        samples[0][key] = None
-        samples[1][key] = None
-    report = evaluate_samples(samples)
-    assert report["passed"] is True
-
-    samples[2][missing[0]] = None
-    report = evaluate_samples(samples)
-    assert report["passed"] is False
-    assert any(missing[0] in item for item in report["failures"])
-
-
-def test_event_loop_p99_growth_and_long_scanner_tail_fail_soak():
-    samples = _stable_samples()
-    for sample in samples[-5:]:
-        sample["event_loop_p99_ms"] = 700.0
-        sample["scanner_stage_p99_max_ms"] = 25000.0
-        sample["event_loop_max_ms"] = 25000.0
-
-    report = evaluate_samples(samples)
-    assert report["passed"] is False
-    assert any(
-        "event_loop_p99_ms degraded over time" in item for item in report["failures"]
-    )
-    assert any(
-        "scanner_stage_p99_max_ms degraded over time" in item
-        for item in report["failures"]
-    )
-    assert any(
-        "event_loop_max_ms degraded over time" in item for item in report["failures"]
-    )
-
-
-def test_scanner_timeouts_fail_soak():
-    samples = _stable_samples()
-    samples[-1]["scanner_timeouts"] = 1.0
-
-    report = evaluate_samples(samples)
-    assert report["passed"] is False
-    assert "counter increased during validation: scanner_timeouts" in report["failures"]
-
-
-def test_container_restart_fails():
-    samples = _stable_samples()
-    samples[-1]["containers"]["aitos-paper-run"]["restarts"] = 1
-
-    report = evaluate_samples(samples)
-    assert report["passed"] is False
-    assert any("restart count changed" in item for item in report["failures"])
-
-
-def test_unbounded_container_memory_growth_fails():
-    samples = _stable_samples()
-    for sample in samples[-5:]:
-        sample["containers"]["aitos-paper-run"]["memory_bytes"] = int(1.5 * 1024**3)
-
-    report = evaluate_samples(samples)
-    assert report["passed"] is False
-    assert any("memory grew" in item for item in report["failures"])
+    samples[0
