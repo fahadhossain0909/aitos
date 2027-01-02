@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -10,6 +11,7 @@ from aitos.models.trade import Opportunity, TradeLifecycleState, TradeSide
 from aitos.risk.models import PortfolioState, PositionExposure
 from aitos.statistics.shadow import StatisticalShadowLedger
 from aitos.trading.lifecycle import TradeLifecycle
+from aitos.trading.persistent_state import TradeStatePersistence
 
 
 def make_portfolio(**overrides) -> PortfolioState:
@@ -978,3 +980,87 @@ async def test_lifecycle_keeps_confirmed_partial_fill_when_adapter_reports_statu
     assert trade.position_size_usd == pytest.approx(
         trade.quantity * executor.request.reference_price * 1.001
     )
+
+
+class _RecordingCanonicalWriter:
+    def __init__(self):
+        self.calls = []
+
+    async def __call__(self, trade):
+        self.calls.append((trade.trade_id, None))
+
+    async def persist_event(self, trade, *, source_event_id=None):
+        self.calls.append((trade.trade_id, source_event_id))
+
+
+class _PersistenceStore:
+    def __init__(self):
+        self.calls = []
+
+    async def initialize(self):
+        return None
+
+    async def save_trade(self, trade):
+        self.calls.append(("save", trade.trade_id))
+
+    async def save_closed_trade(self, trade):
+        self.calls.append(("archive", trade.trade_id))
+
+    async def delete_trade(self, trade_id):
+        self.calls.append(("delete", trade_id))
+
+    async def load_open_trades(self):
+        return []
+
+    async def load_closed_trades(self):
+        return []
+
+
+@pytest.mark.asyncio
+async def test_trade_state_persistence_preserves_prebound_canonical_writer(
+    event_bus, risk_engine
+):
+    lifecycle = TradeLifecycle(event_bus=event_bus, risk_engine=risk_engine)
+    await lifecycle.initialize({})
+    writer = _RecordingCanonicalWriter()
+    lifecycle._execution_state_writer = writer
+    persistence = TradeStatePersistence(event_bus, lifecycle, _PersistenceStore())
+    await persistence.initialize()
+    try:
+        assert lifecycle._execution_state_writer is writer
+    finally:
+        await persistence.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_trade_state_events_route_through_canonical_writer(
+    event_bus, risk_engine
+):
+    lifecycle = TradeLifecycle(event_bus=event_bus, risk_engine=risk_engine)
+    await lifecycle.initialize({})
+    trade = await lifecycle.submit_opportunity(make_opportunity(), make_portfolio())
+    writer = _RecordingCanonicalWriter()
+    lifecycle._execution_state_writer = writer
+    store = _PersistenceStore()
+    persistence = TradeStatePersistence(event_bus, lifecycle, store)
+
+    await persistence._save_event(
+        SimpleNamespace(
+            payload=trade.to_dict(),
+            event_id="event-position-update-1",
+            topic="trade.position_updated",
+        )
+    )
+    assert writer.calls == [(trade.trade_id, "event-position-update-1")]
+    assert store.calls == []
+
+    closed = await lifecycle.update_price(trade.trade_id, 97.5)
+    await persistence._delete_event(
+        SimpleNamespace(
+            payload=closed.to_dict(),
+            event_id="event-position-closed-1",
+            topic="trade.position_closed",
+        )
+    )
+    assert writer.calls[-1] == (closed.trade_id, "event-position-closed-1")
+    assert store.calls == []
