@@ -47,8 +47,8 @@ class CanonicalMarketDataPersistenceSink:
         historical_orderbook_levels: int = 100,
         queue_capacity: int = 10_000,
         workers: int = 1,
-        batch_size: int = 100,
-        batch_wait_seconds: float = 0.05,
+        batch_size: int = 256,
+        batch_wait_seconds: float = 0.1,
         consumer_max_in_flight: int = 8,
         persist_event_types: tuple[MarketEventType, ...] = (
             MarketEventType.TRADE,
