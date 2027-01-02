@@ -17,8 +17,11 @@ def test_consumer_concurrency_is_bounded(monkeypatch):
     monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "0")
     assert consumer_concurrency() == 1
 
+    monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "128")
+    assert consumer_concurrency() == 128
+
     monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "999")
-    assert consumer_concurrency() == 32
+    assert consumer_concurrency() == 128
 
     monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "invalid")
     assert consumer_concurrency() == DEFAULT_CONSUMER_CONCURRENCY
@@ -175,8 +178,14 @@ async def test_consumer_loops_share_one_process_wide_semaphore(monkeypatch):
     second.release()
 
 
+@pytest.mark.parametrize(
+    ("live_only", "recover_pending"),
+    [(False, False), (True, True)],
+)
 @pytest.mark.asyncio
-async def test_consumer_reclaims_pending_entries_after_startup_scan(monkeypatch):
+async def test_consumer_reclaims_pending_entries_after_startup_scan(
+    monkeypatch, live_only, recover_pending
+):
     import aitos.eventbus.consumer_concurrency as concurrency
 
     monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "2")
@@ -214,6 +223,8 @@ async def test_consumer_reclaims_pending_entries_after_startup_scan(monkeypatch)
             "market-persistence",
             "new-consumer",
             lambda _event: None,
+            live_only=live_only,
+            recover_pending=recover_pending,
         )
     )
     try:
@@ -313,18 +324,93 @@ async def test_empty_blocking_read_does_not_add_a_second_poll_delay(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_critical_consumer_budget_is_reserved_from_bulk_consumers(monkeypatch):
+async def test_critical_consumers_get_priority_without_static_capacity_waste(
+    monkeypatch,
+):
     from aitos.eventbus.consumer_concurrency import _process_consumer_semaphores
 
     monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "8")
     default_budget, global_budget = _process_consumer_semaphores("default")
     critical_budget, same_global_budget = _process_consumer_semaphores("critical")
 
-    assert default_budget is not critical_budget
-    assert default_budget._value == 6
-    assert critical_budget._value == 2
     assert global_budget is same_global_budget
     assert global_budget._value == 8
+    # No static partition: default consumers can use the whole budget when
+    # critical work is idle, and critical consumers can use it under load.
+    assert default_budget._value == 8
+    assert critical_budget._value == 8
 
     with pytest.raises(ValueError, match="concurrency_class"):
         _process_consumer_semaphores("unknown")
+
+
+@pytest.mark.asyncio
+async def test_priority_gate_bounds_total_and_preempts_waiting_default(monkeypatch):
+    from aitos.eventbus.consumer_concurrency import PriorityConsumerGate
+
+    gate = PriorityConsumerGate(2)
+    order: list[str] = []
+
+    async def hold(label: str, *, critical: bool = False) -> None:
+        async with gate.priority(critical=critical):
+            order.append(f"enter:{label}")
+            await asyncio.sleep(0.02)
+            order.append(f"exit:{label}")
+
+    # Fill both slots with default consumers.
+    holders = [asyncio.create_task(hold("d0")), asyncio.create_task(hold("d1"))]
+    await asyncio.sleep(0)
+    assert gate._value == 0
+
+    # A default waiter and a critical waiter both queue behind the holders.
+    default_waiter = asyncio.create_task(hold("d2"))
+    critical_waiter = asyncio.create_task(hold("c0", critical=True))
+    await asyncio.sleep(0)
+
+    await asyncio.gather(*holders)
+    await asyncio.wait_for(asyncio.gather(default_waiter, critical_waiter), timeout=1)
+
+    assert gate._value == 2
+    # Critical waiter must get the next freed slot ahead of the default waiter.
+    assert order.index("enter:c0") < order.index("enter:d2")
+
+
+@pytest.mark.asyncio
+async def test_priority_gate_releases_slot_when_durable_handler_fails():
+    """Injected persistence failure must not leak a critical consumer slot."""
+    from aitos.eventbus.consumer_concurrency import PriorityConsumerGate
+
+    gate = PriorityConsumerGate(1)
+    with pytest.raises(RuntimeError, match="durable store unavailable"):
+        async with gate.priority(critical=True):
+            assert gate._value == 0
+            raise RuntimeError("durable store unavailable")
+    assert gate._value == 1
+    acquired = False
+
+    async def next_critical() -> None:
+        nonlocal acquired
+        async with gate.priority(critical=True):
+            acquired = True
+
+    await asyncio.wait_for(next_critical(), timeout=0.5)
+    assert acquired
+    assert gate._value == 1
+
+
+@pytest.mark.asyncio
+async def test_priority_gate_allows_default_to_use_full_budget_when_idle():
+    from aitos.eventbus.consumer_concurrency import PriorityConsumerGate
+
+    gate = PriorityConsumerGate(3)
+    entered = 0
+
+    async def worker() -> None:
+        nonlocal entered
+        async with gate.priority(critical=False):
+            entered += 1
+            await asyncio.sleep(0.02)
+
+    await asyncio.wait_for(asyncio.gather(*(worker() for _ in range(3))), timeout=1)
+    assert entered == 3
+    assert gate._value == 3

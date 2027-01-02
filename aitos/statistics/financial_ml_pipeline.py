@@ -261,6 +261,20 @@ class FinancialMLPipeline:
             CREATE TRIGGER IF NOT EXISTS financial_ml_processed_events_no_delete
             BEFORE DELETE ON financial_ml_processed_events
             BEGIN SELECT RAISE(ABORT, 'processed market events are append-only'); END;
+            CREATE TABLE IF NOT EXISTS financial_ml_late_market_events (
+                symbol TEXT NOT NULL,
+                event_id TEXT NOT NULL,
+                event_timestamp TEXT NOT NULL,
+                recorded_at TEXT NOT NULL,
+                event_json TEXT NOT NULL,
+                PRIMARY KEY(symbol,event_id)
+            );
+            CREATE TRIGGER IF NOT EXISTS financial_ml_late_market_events_no_update
+            BEFORE UPDATE ON financial_ml_late_market_events
+            BEGIN SELECT RAISE(ABORT, 'late market events are append-only'); END;
+            CREATE TRIGGER IF NOT EXISTS financial_ml_late_market_events_no_delete
+            BEFORE DELETE ON financial_ml_late_market_events
+            BEGIN SELECT RAISE(ABORT, 'late market events are append-only'); END;
             CREATE TABLE IF NOT EXISTS financial_ml_event_bar_state (
                 symbol TEXT NOT NULL,
                 bar_type TEXT NOT NULL,
@@ -378,12 +392,10 @@ class FinancialMLPipeline:
         model.fitted = bool(data["fitted"])
         return model
 
-    def ingest_market_event(self, symbol: str, event: MarketEvent) -> dict[str, int]:
-        """Incrementally persist event bars and their unfinished tails.
-
-        Each bar type has its own durable accumulator, so the hot path is O(1)
-        per trade and restart recovery does not discard an incomplete bar.
-        """
+    def _ingest_market_event_locked(
+        self, symbol: str, event: MarketEvent
+    ) -> dict[str, int]:
+        """Apply one event inside the caller's SQLite transaction."""
         key = symbol.upper()
         dollar = event.price * event.volume
         specs = (
@@ -391,123 +403,205 @@ class FinancialMLPipeline:
             ("dollar", self.dollar_bar_threshold, dollar),
             ("imbalance", self.imbalance_bar_threshold, event.signed_volume),
         )
+        if event.event_id is not None:
+            duplicate = self._conn.execute(
+                "SELECT 1 FROM financial_ml_processed_events "
+                "WHERE symbol=? AND event_id=?",
+                (key, str(event.event_id)),
+            ).fetchone()
+            if duplicate is not None:
+                return {"volume": 0, "dollar": 0, "imbalance": 0}
+
+        # Different exchange connections and reconnect overlap can deliver a
+        # late event after a newer event for the same symbol. Preserve the
+        # observation separately instead of retrying/DLQing it forever.
+        latest = self._conn.execute(
+            """SELECT MAX(end_at) FROM (
+                SELECT end_at FROM financial_ml_event_bar_state WHERE symbol=?
+                UNION ALL
+                SELECT end_at FROM financial_ml_event_bars WHERE symbol=?
+            )""",
+            (key, key),
+        ).fetchone()[0]
+        if latest is not None and event.timestamp < latest:
+            late_event_id = (
+                str(event.event_id)
+                if event.event_id is not None
+                else (
+                    f"{event.timestamp}|{event.price:.12g}|"
+                    f"{event.volume:.12g}|{event.signed_volume:.12g}"
+                )
+            )
+            self._conn.execute(
+                """INSERT OR IGNORE INTO financial_ml_late_market_events
+                (symbol,event_id,event_timestamp,recorded_at,event_json)
+                VALUES (?,?,?,?,?)""",
+                (
+                    key,
+                    late_event_id,
+                    event.timestamp,
+                    datetime.now(timezone.utc).isoformat(),
+                    json.dumps(asdict(event), sort_keys=True, separators=(",", ":")),
+                ),
+            )
+            self._conn.execute(
+                """INSERT OR IGNORE INTO financial_ml_processed_events
+                (symbol,event_id,processed_at) VALUES (?,?,?)""",
+                (key, late_event_id, event.timestamp),
+            )
+            return {"volume": 0, "dollar": 0, "imbalance": 0}
+
         output: dict[str, int] = {}
+        for bar_type, threshold, increment in specs:
+            row = self._conn.execute(
+                """SELECT * FROM financial_ml_event_bar_state
+                WHERE symbol=? AND bar_type=?""",
+                (key, bar_type),
+            ).fetchone()
+            if row is None:
+                start_at = end_at = event.timestamp
+                opening = high = low = close = event.price
+                volume = event.volume
+                dollar_volume = dollar
+                signed_volume = event.signed_volume
+                event_count = 1
+                measure_value = increment
+            else:
+                start_at = row["start_at"]
+                end_at = event.timestamp
+                opening = float(row["open"])
+                high = max(float(row["high"]), event.price)
+                low = min(float(row["low"]), event.price)
+                close = event.price
+                volume = float(row["volume"]) + event.volume
+                dollar_volume = float(row["dollar_volume"]) + dollar
+                signed_volume = float(row["signed_volume"]) + event.signed_volume
+                event_count = int(row["event_count"]) + 1
+                measure_value = float(row["measure_value"]) + increment
+            crossed = (
+                abs(measure_value) >= threshold
+                if bar_type == "imbalance"
+                else measure_value >= threshold
+            )
+            if crossed:
+                self._conn.execute(
+                    """INSERT INTO financial_ml_event_bars
+                    (symbol,bar_type,start_at,end_at,open,high,low,close,
+                     volume,dollar_volume,signed_volume,event_count)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        key,
+                        bar_type,
+                        start_at,
+                        end_at,
+                        opening,
+                        high,
+                        low,
+                        close,
+                        volume,
+                        dollar_volume,
+                        signed_volume,
+                        event_count,
+                    ),
+                )
+                self._conn.execute(
+                    "DELETE FROM financial_ml_event_bar_state "
+                    "WHERE symbol=? AND bar_type=?",
+                    (key, bar_type),
+                )
+                output[bar_type] = 1
+            else:
+                self._conn.execute(
+                    """INSERT INTO financial_ml_event_bar_state
+                    (symbol,bar_type,start_at,end_at,open,high,low,close,
+                     volume,dollar_volume,signed_volume,event_count,measure_value)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(symbol,bar_type) DO UPDATE SET
+                    end_at=excluded.end_at,high=excluded.high,low=excluded.low,
+                    close=excluded.close,volume=excluded.volume,
+                    dollar_volume=excluded.dollar_volume,
+                    signed_volume=excluded.signed_volume,
+                    event_count=excluded.event_count,
+                    measure_value=excluded.measure_value""",
+                    (
+                        key,
+                        bar_type,
+                        start_at,
+                        end_at,
+                        opening,
+                        high,
+                        low,
+                        close,
+                        volume,
+                        dollar_volume,
+                        signed_volume,
+                        event_count,
+                        measure_value,
+                    ),
+                )
+                output[bar_type] = 0
+        if event.event_id is not None:
+            self._conn.execute(
+                """INSERT INTO financial_ml_processed_events
+                (symbol,event_id,processed_at) VALUES (?,?,?)""",
+                (key, str(event.event_id), event.timestamp),
+            )
+        return output
+
+    def ingest_market_event(self, symbol: str, event: MarketEvent) -> dict[str, int]:
+        """Persist one event-bar update with its own durable transaction."""
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                if event.event_id is not None:
-                    duplicate = self._conn.execute(
-                        "SELECT 1 FROM financial_ml_processed_events "
-                        "WHERE symbol=? AND event_id=?",
-                        (key, str(event.event_id)),
-                    ).fetchone()
-                    if duplicate is not None:
-                        self._conn.execute("COMMIT")
-                        return {"volume": 0, "dollar": 0, "imbalance": 0}
-                for bar_type, threshold, increment in specs:
-                    row = self._conn.execute(
-                        """SELECT * FROM financial_ml_event_bar_state
-                        WHERE symbol=? AND bar_type=?""",
-                        (key, bar_type),
-                    ).fetchone()
-                    if row is None:
-                        start_at = end_at = event.timestamp
-                        opening = high = low = close = event.price
-                        volume = event.volume
-                        dollar_volume = dollar
-                        signed_volume = event.signed_volume
-                        event_count = 1
-                        measure_value = increment
-                    else:
-                        if event.timestamp < row["end_at"]:
-                            raise ValueError(
-                                "market events must be chronological per symbol"
-                            )
-                        start_at = row["start_at"]
-                        end_at = event.timestamp
-                        opening = float(row["open"])
-                        high = max(float(row["high"]), event.price)
-                        low = min(float(row["low"]), event.price)
-                        close = event.price
-                        volume = float(row["volume"]) + event.volume
-                        dollar_volume = float(row["dollar_volume"]) + dollar
-                        signed_volume = (
-                            float(row["signed_volume"]) + event.signed_volume
-                        )
-                        event_count = int(row["event_count"]) + 1
-                        measure_value = float(row["measure_value"]) + increment
-                    crossed = (
-                        abs(measure_value) >= threshold
-                        if bar_type == "imbalance"
-                        else measure_value >= threshold
-                    )
-                    if crossed:
-                        self._conn.execute(
-                            """INSERT INTO financial_ml_event_bars
-                            (symbol,bar_type,start_at,end_at,open,high,low,close,
-                             volume,dollar_volume,signed_volume,event_count)
-                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                            (
-                                key,
-                                bar_type,
-                                start_at,
-                                end_at,
-                                opening,
-                                high,
-                                low,
-                                close,
-                                volume,
-                                dollar_volume,
-                                signed_volume,
-                                event_count,
-                            ),
-                        )
-                        self._conn.execute(
-                            "DELETE FROM financial_ml_event_bar_state WHERE symbol=? AND bar_type=?",
-                            (key, bar_type),
-                        )
-                        output[bar_type] = 1
-                    else:
-                        self._conn.execute(
-                            """INSERT INTO financial_ml_event_bar_state
-                            (symbol,bar_type,start_at,end_at,open,high,low,close,
-                             volume,dollar_volume,signed_volume,event_count,measure_value)
-                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
-                            ON CONFLICT(symbol,bar_type) DO UPDATE SET
-                            end_at=excluded.end_at,high=excluded.high,low=excluded.low,
-                            close=excluded.close,volume=excluded.volume,
-                            dollar_volume=excluded.dollar_volume,
-                            signed_volume=excluded.signed_volume,
-                            event_count=excluded.event_count,
-                            measure_value=excluded.measure_value""",
-                            (
-                                key,
-                                bar_type,
-                                start_at,
-                                end_at,
-                                opening,
-                                high,
-                                low,
-                                close,
-                                volume,
-                                dollar_volume,
-                                signed_volume,
-                                event_count,
-                                measure_value,
-                            ),
-                        )
-                        output[bar_type] = 0
-                if event.event_id is not None:
-                    self._conn.execute(
-                        """INSERT INTO financial_ml_processed_events
-                        (symbol,event_id,processed_at) VALUES (?,?,?)""",
-                        (key, str(event.event_id), event.timestamp),
-                    )
+                output = self._ingest_market_event_locked(symbol, event)
                 self._conn.execute("COMMIT")
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
         return output
+
+    def ingest_market_events(
+        self,
+        events: list[tuple[str, MarketEvent, float, Any]],
+    ) -> tuple[dict[str, int], ...]:
+        """Batch ordered trade-bar and counterfactual-markout writes atomically."""
+        if not events:
+            return ()
+        indexed = list(enumerate(events))
+        indexed.sort(
+            key=lambda item: (
+                item[1][0].upper(),
+                item[1][1].timestamp,
+                item[0],
+            )
+        )
+        results: list[dict[str, int] | None] = [None] * len(events)
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                for original_index, (symbol, event, price, timestamp) in indexed:
+                    latest = self._conn.execute(
+                        """SELECT MAX(end_at) FROM (
+                            SELECT end_at FROM financial_ml_event_bar_state WHERE symbol=?
+                            UNION ALL
+                            SELECT end_at FROM financial_ml_event_bars WHERE symbol=?
+                        )""",
+                        (symbol.upper(), symbol.upper()),
+                    ).fetchone()[0]
+                    is_late = latest is not None and event.timestamp < latest
+                    results[original_index] = self._ingest_market_event_locked(
+                        symbol, event
+                    )
+                    if not is_late:
+                        self.observe_price(symbol, price, timestamp)
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        return tuple(
+            result if result is not None else {"volume": 0, "dollar": 0, "imbalance": 0}
+            for result in results
+        )
 
     def event_features(self, symbol: str) -> dict[str, float]:
         key = symbol.upper()
@@ -641,57 +735,66 @@ class FinancialMLPipeline:
         now = _utc(timestamp)
         resolved = 0
         with self._lock:
-            rows = self._conn.execute(
-                """SELECT * FROM financial_ml_candidates
-                WHERE symbol=? AND status='REJECTED' AND created_at<=?
-                ORDER BY created_at ASC LIMIT 5000""",
-                (symbol.upper(), now.isoformat()),
-            ).fetchall()
-            for row in rows:
-                side = 1.0 if row["side"] == "LONG" else -1.0
-                take_hit = (
-                    value >= row["take_price"]
-                    if side > 0
-                    else value <= row["take_price"]
-                )
-                stop_hit = (
-                    value <= row["stop_price"]
-                    if side > 0
-                    else value >= row["stop_price"]
-                )
-                expired = now >= _utc(row["expires_at"])
-                if not (take_hit or stop_hit or expired):
-                    continue
-                gross = side * (value / float(row["entry_price"]) - 1.0)
-                net = gross - self.round_trip_cost_bps / 10_000.0
-                label = 1 if net > 0 else 0
-                barrier = "take" if take_hit else "stop" if stop_hit else "vertical"
-                outcome = {
-                    "barrier": barrier,
-                    "counterfactual": True,
-                    "replay_type": "live_market_markout",
-                    "gross_return": gross,
-                    "net_return": net,
-                    "cost_bps": self.round_trip_cost_bps,
-                    "entry_price": float(row["entry_price"]),
-                    "observed_price": value,
-                }
-                cursor = self._conn.execute(
-                    """UPDATE financial_ml_candidates SET status='RESOLVED',
-                    label=?,gross_return=?,net_return=?,label_resolution_time=?,
-                    outcome_provenance='COUNTERFACTUAL_LIVE_MARKOUT',outcome_json=?
-                    WHERE candidate_id=? AND status='REJECTED'""",
-                    (
-                        label,
-                        gross,
-                        net,
-                        now.isoformat(),
-                        json.dumps(outcome, sort_keys=True),
-                        row["candidate_id"],
-                    ),
-                )
-                resolved += max(0, cursor.rowcount)
-            self._conn.commit()
+            owns_transaction = not self._conn.in_transaction
+            if owns_transaction:
+                self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = self._conn.execute(
+                    """SELECT * FROM financial_ml_candidates
+                    WHERE symbol=? AND status='REJECTED' AND created_at<=?
+                    ORDER BY created_at ASC LIMIT 5000""",
+                    (symbol.upper(), now.isoformat()),
+                ).fetchall()
+                for row in rows:
+                    side = 1.0 if row["side"] == "LONG" else -1.0
+                    take_hit = (
+                        value >= row["take_price"]
+                        if side > 0
+                        else value <= row["take_price"]
+                    )
+                    stop_hit = (
+                        value <= row["stop_price"]
+                        if side > 0
+                        else value >= row["stop_price"]
+                    )
+                    expired = now >= _utc(row["expires_at"])
+                    if not (take_hit or stop_hit or expired):
+                        continue
+                    gross = side * (value / float(row["entry_price"]) - 1.0)
+                    net = gross - self.round_trip_cost_bps / 10_000.0
+                    label = 1 if net > 0 else 0
+                    barrier = "take" if take_hit else "stop" if stop_hit else "vertical"
+                    outcome = {
+                        "barrier": barrier,
+                        "counterfactual": True,
+                        "replay_type": "live_market_markout",
+                        "gross_return": gross,
+                        "net_return": net,
+                        "cost_bps": self.round_trip_cost_bps,
+                        "entry_price": float(row["entry_price"]),
+                        "observed_price": value,
+                    }
+                    cursor = self._conn.execute(
+                        """UPDATE financial_ml_candidates SET status='RESOLVED',
+                        label=?,gross_return=?,net_return=?,label_resolution_time=?,
+                        outcome_provenance='COUNTERFACTUAL_LIVE_MARKOUT',outcome_json=?
+                        WHERE candidate_id=? AND status='REJECTED'""",
+                        (
+                            label,
+                            gross,
+                            net,
+                            now.isoformat(),
+                            json.dumps(outcome, sort_keys=True),
+                            row["candidate_id"],
+                        ),
+                    )
+                    resolved += max(0, cursor.rowcount)
+                if owns_transaction:
+                    self._conn.execute("COMMIT")
+            except Exception:
+                if owns_transaction:
+                    self._conn.execute("ROLLBACK")
+                raise
         return resolved
 
     def pending_counterfactual_labels(
@@ -1202,12 +1305,17 @@ class FinancialMLPipeline:
             self._artifact_version = artifact_id
             return True
 
-    def predict(
-        self, candidate_id: str, features: Mapping[str, float]
-    ) -> FinancialMLPrediction:
+    def predict_many(
+        self, candidates: list[tuple[str, Mapping[str, float]]]
+    ) -> tuple[FinancialMLPrediction, ...]:
+        if not candidates:
+            return ()
         if self.mode == "disabled":
-            return FinancialMLPrediction(
-                candidate_id, None, None, True, self.mode, "disabled"
+            return tuple(
+                FinancialMLPrediction(
+                    candidate_id, None, None, True, self.mode, "disabled"
+                )
+                for candidate_id, _ in candidates
             )
         with self._lock:
             active = self._conn.execute(
@@ -1220,23 +1328,51 @@ class FinancialMLPipeline:
             model = self._models.get("meta")
             calibrator = self._calibrators.get("platt")
             if model is None or calibrator is None:
-                return FinancialMLPrediction(
-                    candidate_id, None, None, False, self.mode, "no_oos_approved_model"
+                return tuple(
+                    FinancialMLPrediction(
+                        candidate_id,
+                        None,
+                        None,
+                        False,
+                        self.mode,
+                        "no_oos_approved_model",
+                    )
+                    for candidate_id, _ in candidates
                 )
-            vector = [
+            vectors = [
                 [_finite(features.get(name, 0.0), name) for name in self.FEATURE_NAMES]
+                for _, features in candidates
             ]
-            raw = model.predict_probability(vector)[0]
-            calibrated = calibrator.predict_probability([[self._logit(raw)]])[0]
-            accepted = calibrated >= self.acceptance_threshold
-            reason = (
-                "meta_acceptance_threshold_met"
-                if accepted
-                else "meta_probability_below_threshold"
+            raw_probabilities = model.predict_probability(vectors)
+            calibrated_probabilities = calibrator.predict_probability(
+                [[self._logit(raw)] for raw in raw_probabilities]
             )
-            return FinancialMLPrediction(
-                candidate_id, raw, calibrated, accepted, self.mode, reason
-            )
+            predictions = []
+            for (candidate_id, _), raw, calibrated in zip(
+                candidates, raw_probabilities, calibrated_probabilities
+            ):
+                accepted = calibrated >= self.acceptance_threshold
+                reason = (
+                    "meta_acceptance_threshold_met"
+                    if accepted
+                    else "meta_probability_below_threshold"
+                )
+                predictions.append(
+                    FinancialMLPrediction(
+                        candidate_id,
+                        raw,
+                        calibrated,
+                        accepted,
+                        self.mode,
+                        reason,
+                    )
+                )
+            return tuple(predictions)
+
+    def predict(
+        self, candidate_id: str, features: Mapping[str, float]
+    ) -> FinancialMLPrediction:
+        return self.predict_many([(candidate_id, features)])[0]
 
     def should_block(self, prediction: FinancialMLPrediction) -> bool:
         # Enforce is opt-in and requires an active artifact that passed OOS
@@ -1273,6 +1409,11 @@ class FinancialMLPipeline:
                     "SELECT COUNT(*) FROM financial_ml_event_bar_state"
                 ).fetchone()[0]
             )
+            late_market_events = int(
+                self._conn.execute(
+                    "SELECT COUNT(*) FROM financial_ml_late_market_events"
+                ).fetchone()[0]
+            )
         return {
             "mode": self.mode,
             "enforce": self.enforce,
@@ -1280,6 +1421,7 @@ class FinancialMLPipeline:
             "event_bars": bars,
             "processed_market_events": processed_events,
             "open_event_bar_states": open_bar_states,
+            "late_market_events": late_market_events,
             "active_oos_approved_artifacts": active,
             "artifact_version": self._artifact_version,
         }

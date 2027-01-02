@@ -328,12 +328,12 @@ def _install_persistence_sink() -> None:
         self._root_cause_persist_batch_min = None
         self._root_cause_persist_batch_max = 0
 
-    async def enqueue(self: Any, event: Any) -> Any:
+    async def enqueue(self: Any, event: Any, **kwargs: Any) -> Any:
         _ensure_persistence_state(self)
         before_queue = _queue_depth(self)
         before_rejected = int(getattr(self, "_rejected", 0))
         try:
-            completion = await original_enqueue(self, event)
+            completion = await original_enqueue(self, event, **kwargs)
         except Exception:
             after_rejected = int(getattr(self, "_rejected", 0))
             if after_rejected > before_rejected:

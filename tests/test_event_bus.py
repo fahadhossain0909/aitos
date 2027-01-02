@@ -184,6 +184,52 @@ async def test_live_only_subscription_discards_abandoned_consumer_pending_entrie
 
 
 @pytest.mark.asyncio
+async def test_live_only_subscription_recovers_pending_without_replaying_unread_history(
+    event_bus, monkeypatch
+):
+    from aitos.trading.market_context import install_trade_lifecycle_market_bridge
+
+    install_trade_lifecycle_market_bridge()
+    group_calls = []
+    cleanup_calls = []
+    consume_calls = []
+
+    async def ensure_group(stream_key, group, *, start_id, reset_existing):
+        group_calls.append((stream_key, group, start_id, reset_existing))
+
+    async def prune_idle(*_args):
+        return None
+
+    async def cleanup_idle(*args):
+        cleanup_calls.append(args)
+
+    async def consume_loop(**kwargs):
+        consume_calls.append(kwargs)
+
+    monkeypatch.setattr(event_bus, "_ensure_group", ensure_group)
+    monkeypatch.setattr(event_bus, "_prune_idle_consumer_records", prune_idle)
+    monkeypatch.setattr(event_bus, "_cleanup_idle_live_consumers", cleanup_idle)
+    monkeypatch.setattr(event_bus, "_consume_loop", consume_loop)
+
+    async def handler(event: Event):
+        return None
+
+    await event_bus.subscribe(
+        "market.trade",
+        handler,
+        group="live-only-recovery",
+        live_only=True,
+        recover_pending=True,
+    )
+    await asyncio.sleep(0)
+
+    assert group_calls == [("stream:market.trade", "live-only-recovery", "$", True)]
+    assert consume_calls[0]["live_only"] is True
+    assert consume_calls[0]["recover_pending"] is True
+    assert cleanup_calls == []
+
+
+@pytest.mark.asyncio
 async def test_subscribe_rejects_invalid_in_flight_limit(event_bus):
     async def handler(event: Event):
         return None
@@ -194,6 +240,14 @@ async def test_subscribe_rejects_invalid_in_flight_limit(event_bus):
             handler,
             group="invalid-parallel",
             max_in_flight=0,
+        )
+
+    with pytest.raises(ValueError, match="max_in_flight"):
+        await event_bus.subscribe(
+            "market.parallel.too-large",
+            handler,
+            group="invalid-parallel-too-large",
+            max_in_flight=129,
         )
 
 
@@ -272,3 +326,88 @@ async def test_consumer_health_exposes_read_handler_and_ack_latency(
     assert consumer["read_latency"]["count"] >= 1
     assert consumer["ack_latency"]["count"] >= 1
     assert consumer["batch_size"]["count"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_eventbus_decode_pre_freezes_market_book_level_rows(event_bus):
+    from aitos.core.immutable import FrozenDict, FrozenList
+    from aitos.market_data.bus import market_event_to_wire
+    from aitos.market_data.contracts import MarketSource
+    from aitos.market_data.legacy_bridge import book_snapshot_event
+    from aitos.models.market import OrderBookSnapshot
+
+    book = OrderBookSnapshot(
+        symbol="BTCUSDT",
+        bids=tuple((60_000.0 - index, 1.0 + index) for index in range(100)),
+        asks=tuple((60_001.0 + index, 1.0 + index) for index in range(100)),
+        last_update_id=123,
+        timestamp=datetime.now(timezone.utc),
+        depth_event={
+            "event_time_ms": 1_800_000_000_000,
+            "first_update_id": 10,
+            "final_update_id": 11,
+            "previous_update_id": 9,
+            "reductions": [{"side": "bid", "price": 60_000.0, "quantity": 1.0}],
+        },
+    )
+    market_event = book_snapshot_event(book, source=MarketSource.WEBSOCKET)
+    envelope = Event(
+        topic="market.book.snapshot",
+        payload=market_event_to_wire(market_event),
+        source_module="test",
+    )
+    decoded = event_bus._decode_stream_event(
+        "stream:market.book.snapshot", "1234567890-0", envelope.to_wire()
+    )
+
+    assert decoded.payload["payload"]["bids"] == market_event.payload["bids"]
+    assert isinstance(decoded.payload["payload"]["bids"], FrozenList)
+    assert isinstance(decoded.payload["payload"]["bids"][0], FrozenDict)
+    assert isinstance(
+        decoded.payload["payload"]["depth_event"]["reductions"][0], FrozenDict
+    )
+
+
+@pytest.mark.asyncio
+async def test_market_data_handler_timeout_prevents_stalled_consumer_delivery(
+    event_bus, monkeypatch
+):
+    from aitos.eventbus import redis_bus
+
+    monkeypatch.setattr(redis_bus, "MARKET_DATA_HANDLER_TIMEOUT_SECONDS", 0.01)
+    bus = event_bus
+    event = Event(
+        topic="market.trade",
+        payload={"symbol": "BTCUSDT"},
+        source_module="timeout-test",
+    )
+
+    async def stalled_handler(_event):
+        await asyncio.Event().wait()
+
+    with pytest.raises(asyncio.TimeoutError):
+        await bus._invoke_handler_with_timeout(stalled_handler, event)
+
+    assert bus._handler_timeouts == 1
+
+
+@pytest.mark.asyncio
+async def test_non_market_handler_is_not_subject_to_market_data_timeout(
+    event_bus, monkeypatch
+):
+    from aitos.eventbus import redis_bus
+
+    monkeypatch.setattr(redis_bus, "MARKET_DATA_HANDLER_TIMEOUT_SECONDS", 0.01)
+    bus = event_bus
+    event = Event(
+        topic="journal.decision_recorded",
+        payload={"decision_id": "d1"},
+        source_module="timeout-test",
+    )
+
+    async def handler(_event):
+        await asyncio.sleep(0.02)
+        return "completed"
+
+    assert await bus._invoke_handler_with_timeout(handler, event) == "completed"
+    assert bus._handler_timeouts == 0

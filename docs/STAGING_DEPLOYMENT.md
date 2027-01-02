@@ -37,9 +37,6 @@ Required:
 - `STAGING_DEPLOY_USER`
 - `STAGING_DEPLOY_SSH_KEY`
 - `STAGING_DATA_DISK_UUID`
-- `STAGING_REDIS_PASSWORD`
-- `STAGING_CLICKHOUSE_PASSWORD`
-- `STAGING_NEO4J_PASSWORD`
 
 Optional:
 
@@ -64,7 +61,7 @@ Recommended baseline:
 - GitHub Actions SSH access
 - a dedicated data disk mounted at `/mnt/aitos-staging-data`
 
-The data disk UUID must match `STAGING_DATA_DISK_UUID`. The deployment calls `scripts/bootstrap_storage.sh` and fails closed if the configured data root is not a mount point.
+The data disk UUID must match `STAGING_DATA_DISK_UUID`. The deployment calls `scripts/bootstrap_storage.sh` and fails closed if the configured data root is not a mount point. Database credentials for Redis, ClickHouse, Neo4j, and PostgreSQL are generated on first deployment, stored in `$HOME/.aitos-staging-secrets` with mode `0600`, and reused on subsequent deployments. PostgreSQL is provisioned by the optional `live` Compose profile; the generated password is used to construct the URL-encoded `AITOS_POSTGRES_OMS_DSN`.
 
 ## What staging validates
 

@@ -6,12 +6,12 @@ import asyncio
 import math
 import time
 from collections import OrderedDict, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any
 
 from aitos.core.contracts import Event
-from aitos.core.immutable import freeze_value
+from aitos.core.immutable import FrozenDict, FrozenList, freeze_value
 from aitos.eventbus.consumer_fencing import assert_current_consumer_fence
 from aitos.eventbus.redis_bus import EventBus, Subscription
 from aitos.intelligence.order_flow_engine import OrderFlowEngine
@@ -78,11 +78,14 @@ class LiveMarketSnapshot:
     last_trade_event_id: str | None
     last_book_event_id: str | None
     depth_event_history: tuple[Any, ...]
+    awaiting_book_recovery: bool = False
+    book_sequence_gaps: int = 0
 
 
 @dataclass
 class LiveSymbolCache:
     version: int = 0
+    immutable_snapshot: LiveMarketSnapshot | None = None
     trades: deque = field(default_factory=deque)
     last_trade_at: datetime | None = None
     last_book_at: datetime | None = None
@@ -98,6 +101,8 @@ class LiveSymbolCache:
     liquidity_events: deque = field(default_factory=lambda: deque(maxlen=200))
     depth_event_history: deque = field(default_factory=lambda: deque(maxlen=200))
     depth_history_gap_at_ms: int | None = None
+    awaiting_book_recovery: bool = False
+    book_sequence_gaps: int = 0
     trade_depth_matcher: TradeDepthMatcher = field(default_factory=TradeDepthMatcher)
     order_flow: OrderFlowEngine = field(default_factory=OrderFlowEngine)
     stale_trade_rejections: int = 0
@@ -150,8 +155,18 @@ class LiveScannerCache:
             ),
         )
         self._state: dict[str, LiveSymbolCache] = {}
+        self._trade_event_locks: dict[str, asyncio.Lock] = {}
+        self._book_event_locks: dict[str, asyncio.Lock] = {}
         self._subscriptions: list[Subscription] = []
         self._initialized = False
+
+    def update_symbols(self, symbols: list[str] | tuple[str, ...]) -> None:
+        """Replace active symbol allowlist and prune dropped live-state caches."""
+        normalized = {str(symbol).upper() for symbol in symbols if symbol}
+        self._symbols = normalized
+        for symbol in tuple(self._state):
+            if symbol not in normalized:
+                self._state.pop(symbol, None)
 
     def _cache(self, symbol: str) -> LiveSymbolCache:
         symbol = symbol.upper()
@@ -171,24 +186,19 @@ class LiveScannerCache:
         state = self._state.get(normalized)
         if state is None:
             return None
+        cached = state.immutable_snapshot
+        if cached is not None and cached.version == state.version:
+            return cached
         flow = (
             state.order_flow.snapshot()
             if getattr(state, "order_flow", None) is not None
             else None
         )
+        # Nested book/depth structures are frozen once when they enter the
+        # canonical cache. Rebuilding the same recursive immutable copies for
+        # every scanner pass used to consume the event-loop thread under load.
         order_book = state.order_book
-        if order_book is not None and order_book.depth_event is not None:
-            # The dataclass is frozen, but its nested event mapping is not.
-            # Freeze a detached copy so consumers cannot mutate canonical state.
-            order_book = OrderBookSnapshot(
-                symbol=order_book.symbol,
-                bids=order_book.bids,
-                asks=order_book.asks,
-                last_update_id=order_book.last_update_id,
-                timestamp=order_book.timestamp,
-                depth_event=freeze_value(order_book.depth_event),
-            )
-        return LiveMarketSnapshot(
+        snapshot = LiveMarketSnapshot(
             symbol=normalized,
             version=state.version,
             trades=tuple(state.trades),
@@ -205,7 +215,11 @@ class LiveScannerCache:
             depth_event_history=tuple(
                 freeze_value(event) for event in state.depth_event_history
             ),
+            awaiting_book_recovery=bool(state.awaiting_book_recovery),
+            book_sequence_gaps=int(state.book_sequence_gaps),
         )
+        state.immutable_snapshot = snapshot
+        return snapshot
 
     def _source_age_seconds(
         self, timestamp: datetime | None, now: datetime | None = None
@@ -218,6 +232,8 @@ class LiveScannerCache:
     def is_book_fresh(self, symbol: str, max_age_seconds: float) -> bool:
         state = self._state.get(symbol.upper())
         if state is None or state.order_book is None:
+            return False
+        if state.awaiting_book_recovery:
             return False
         age = self._source_age_seconds(state.last_book_source_at or state.last_book_at)
         return age is not None and age <= max_age_seconds
@@ -253,7 +269,9 @@ class LiveScannerCache:
                         group=LIVE_SCANNER_GROUP,
                         live_only=True,
                         concurrency_class="critical",
+                        max_in_flight=48,
                         single_active_group=True,
+                        serialize_handlers=False,
                     ),
                     await self._event_bus.subscribe(
                         "market.book.snapshot",
@@ -261,7 +279,9 @@ class LiveScannerCache:
                         group=LIVE_SCANNER_GROUP,
                         live_only=True,
                         concurrency_class="critical",
+                        max_in_flight=48,
                         single_active_group=True,
+                        serialize_handlers=False,
                     ),
                 ]
             except TypeError:
@@ -290,7 +310,9 @@ class LiveScannerCache:
                     group=LIVE_SCANNER_GROUP,
                     live_only=True,
                     concurrency_class="critical",
+                    max_in_flight=48,
                     single_active_group=True,
+                    serialize_handlers=False,
                 ),
                 await self._bus.subscribe(
                     MarketEventType.BOOK_SNAPSHOT,
@@ -298,7 +320,9 @@ class LiveScannerCache:
                     group=LIVE_SCANNER_GROUP,
                     live_only=True,
                     concurrency_class="critical",
+                    max_in_flight=48,
                     single_active_group=True,
+                    serialize_handlers=False,
                 ),
             ]
         self._initialized = True
@@ -543,15 +567,27 @@ class LiveScannerCache:
         )
         await assert_current_consumer_fence()
         if depth_sequence_gap:
+            state.book_sequence_gaps += 1
+            state.awaiting_book_recovery = True
             state.depth_event_history.clear()
             state.trade_depth_matcher.reset()
             state.depth_history_gap_at_ms = int(book.timestamp.timestamp() * 1000)
+        else:
+            state.awaiting_book_recovery = False
+        depth_payload = book.depth_event
+        if depth_payload is not None and not isinstance(
+            depth_payload, (FrozenDict, FrozenList)
+        ):
+            book = replace(book, depth_event=freeze_value(depth_payload))
         state.order_book = book
         if book.depth_event:
             event_payload = dict(book.depth_event)
             if depth_sequence_gap:
                 event_payload["sequence_gap"] = True
             depth_event = state.trade_depth_matcher.add_depth_event(event_payload)
+            # The matcher must retain a mutable record while later trades are
+            # attributed. Immutable scanner snapshots are frozen on demand and
+            # cached by the live-state version.
             state.depth_event_history.append(depth_event)
         state.last_book_at = received_at
         state.last_book_source_at = book.timestamp
@@ -568,8 +604,11 @@ class LiveScannerCache:
 
     async def _on_trade_event(self, event) -> None:
         started = time.perf_counter()
+        symbol = str(getattr(event, "symbol", "") or "").upper()
+        lock = self._trade_event_locks.setdefault(symbol, asyncio.Lock())
         try:
-            await self._on_trade_event_impl(event)
+            async with lock:
+                await self._on_trade_event_impl(event)
         except Exception:
             _record_live_state_latency(
                 "live_state_trade_handler",
@@ -668,8 +707,11 @@ class LiveScannerCache:
 
     async def _on_book_event(self, event) -> None:
         started = time.perf_counter()
+        symbol = str(getattr(event, "symbol", "") or "").upper()
+        lock = self._book_event_locks.setdefault(symbol, asyncio.Lock())
         try:
-            await self._on_book_event_impl(event)
+            async with lock:
+                await self._on_book_event_impl(event)
         except Exception:
             _record_live_state_latency(
                 "live_state_order_book_handler",
@@ -741,15 +783,27 @@ class LiveScannerCache:
         )
         await assert_current_consumer_fence()
         if depth_sequence_gap:
+            state.book_sequence_gaps += 1
+            state.awaiting_book_recovery = True
             state.depth_event_history.clear()
             state.trade_depth_matcher.reset()
             state.depth_history_gap_at_ms = int(book.timestamp.timestamp() * 1000)
+        else:
+            state.awaiting_book_recovery = False
+        depth_payload = book.depth_event
+        if depth_payload is not None and not isinstance(
+            depth_payload, (FrozenDict, FrozenList)
+        ):
+            book = replace(book, depth_event=freeze_value(depth_payload))
         state.order_book = book
         if book.depth_event:
             event_payload = dict(book.depth_event)
             if depth_sequence_gap:
                 event_payload["sequence_gap"] = True
             depth_event = state.trade_depth_matcher.add_depth_event(event_payload)
+            # The matcher must retain a mutable record while later trades are
+            # attributed. Immutable scanner snapshots are frozen on demand and
+            # cached by the live-state version.
             state.depth_event_history.append(depth_event)
         state.last_book_at = received_at
         state.last_book_source_at = event.event_time

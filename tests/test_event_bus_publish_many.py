@@ -317,6 +317,7 @@ async def test_market_data_bus_local_dispatch_queue_overflow_uses_redis_fallback
 @pytest.mark.asyncio
 async def test_local_dispatch_worker_yields_to_other_event_loop_tasks():
     first_dispatch = asyncio.Event()
+    release_dispatch = asyncio.Event()
     observer_ran_while_queue_pending = asyncio.Event()
 
     class FakeEventBus:
@@ -327,6 +328,7 @@ async def test_local_dispatch_worker_yields_to_other_event_loop_tasks():
 
     async def local_dispatch(_event):
         first_dispatch.set()
+        await release_dispatch.wait()
 
     async def observer():
         await first_dispatch.wait()
@@ -338,8 +340,54 @@ async def test_local_dispatch_worker_yields_to_other_event_loop_tasks():
     observer_task = asyncio.create_task(observer())
     events = [_market_event("BTCUSDT", f"event-{index}") for index in range(100)]
     await market_bus.publish_many(events)
-    await asyncio.wait_for(market_bus._local_dispatch_queue.join(), timeout=1.0)
+    await asyncio.wait_for(first_dispatch.wait(), timeout=0.5)
     await asyncio.wait_for(observer_task, timeout=1.0)
 
     assert observer_ran_while_queue_pending.is_set()
+    release_dispatch.set()
+    await asyncio.wait_for(market_bus._local_dispatch_queue.join(), timeout=1.0)
+    await market_bus.shutdown_local_dispatcher()
+
+
+@pytest.mark.asyncio
+async def test_local_dispatch_runs_independent_symbols_concurrently_and_orders_each_symbol():
+    btc_first_started = asyncio.Event()
+    eth_started = asyncio.Event()
+    release_btc_first = asyncio.Event()
+    btc_second_started = asyncio.Event()
+    calls = []
+
+    class FakeEventBus:
+        async def publish_many(self, events):
+            return None
+
+    market_bus = MarketDataBus(FakeEventBus())
+
+    async def local_dispatch(event):
+        calls.append(event.event_id)
+        if event.event_id == "btc-1":
+            btc_first_started.set()
+            await release_btc_first.wait()
+        elif event.event_id == "btc-2":
+            btc_second_started.set()
+        elif event.event_id == "eth-1":
+            eth_started.set()
+
+    market_bus.set_local_dispatcher(local_dispatch)
+    await market_bus.publish_many(
+        [
+            _market_event("BTCUSDT", "btc-1"),
+            _market_event("BTCUSDT", "btc-2"),
+            _market_event("ETHUSDT", "eth-1"),
+        ]
+    )
+    await asyncio.wait_for(btc_first_started.wait(), timeout=0.5)
+    await asyncio.wait_for(eth_started.wait(), timeout=0.5)
+    assert not btc_second_started.is_set()
+
+    release_btc_first.set()
+    await asyncio.wait_for(market_bus._local_dispatch_queue.join(), timeout=1.0)
+    assert calls.index("btc-1") < calls.index("btc-2")
+    assert btc_second_started.is_set()
+    assert market_bus.local_dispatch_snapshot()["worker_count"] == 4
     await market_bus.shutdown_local_dispatcher()

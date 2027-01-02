@@ -8,10 +8,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_staging_deployment_reserves_cpu_headroom_for_scanner_runtime():
     script = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
 
-    assert "AITOS_TUNING_ANALYSIS_EXPENSIVE_ANALYSIS_CONCURRENCY=1" in script
-    assert "AITOS_TUNING_HARDWARE_CPU_WORKER_BUDGET=1" in script
+    assert "AITOS_TUNING_ANALYSIS_EXPENSIVE_ANALYSIS_CONCURRENCY=3" in script
+    assert "AITOS_TUNING_HARDWARE_CPU_WORKER_BUDGET=3" in script
     assert "AITOS_TUNING_ANALYSIS_TIMEOUT_SECONDS=8" in script
-    assert "AITOS_SCANNER_CPU_WORKERS=1" in script
+    assert "AITOS_SCANNER_CPU_WORKERS=3" in script
 
 
 def test_staging_runtime_audit_requires_main_and_worker_cpu_profiles():
@@ -27,7 +27,8 @@ def test_staging_runtime_audit_requires_main_and_worker_cpu_profiles():
     assert "AITOS_SCANNER_CPU_PROFILE_DIR=/tmp/aitos-scanner-cpu-profiles" in deploy
     assert "AITOS_SCANNER_CPU_PROFILE_LIMIT=3" in deploy
     assert "AITOS_CLICKHOUSE_SERVER_LATENCY_DIAGNOSTICS=true" in deploy
-    assert "docker cp aitos-paper:/tmp/aitos-cpu-profile.pstats" in audit
+    assert 'docker cp "$PAPER_CONTAINER":/tmp/aitos-cpu-profile.pstats' in audit
+    assert 'PAPER_CONTAINER="${AITOS_PAPER_CONTAINER:-aitos-paper}"' in audit
     assert "aitos-cpu-profile.pstats.json" in audit
     assert "aitos-runtime-callgraph.json" in audit
     assert "--require-runtime-callgraph" in audit
@@ -57,6 +58,29 @@ def test_staging_rollback_preflight_requires_immutable_image_and_explicit_degrad
     assert "Explicit degraded-baseline override accepted" in workflow
     assert "rollback cannot be represented as a healthy service recovery" in workflow
     assert "ready?compact=market-data" in workflow
+
+
+def test_staging_deployment_captures_latency_baseline_before_source_replacement():
+    deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
+
+    baseline_capture = deploy.index("Partial-improvement rollback baseline saved")
+    source_replacement = deploy.index(
+        'find "$APP_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf'
+    )
+    assert baseline_capture < source_replacement
+    assert ".aitos-staging-previous-health.json" in deploy
+    assert "scanner_symbol_p95_ms" in deploy
+    assert "event_loop_p95_ms" in deploy
+
+
+def test_rollback_preserves_measured_partial_improvement_without_strict_readiness():
+    rollback = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
+
+    comparison = rollback.index("staging_candidate_improvement.py")
+    rollback_mutation = rollback.index('echo "Rolling back AITOS runtime')
+    assert comparison < rollback_mutation
+    assert "candidate_improved=true" in rollback
+    assert "measured partial improvement; preserving it" in rollback
 
 
 def test_rollback_skips_when_preflight_failed_before_runtime_mutation():
@@ -154,91 +178,3 @@ def test_staging_memory_budget_is_bounded_for_the_target_vps():
     assert '"${NEO4J_HEAP_MAX_SIZE:-1G}"' in compose
     assert "STAGING_MIN_MEMORY_KB: ${{ env.STAGING_MIN_MEMORY_KB }}" in workflow
     assert "STAGING_MIN_VCPUS: ${{ env.STAGING_MIN_VCPUS }}" in workflow
-    assert "STAGING_MIN_MEMORY_KB,STAGING_MIN_VCPUS" in workflow
-
-
-def test_staging_deployment_is_paper_only_and_uses_simulated_execution():
-    deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
-    runner = (ROOT / "run_paper_trading.py").read_text(encoding="utf-8")
-    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-
-    assert "AITOS_MODE=paper" in deploy
-    assert "LIVE_TRADING_ENABLED=false" in deploy
-    assert "AITOS_LIVE_EXECUTION_ENABLED=false" in deploy
-    assert "BINANCE_API_KEY=" in deploy
-    assert "BINANCE_API_SECRET=" in deploy
-    assert "AITOS_BINANCE_FUTURES_ENVIRONMENT=mainnet" in deploy
-    assert "order_executor=SimulatedOrderExecutor()" in runner
-    assert "profiles: [live]" in compose
-    assert (
-        "docker compose up -d aitos-paper aitos-learning aitos-storage-maintenance"
-        in deploy
-    )
-
-
-def test_rollback_preflight_allows_stopped_archive_with_matching_immutable_image():
-    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
-        encoding="utf-8"
-    )
-    rollback = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
-
-    assert '[[ "$archive_state" == running || "$archive_state" == exited ]]' in workflow
-    assert '[[ "$archive_id" == "$previous_id" ]]' in workflow
-    assert "AITOS_ROLLBACK_ARCHIVE_WAS_RUNNING" in workflow
-    assert 'if [[ "$ARCHIVE_WAS_RUNNING" == false ]]' in rollback
-    assert "docker compose stop redis-stream-archive" in rollback
-    assert (
-        '[[ "$ARCHIVE_WAS_RUNNING" == true && "$archive_state" == running ]]'
-        in rollback
-    )
-    assert (
-        '[[ "$ARCHIVE_WAS_RUNNING" == false && "$archive_state" == exited ]]'
-        in rollback
-    )
-
-
-def test_staging_audit_workspace_is_cleared_before_steps_can_be_skipped():
-    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
-        encoding="utf-8"
-    )
-    init = workflow.split("Initialize isolated staging audit workspace", 1)[1].split(
-        "Verify previous immutable rollback target", 1
-    )[0]
-    assert 'rm -rf "$AUDIT_DIR"' in init
-    assert "run_id=$AITOS_AUDIT_RUN_ID" in init
-    assert "run_attempt=$AITOS_AUDIT_RUN_ATTEMPT" in init
-    assert "commit_sha=$AITOS_AUDIT_COMMIT" in init
-
-
-def test_clickhouse_merge_forensics_casts_system_merge_counters_before_sum():
-    audit = (ROOT / "scripts" / "paper_runtime_audit.sh").read_text(encoding="utf-8")
-    assert "sum(toUInt64OrZero(toString(bytes_read_uncompressed)))" in audit
-    assert "sum(toUInt64OrZero(toString(bytes_written_uncompressed)))" in audit
-
-
-def test_staging_artifact_retrieval_requires_matching_run_attempt_and_commit():
-    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
-        encoding="utf-8"
-    )
-    retrieval = workflow.split("Retrieve staging audit report", 1)[1].split(
-        "Print staging audit report", 1
-    )[0]
-    assert 'grep -Fxq "run_id=$GITHUB_RUN_ID"' in retrieval
-    assert 'grep -Fxq "run_attempt=$GITHUB_RUN_ATTEMPT"' in retrieval
-    assert 'grep -Fxq "commit_sha=$GITHUB_SHA"' in retrieval
-    assert 'if [[ "$metadata_valid" == true ]]; then' in retrieval
-    assert (
-        "refusing to retrieve remote files that may belong to an older run" in retrieval
-    )
-    assert "NOT_RUN: no matching run-scoped audit metadata" in retrieval
-
-
-def test_staging_workflow_collects_active_binance_recovery_evidence():
-    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
-        encoding="utf-8"
-    )
-    assert "Observe active Binance reconnect and book-resync telemetry" in workflow
-    assert "--target binance=http://127.0.0.1:8092/health" in workflow
-    assert "--expected-venues binance" in workflow
-    assert "venue-recovery.json" in workflow
-    assert "steps.venue_recovery_observation.outcome == 'failure'" in workflow

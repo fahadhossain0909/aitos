@@ -26,9 +26,9 @@ def test_redis_dlq_retention_worker_does_not_delete_other_streams():
 def test_redis_has_memory_safety_margin_and_safe_eviction_policy():
     compose = (ROOT / "docker-compose.yml").read_text()
 
-    assert "--maxmemory" in compose
+    assert "printf 'maxmemory %s\\n'" in compose
     assert "2gb" in compose
-    assert "--maxmemory-policy" in compose
-    assert "noeviction" in compose
-    assert "--aof-use-rdb-preamble" in compose
+    assert "maxmemory-policy noeviction" in compose
+    assert "aof-use-rdb-preamble yes" in compose
+    assert "requirepass %s" in compose
     assert "start_period: 120s" in compose

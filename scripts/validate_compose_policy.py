@@ -22,9 +22,40 @@ def _option(command: list[str], name: str) -> str | None:
         return None
 
 
+DATABASE_PORTS = frozenset({5432, 6379, 7474, 7687, 8123, 9000, 15432})
+LOOPBACK_HOST_IPS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def _validate_database_port_bindings(
+    services: dict[str, Any], errors: list[str]
+) -> None:
+    """Database ports may only be published on loopback host interfaces."""
+    for service_name, service in services.items():
+        if not isinstance(service, dict):
+            continue
+        for port in service.get("ports") or ():
+            if isinstance(port, dict):
+                published = str(port.get("published", ""))
+                host_ip = str(port.get("host_ip", ""))
+            elif isinstance(port, str):
+                parts = port.split(":")
+                published = parts[-2] if len(parts) >= 2 else ""
+                host_ip = parts[0] if len(parts) == 3 else ""
+            else:
+                continue
+            if published.isdigit() and int(published) in DATABASE_PORTS:
+                if host_ip not in LOOPBACK_HOST_IPS:
+                    errors.append(
+                        f"{service_name} publishes database port {published} on "
+                        f"non-loopback host_ip={host_ip or '<all interfaces>'!r}; "
+                        "bind to 127.0.0.1."
+                    )
+
+
 def validate(config: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     services = config.get("services", {})
+    _validate_database_port_bindings(services, errors)
     redis = services.get("redis")
     if not isinstance(redis, dict):
         return ["Compose model is missing the redis service."]
@@ -33,23 +64,64 @@ def validate(config: dict[str, Any]) -> list[str]:
     if not isinstance(command, list):
         return ["Redis command must be a normalized argument list."]
 
-    required = {
-        "--appendonly": "yes",
-        "--appendfsync": "everysec",
-        "--maxmemory-policy": "noeviction",
-    }
-    for flag, expected in required.items():
-        actual = _option(command, flag)
-        if actual != expected:
-            errors.append(f"Redis {flag} must be {expected!r}; got {actual!r}.")
+    entrypoint = redis.get("entrypoint")
+    if entrypoint == ["/bin/sh", "-ec"]:
+        # The password is written to a mode-0600 runtime config file so it is
+        # not exposed in redis-server argv or Compose's normalized command.
+        shell_command = "\n".join(str(part) for part in command)
+        required_directives = (
+            "'appendonly yes'",
+            "'appendfsync everysec'",
+            "'maxmemory-policy noeviction'",
+            "printf 'maxmemory %s",
+            "printf 'requirepass %s",
+            "printenv REDIS_PASSWORD",
+            "chmod 600 /tmp/redis.conf",
+            "exec redis-server /tmp/redis.conf",
+        )
+        for directive in required_directives:
+            if directive not in shell_command:
+                errors.append(
+                    f"Redis protected config startup is missing {directive!r}."
+                )
+        if "--requirepass" in shell_command:
+            errors.append("Redis password must not be passed as a process argument.")
+        if not re.search(
+            r'printf \'maxmemory %s\\n\' "[1-9][0-9]*(?:\\.[0-9]+)?(?:kb|mb|gb)"',
+            shell_command,
+            re.IGNORECASE,
+        ):
+            errors.append("Redis maxmemory must be explicitly bounded and non-zero.")
+    else:
+        # Backwards-compatible validation for legacy explicit argv configuration.
+        required = {
+            "--appendonly": "yes",
+            "--appendfsync": "everysec",
+            "--maxmemory-policy": "noeviction",
+        }
+        for flag, expected in required.items():
+            actual = _option(command, flag)
+            if actual != expected:
+                errors.append(f"Redis {flag} must be {expected!r}; got {actual!r}.")
 
-    maxmemory = _option(command, "--maxmemory")
-    if not maxmemory or maxmemory in {"0", "0b", "0kb", "0mb", "0gb"}:
-        errors.append("Redis maxmemory must be explicitly bounded and non-zero.")
+        maxmemory = _option(command, "--maxmemory")
+        if not maxmemory or maxmemory in {"0", "0b", "0kb", "0mb", "0gb"}:
+            errors.append("Redis maxmemory must be explicitly bounded and non-zero.")
 
-    password = _option(command, "--requirepass")
-    if not password:
-        errors.append("Redis must have a non-empty --requirepass argument.")
+        password = _option(command, "--requirepass")
+        if not password:
+            errors.append("Redis must have a non-empty --requirepass argument.")
+
+    redis_environment = redis.get("environment", {})
+    redis_password = (
+        redis_environment.get("REDIS_PASSWORD")
+        if isinstance(redis_environment, dict)
+        else None
+    )
+    if not isinstance(redis_password, str) or not redis_password.strip():
+        errors.append(
+            "Redis must receive a non-empty REDIS_PASSWORD environment value."
+        )
 
     maintenance = services.get("aitos-storage-maintenance", {})
     environment = maintenance.get("environment", {})
@@ -61,6 +133,17 @@ def validate(config: dict[str, Any]) -> list[str]:
         )
 
     paper = services.get("aitos-paper", {})
+    paper_environment = paper.get("environment", {}) if isinstance(paper, dict) else {}
+    paper_redis_password = (
+        paper_environment.get("REDIS_PASSWORD")
+        if isinstance(paper_environment, dict)
+        else None
+    )
+    if not isinstance(paper_redis_password, str) or not paper_redis_password.strip():
+        errors.append(
+            "Paper must receive a non-empty REDIS_PASSWORD environment value."
+        )
+
     live = services.get("aitos-live", {})
     if paper and live:
         paper_image = paper.get("image")

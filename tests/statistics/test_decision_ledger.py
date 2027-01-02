@@ -52,6 +52,40 @@ def test_decision_ledger_links_gate_entry_hold_exit_to_net_outcome(tmp_path):
     assert ledger.list_decisions(entity_id=entity, unresolved_only=True) == ()
 
 
+def test_decision_ledger_bulk_records_are_atomic_and_idempotent(tmp_path):
+    ledger = DecisionOutcomeLedger(tmp_path / "bulk-decisions.sqlite3")
+    first = {
+        "decision_id": "bulk-1",
+        "entity_id": "candidate-1",
+        "symbol": "BTCUSDT",
+        "side": "LONG",
+        "decision_type": "REJECTION",
+        "accepted": False,
+        "reason": "mtf veto",
+        "payload": {"trace_id": "trace-1"},
+        "decision_at": "2026-12-31T00:00:00+00:00",
+        "candidate_id": "candidate-1",
+    }
+    second = {
+        **first,
+        "decision_id": "bulk-2",
+        "entity_id": "candidate-1:MARKOUT:900",
+        "payload": {"label_horizon_seconds": 900},
+        "outcome_provenance": "COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
+    }
+
+    assert ledger.record_decisions([first, second]) == [True, True]
+    assert ledger.record_decisions([first, second]) == [False, False]
+
+    new_row = {**first, "decision_id": "must-rollback", "entity_id": "rollback"}
+    conflict = {**first, "reason": "different reason"}
+    with pytest.raises(ValueError):
+        ledger.record_decisions([new_row, conflict])
+    assert ledger.list_decisions(entity_id="rollback") == ()
+    assert len(ledger.list_decisions(entity_id="candidate-1")) == 1
+    assert len(ledger.list_decisions(entity_id="candidate-1:MARKOUT:900")) == 1
+
+
 def test_decision_ledger_detects_conflicting_ids_and_outcomes(tmp_path):
     ledger = DecisionOutcomeLedger(tmp_path / "decisions.sqlite3")
     args = dict(
@@ -88,6 +122,40 @@ def test_decision_ledger_validates_types_and_limits(tmp_path):
         )
     with pytest.raises(ValueError):
         ledger.list_decisions(limit=0)
+
+
+def test_entity_outcome_states_returns_counts_without_decoding_payloads(tmp_path):
+    ledger = DecisionOutcomeLedger(tmp_path / "entity-outcome-states.sqlite3")
+    for decision_id, entity_id in (
+        ("decision-a1", "entity-a"),
+        ("decision-a2", "entity-a"),
+        ("decision-b1", "entity-b"),
+    ):
+        ledger.record_decision(
+            decision_id,
+            entity_id=entity_id,
+            symbol="BTCUSDT",
+            side="LONG",
+            decision_type="REJECTION",
+            accepted=False,
+            reason="test",
+            payload={"large_payload": {"nested": [1, 2, 3]}},
+        )
+    ledger.resolve_entity(
+        "entity-a",
+        outcome_value=0.01,
+        outcome_at="2026-11-08T12:00:00+00:00",
+    )
+
+    assert ledger.entity_outcome_states(("entity-a", "entity-b")) == {
+        "entity-a": (2, 2),
+        "entity-b": (1, 0),
+    }
+    assert ledger.entity_outcome_states(()) == {}
+    with pytest.raises(ValueError):
+        ledger.entity_outcome_states("entity-a")
+    with pytest.raises(ValueError):
+        ledger.entity_outcome_states(("entity-a", ""))
 
 
 def test_decision_ledger_persists_candidate_and_resolution_provenance(tmp_path):
@@ -251,3 +319,76 @@ def test_executed_trade_world_intelligence_report_limit_is_bounded(tmp_path):
     ledger = DecisionOutcomeLedger(tmp_path / "wiats-limit.sqlite3")
     with pytest.raises(ValueError, match="attribution limit"):
         ledger.world_intelligence_attribution_report(limit=0)
+
+
+def test_expire_stale_gate_decisions_records_explicit_unresolved_reason(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    ledger = DecisionOutcomeLedger(tmp_path / "gate-expiry.sqlite3")
+    old = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+    recent = datetime.now(timezone.utc).isoformat()
+    with ledger._connect() as connection:
+        connection.executemany(
+            """INSERT INTO decision_outcomes
+            (decision_id, entity_id, symbol, side, decision_type, decision_at,
+             accepted, reason, payload_json)
+            VALUES (?, ?, 'BTCUSDT', 'LONG', ?, ?, 0, 'diagnostic', '{}')""",
+            [
+                ("old-gate", "trace-old", "GATE", old),
+                ("recent-gate", "trace-recent", "GATE", recent),
+                ("old-rejection", "cand-old", "REJECTION", old),
+            ],
+        )
+
+    assert ledger.expire_stale_gate_decisions(older_than_seconds=900) == 1
+    assert ledger.expire_stale_gate_decisions(older_than_seconds=900) == 0
+    snapshot = ledger.snapshot()
+    assert snapshot["explicitly_unresolved_total"] == 1
+    assert snapshot["unresolved_total"] == 2
+    assert snapshot["by_unresolved_reason"] == {
+        "expired_intermediate_gate_diagnostic": 1
+    }
+
+
+def test_expire_stale_rejection_diagnostics_records_explicit_reason(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    ledger = DecisionOutcomeLedger(tmp_path / "rejection-expiry.sqlite3")
+    old = (datetime.now(timezone.utc) - timedelta(hours=4)).isoformat()
+    recent = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    with ledger._connect() as connection:
+        connection.executemany(
+            """INSERT INTO decision_outcomes
+            (decision_id, entity_id, symbol, side, decision_type, decision_at,
+             accepted, reason, payload_json)
+            VALUES (?, ?, 'BTCUSDT', 'LONG', ?, ?, 0, 'diagnostic', '{}')""",
+            [
+                ("old-rejection", "cand-old", "REJECTION", old),
+                ("recent-rejection", "cand-recent", "REJECTION", recent),
+                ("old-gate", "trace-old", "GATE", old),
+            ],
+        )
+
+    with pytest.raises(ValueError, match="at least 900"):
+        ledger.expire_stale_rejection_diagnostics(older_than_seconds=600)
+    assert ledger.expire_stale_rejection_diagnostics(older_than_seconds=3600) == 1
+    assert ledger.expire_stale_rejection_diagnostics(older_than_seconds=3600) == 0
+    snapshot = ledger.snapshot()
+    assert snapshot["explicitly_unresolved_total"] == 1
+    assert snapshot["unresolved_total"] == 2
+    assert snapshot["by_unresolved_reason"] == {
+        "expired_unmarked_rejection_diagnostic": 1
+    }
+
+
+def test_decision_ledger_uses_wal_normal_sync_and_expiry_index(tmp_path):
+    ledger = DecisionOutcomeLedger(tmp_path / "decision-ledger-performance.sqlite3")
+
+    with ledger._connect() as connection:
+        assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert connection.execute("PRAGMA synchronous").fetchone()[0] == 1
+        indexes = {
+            row[1] for row in connection.execute("PRAGMA index_list(decision_outcomes)")
+        }
+
+    assert "idx_decision_unresolved_expiry" in indexes

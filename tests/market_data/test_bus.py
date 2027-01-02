@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+import pytest
+
 from aitos.market_data.bus import (
     MarketDataBus,
     channel_for,
@@ -64,6 +66,8 @@ async def test_market_bus_forwards_recovery_and_consumer_priority():
         live_only=True,
         recover_pending=True,
         concurrency_class="critical",
+        max_in_flight=128,
+        serialize_handlers=False,
     )
 
     assert event_bus.call == (
@@ -73,5 +77,90 @@ async def test_market_bus_forwards_recovery_and_consumer_priority():
             "start_id": "$",
             "recover_pending": True,
             "concurrency_class": "critical",
+            "max_in_flight": 128,
+            "serialize_handlers": False,
         },
     )
+
+
+async def test_market_bus_preserves_redis_delivery_context_out_of_band():
+    from aitos.core.contracts import Event
+
+    class FakeEventBus:
+        async def subscribe(self, topic, handler, **kwargs):
+            self.handler = handler
+            self.topic = topic
+            return object()
+
+    source = MarketEvent(
+        event_type=MarketEventType.TRADE,
+        exchange="binance",
+        market="usd_m_futures",
+        symbol="BTCUSDT",
+        event_time=datetime.now(timezone.utc),
+        ingest_time=datetime.now(timezone.utc),
+        source=MarketSource.WEBSOCKET,
+        payload={"symbol": "BTCUSDT", "trade_id": 1, "price": 1, "quantity": 1},
+    )
+    event_bus = FakeEventBus()
+    market_bus = MarketDataBus(event_bus)
+    received = []
+
+    async def handler(item):
+        received.append(item)
+
+    await market_bus.subscribe(
+        MarketEventType.TRADE, handler, group="market-persistence"
+    )
+    context = {
+        "stream_key": "aitos:stream:market.trade",
+        "consumer_group": "market-persistence",
+        "entry_id": "1700000000000-1",
+    }
+    await event_bus.handler(
+        Event(
+            topic=event_bus.topic,
+            payload=market_event_to_wire(source),
+            delivery_context=context,
+        )
+    )
+
+    assert received[0].delivery_context == context
+    assert (
+        "delivery_context"
+        not in Event(
+            topic=event_bus.topic,
+            payload=market_event_to_wire(source),
+            delivery_context=context,
+        ).to_wire()
+    )
+
+
+def test_book_snapshot_wire_decode_keeps_level_rows_immutable():
+    from aitos.core.immutable import FrozenDict, FrozenList
+    from aitos.market_data.legacy_bridge import book_snapshot_event
+    from aitos.models.market import OrderBookSnapshot
+
+    book = OrderBookSnapshot(
+        symbol="BTCUSDT",
+        bids=((100.0, 2.0),),
+        asks=((101.0, 3.0),),
+        last_update_id=11,
+        timestamp=datetime.now(timezone.utc),
+        depth_event={
+            "event_time_ms": 1_800_000_000_000,
+            "first_update_id": 10,
+            "final_update_id": 11,
+            "previous_update_id": 9,
+            "reductions": [{"side": "bid", "price": 100.0, "quantity": 2.0}],
+        },
+    )
+    source = book_snapshot_event(book)
+    restored = market_event_from_wire(market_event_to_wire(source))
+
+    assert restored.payload == source.payload
+    assert isinstance(restored.payload["bids"], FrozenList)
+    assert isinstance(restored.payload["bids"][0], FrozenDict)
+    assert isinstance(restored.payload["depth_event"]["reductions"][0], FrozenDict)
+    with pytest.raises(TypeError, match="immutable"):
+        restored.payload["bids"][0]["price"] = 99.0

@@ -8,6 +8,7 @@ from typing import Any
 
 from aitos.config.settings import get_settings
 from aitos.intelligence.historical_market_intelligence import HistoricalEvidenceStore
+from aitos.intelligence.scanner_cpu import get_scanner_cpu_executor
 from aitos.intelligence.universe_market_context import UniverseMarketContext
 from aitos.logging_setup import get_logger
 from aitos.market_data.auxiliary_runtime import BinanceAuxiliaryMarketDataRuntime
@@ -38,7 +39,8 @@ LIVE_ORDERBOOK_LEVELS = 1000
 LIVE_ORDERBOOK_FALLBACK_LEVELS = 100
 LIVE_DEEP_ANCHOR = "BTCUSDT"
 LIVE_DEEP_NON_BTC = 2
-LIVE_KLINE_SYMBOLS = 5
+LIVE_TRADE_SYMBOLS = 50
+LIVE_KLINE_SYMBOLS = 6
 LIVE_KLINE_TIMEFRAME = "1m"
 AUXILIARY_SYMBOLS = 50
 
@@ -68,10 +70,24 @@ def _configured_bool(name: str, default: bool) -> bool:
     return default
 
 
+def _persistence_worker_configuration(cpu_worker_budget: int) -> tuple[int, int]:
+    """Size async persistence fan-out and per-worker batch headroom."""
+    budget = max(1, int(cpu_worker_budget))
+    # Durable inbox/projection is network-I/O bound. Allow one I/O worker
+    # beyond the CPU budget, capped at six so six-vCPU hosts can overlap
+    # independent database writes while retaining headroom for the event loop.
+    # Keep bounded in-flight headroom for useful durable batches.
+    workers = min(6, budget + 1 if budget >= 3 else budget)
+    return workers, min(128, max(32, workers * 32))
+
+
 class DataIngestionService(_LegacyDataIngestionService):
     """Legacy-compatible facade backed by bounded canonical market-data runtimes."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._publish_all_ticker_symbols = bool(
+            kwargs.pop("publish_all_ticker_symbols", False)
+        )
         live_trade_handler = kwargs.get("live_trade_handler")
         live_orderbook_handler = kwargs.get("live_orderbook_handler")
         scanner = next(
@@ -178,6 +194,11 @@ class DataIngestionService(_LegacyDataIngestionService):
             historical_orderbook_levels = (
                 get_settings().tuning.storage.historical_orderbook_levels
             )
+            persistence_workers, persistence_max_in_flight = (
+                _persistence_worker_configuration(
+                    get_settings().tuning.hardware.cpu_worker_budget
+                )
+            )
             self._canonical_persistence = CanonicalMarketDataPersistenceSink(
                 self._event_bus,
                 self._repository,
@@ -185,10 +206,11 @@ class DataIngestionService(_LegacyDataIngestionService):
                 book_interval_seconds=1.0,
                 historical_orderbook_levels=historical_orderbook_levels,
                 historical_trade_symbols=DEEP_HISTORICAL_SYMBOLS,
-                workers=min(4, get_settings().tuning.hardware.cpu_worker_budget),
-                # Keep durable Redis deliveries close to writer capacity;
-                # excess in-flight entries only inflate the PEL while ClickHouse commits.
-                consumer_max_in_flight=8,
+                # Persistence is async I/O; use the available worker budget to
+                # overlap durable inbox and projection writes. Bound in-flight
+                # deliveries proportionally so each worker can still form batches.
+                workers=persistence_workers,
+                consumer_max_in_flight=persistence_max_in_flight,
             )
             if self._deep_history_enabled:
                 deep_adapter = BinanceCanonicalMarketDataAdapter(
@@ -237,9 +259,15 @@ class DataIngestionService(_LegacyDataIngestionService):
 
         async def on_stage(symbols: list[str], stage: str) -> None:
             if stage == "TOP_50":
-                await ingestion.update_live_trade_symbols(symbols)
+                active_symbols = list(dict.fromkeys(s.upper() for s in symbols if s))
+                scanner._symbols = active_symbols[: scanner._tuning.scanner.universe_limit]
+                scanner._symbol_set = {symbol.upper() for symbol in scanner._symbols}
+                live_cache = getattr(scanner, "_live_cache", None)
+                if live_cache is not None:
+                    live_cache.update_symbols(scanner._symbols)
+                await ingestion.update_live_trade_symbols(scanner._symbols)
                 if ingestion._auxiliary_runtime is not None:
-                    await ingestion._auxiliary_runtime.update_symbols(symbols)
+                    await ingestion._auxiliary_runtime.update_symbols(scanner._symbols)
             elif stage == "TOP_5":
                 await ingestion.update_live_kline_symbols(symbols)
             elif stage == "TOP_2":
@@ -266,7 +294,7 @@ class DataIngestionService(_LegacyDataIngestionService):
         candidates = [s.upper() for s in symbols if s]
         if LIVE_DEEP_ANCHOR in {s.upper() for s in self._symbols}:
             candidates = [LIVE_DEEP_ANCHOR, *candidates]
-        normalized = list(dict.fromkeys(candidates))
+        normalized = list(dict.fromkeys(candidates))[:LIVE_TRADE_SYMBOLS]
         if self._canonical_runtime is None or normalized == self._live_trade_symbols:
             return False
         previous = list(self._live_trade_symbols)
@@ -292,9 +320,10 @@ class DataIngestionService(_LegacyDataIngestionService):
     async def update_live_kline_symbols(
         self, symbols: list[str] | tuple[str, ...]
     ) -> bool:
-        normalized = list(dict.fromkeys(s.upper() for s in symbols if s))[
-            :LIVE_KLINE_SYMBOLS
-        ]
+        candidates = [s.upper() for s in symbols if s]
+        if LIVE_DEEP_ANCHOR in {s.upper() for s in self._symbols}:
+            candidates = [LIVE_DEEP_ANCHOR, *candidates]
+        normalized = list(dict.fromkeys(candidates))[:LIVE_KLINE_SYMBOLS]
         if self._canonical_runtime is None:
             return False
         changed = await self._canonical_runtime.update_kline_symbols(normalized)
@@ -328,9 +357,25 @@ class DataIngestionService(_LegacyDataIngestionService):
         if self._canonical_runtime is not None:
             if self._universe_market_context is None:
                 self._universe_market_context = UniverseMarketContext(
-                    getattr(self._event_bus, "_redis", None)
+                    getattr(self._event_bus, "_redis", None),
+                    executor=get_scanner_cpu_executor(),
                 )
-            await self._universe_market_context.start(MarketDataBus(self._event_bus))
+            # The universe context is hot state, not history: feed it
+            # in-process from the all-market ticker frame instead of making
+            # every ticker a Redis stream event with its own round-trip.
+            await self._universe_market_context.start()
+            if self._auxiliary_runtime is not None:
+                self._auxiliary_runtime.set_ticker_snapshot_handler(
+                    self._universe_market_context.on_ticker
+                )
+                self._auxiliary_runtime.set_ticker_snapshot_batch_handler(
+                    self._universe_market_context.on_ticker_snapshot_batch
+                )
+                self._auxiliary_runtime.set_ticker_publish_symbols(
+                    None
+                    if self._publish_all_ticker_symbols
+                    else DEEP_HISTORICAL_SYMBOLS
+                )
             self._universe_context_started = True
             if self._scanner is not None:
                 self._scanner._aitos_universe_market_context = (

@@ -44,9 +44,13 @@ class ScannerTuning(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     top_n: int = Field(default=5, ge=1, le=1000)
     universe_mode: UniverseMode = "all_eligible"
-    universe_limit: int = Field(default=100, ge=1, le=5000)
+    # Binance API-key symbol tracking is capped at 50 across all scanner tiers.
+    universe_limit: int = Field(default=50, ge=1, le=50)
+    # Full eligible discovery is sourced from the all-market ticker stream;
+    # only the dynamically selected Top-50 receives per-symbol subscriptions.
+    discovery_universe_limit: int = Field(default=5000, ge=50, le=5000)
     refresh_interval_seconds: float = Field(default=10.0, gt=0, le=3600)
-    symbol_allowlist: tuple[str, ...] = ()
+    symbol_allowlist: tuple[str, ...] = Field(default=(), max_length=50)
     core_symbols: tuple[str, ...] = DEFAULT_CORE_FUTURES_SYMBOLS
     min_quote_volume_usd: float = Field(default=10_000_000.0, ge=0)
     min_trade_count: int = Field(default=10_000, ge=0)
@@ -64,13 +68,16 @@ class ScannerTuning(BaseModel):
     htf_alignment_balance_threshold: float = Field(default=0.25, gt=0, le=1)
     htf_allow_neutral: bool = True
     htf_request_budget_per_minute: int = Field(default=360, ge=6, le=1200)
-    htf_fetch_concurrency: int = Field(default=4, ge=1, le=16)
+    # REQUIRED_TIMEFRAMES has 6 independent frames; matching that cardinality
+    # avoids a second ~250ms REST round-trip on cold/expired HTF refreshes
+    # while the sliding-window request budget still bounds total request rate.
+    htf_fetch_concurrency: int = Field(default=6, ge=1, le=16)
     htf_freshness_grace_seconds: float = Field(default=15.0, ge=0, le=300)
 
 
 class AnalysisTuning(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    expensive_analysis_limit: int = Field(default=5, ge=1, le=5000)
+    expensive_analysis_limit: int = Field(default=10, ge=1, le=5000)
     candidate_pool_limit: int = Field(default=20, ge=1, le=5000)
     candidate_batch_size: int = Field(default=5, ge=1, le=500)
     max_candidate_analyses_per_cycle: int = Field(default=20, ge=1, le=5000)
@@ -244,6 +251,11 @@ def _env_overrides() -> dict[str, Any]:
         "AITOS_TUNING_SCANNER_TOP_N": ("scanner", "top_n", int),
         "AITOS_TUNING_SCANNER_UNIVERSE_MODE": ("scanner", "universe_mode", str),
         "AITOS_TUNING_SCANNER_UNIVERSE_LIMIT": ("scanner", "universe_limit", int),
+        "AITOS_TUNING_SCANNER_DISCOVERY_UNIVERSE_LIMIT": (
+            "scanner",
+            "discovery_universe_limit",
+            int,
+        ),
         "AITOS_TUNING_SCANNER_REFRESH_INTERVAL_SECONDS": (
             "scanner",
             "refresh_interval_seconds",

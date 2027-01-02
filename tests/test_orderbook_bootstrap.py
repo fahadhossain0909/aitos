@@ -71,6 +71,49 @@ def test_bootstrap_rejects_first_new_diff_that_does_not_bridge_snapshot():
     assert diagnostics["awaiting_first_update"] is True
 
 
+def test_bootstrap_accepts_pu_bridge_when_first_update_id_jumps():
+    book = LocalOrderBook("BTCUSDT", max_levels=20)
+    book.seed(_snapshot(514796861774))
+
+    # Observed Binance USD-M futures diff after a REST seed: update IDs jump
+    # because IDs are allocated beyond depth changes, but `pu` equals the
+    # snapshot's last update id so the chain is contiguous.
+    result = book.apply(_update(514796868279, 514796869175, previous=514796861774))
+
+    assert result is not None
+    assert result.last_update_id == 514796869175
+    assert result.bids == ((100.0, 2.0),)
+    assert book.forensics_snapshot()["awaiting_first_update"] is False
+    assert book.forensics_snapshot()["sequence_errors"] == 0
+
+
+def test_bootstrap_rejects_mismatched_pu_even_when_range_overlaps_snapshot():
+    book = LocalOrderBook("BTCUSDT", max_levels=20)
+    book.seed(_snapshot(100))
+
+    # A non-zero pu that disagrees with the snapshot is authoritative and
+    # must not be masked by a U/u range that happens to include 101.
+    with pytest.raises(OrderBookSequenceError, match="does not bridge snapshot"):
+        book.apply(_update(101, 102, previous=99))
+    assert book.forensics_snapshot()["sequence_gap_count"] == 1
+
+
+def test_bootstrap_accepts_diff_straddling_rest_snapshot_last_update_id():
+    book = LocalOrderBook("FXSUSDT", max_levels=20)
+    book.seed(_snapshot(517006315859))
+
+    # Observed Binance futures REST/WS race: snapshot lastUpdateId falls
+    # inside the first buffered diff's [U, u] range while pu precedes S.
+    result = book.apply(_update(517006315271, 517006316407, previous=517006315162))
+
+    assert result is not None
+    assert result.last_update_id == 517006316407
+    assert result.bids == ((100.0, 2.0),)
+    diagnostics = book.forensics_snapshot()
+    assert diagnostics["awaiting_first_update"] is False
+    assert diagnostics["sequence_errors"] == 0
+
+
 def test_orderbook_recovery_metrics_record_snapshot_to_first_bridge():
     book = LocalOrderBook("BTCUSDT", max_levels=20)
     book.seed(_snapshot(100))

@@ -1,4 +1,6 @@
 import asyncio
+import threading
+import time
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -10,6 +12,7 @@ from aitos.config.tuning import TuningSettings
 from aitos.exchange.base import ExchangeAdapter
 from aitos.intelligence.htf_cache import timeframe_delta
 from aitos.intelligence.scanner import (
+    FINANCIAL_ML_MAX_IN_FLIGHT,
     OpportunityScanner,
     ScanCandidate,
     _source_time_alignment,
@@ -24,13 +27,78 @@ from aitos.models.market import (
     OrderBookSnapshot,
 )
 from aitos.models.market import TradeSide as MarketTradeSide
+
+# isort: off
 from aitos.models.market import TradeTick
+
+# isort: on
 from aitos.models.trade import TradeSide
 from aitos.risk.models import PortfolioState
 from aitos.trading.lifecycle import TradeLifecycle
 from tests.test_indicators import make_klines, make_trending_up_klines
 
 NOW = datetime.now(timezone.utc)
+
+
+@pytest.mark.asyncio
+async def test_scanner_initialization_warms_inline_cpu_modules(monkeypatch, event_bus):
+    calls = []
+    monkeypatch.setattr(
+        "aitos.intelligence.scanner.warm_scanner_cpu_modules",
+        lambda: calls.append("warmed"),
+    )
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+        tuning=TuningSettings(),
+    )
+    await scanner.initialize({})
+    try:
+        assert calls == ["warmed"]
+    finally:
+        await scanner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_terminal_scan_rejection_persistence_runs_off_event_loop():
+    scanner = object.__new__(OpportunityScanner)
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocking_persistence(_candidate, _reason):
+        started.set()
+        release.wait(timeout=0.5)
+
+    scanner.record_candidate_rejection = blocking_persistence
+    release_timer = threading.Timer(0.3, release.set)
+    release_timer.start()
+    started_at = time.perf_counter()
+    try:
+        task = asyncio.create_task(
+            scanner._record_terminal_scan_rejection(
+                symbol="BTCUSDT",
+                direction=TradeSide.LONG,
+                entry_price=100.0,
+                atr=1.0,
+                regime="TRENDING",
+                score=80.0,
+                reason="mtf_rejected:test",
+            )
+        )
+        await asyncio.wait_for(task, timeout=0.1)
+        await asyncio.sleep(0.05)
+        assert started.is_set()
+        assert task.done()
+        pending = tuple(scanner._terminal_rejection_tasks)
+        assert len(pending) == 1
+        release.set()
+        await asyncio.gather(*pending)
+    finally:
+        release.set()
+        release_timer.cancel()
+    assert time.perf_counter() - started_at < 0.2
 
 
 class FakeScannerExchange(ExchangeAdapter):
@@ -262,6 +330,98 @@ async def test_rank_filters_below_threshold(event_bus):
 
 
 @pytest.mark.asyncio
+async def test_rank_batches_financial_ml_off_event_loop_and_keeps_side_identity(
+    event_bus,
+):
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+        min_score_threshold=0.0,
+        top_n=5,
+    )
+    await scanner.initialize({})
+    original_pipeline = scanner._financial_ml
+    candidate = await scanner.scan_symbol("BTCUSDT")
+    assert candidate is not None
+    long_candidate = replace(
+        candidate, candidate_id="long-candidate", direction=TradeSide.LONG
+    )
+    short_candidate = replace(
+        candidate, candidate_id="short-candidate", direction=TradeSide.SHORT
+    )
+    main_thread_id = threading.get_ident()
+    heartbeat_ticks = []
+
+    class FakeFinancialML:
+        mode = "shadow"
+        enforce = True
+
+        def __init__(self):
+            self.calls = 0
+            self.thread_id = None
+
+        def predict_many(self, inputs):
+            self.calls += 1
+            self.thread_id = threading.get_ident()
+            time.sleep(0.05)
+            return tuple(
+                SimpleNamespace(
+                    raw_probability=0.8 if candidate_id == "long-candidate" else 0.2,
+                    calibrated_probability=(
+                        0.8 if candidate_id == "long-candidate" else 0.2
+                    ),
+                    accepted=candidate_id == "long-candidate",
+                    reason=(
+                        "meta_acceptance_threshold_met"
+                        if candidate_id == "long-candidate"
+                        else "meta_probability_below_threshold"
+                    ),
+                    mode=self.mode,
+                )
+                for candidate_id, _ in inputs
+            )
+
+        @staticmethod
+        def should_block(prediction):
+            return not prediction.accepted
+
+        @staticmethod
+        def reject_candidate(*_args, **_kwargs):
+            return None
+
+        @staticmethod
+        def close():
+            return None
+
+    fake_financial_ml = FakeFinancialML()
+    scanner._financial_ml = fake_financial_ml
+
+    async def heartbeat():
+        for _ in range(5):
+            await asyncio.sleep(0.01)
+            heartbeat_ticks.append(True)
+
+    heartbeat_task = asyncio.create_task(heartbeat())
+    ranked = await scanner.rank([long_candidate, short_candidate])
+    await heartbeat_task
+
+    assert fake_financial_ml.calls == 1
+    assert fake_financial_ml.thread_id != main_thread_id
+    assert len(heartbeat_ticks) == 5
+    assert [item.candidate_id for item in ranked] == ["long-candidate"]
+
+    funnel = scanner._directional_funnel.snapshot()
+    by_side = funnel["stages"]["scanner_score_gate"]["by_symbol"]["BTCUSDT"]["by_side"]
+    assert by_side["LONG"]["accepted"] == 1
+    assert by_side["SHORT"]["rejected"] == 1
+
+    scanner._financial_ml = original_pipeline
+    await scanner.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_to_opportunity_places_atr_based_sl_and_r_multiple_tps(event_bus):
     exchange = FakeScannerExchange()
     scanner = OpportunityScanner(
@@ -450,6 +610,9 @@ async def test_scanner_blocks_ltf_long_when_htf_is_bearish(event_bus):
     )
     await scanner.initialize({})
     assert await scanner.scan_symbol("BTCUSDT") is None
+    pending_rejections = tuple(scanner._terminal_rejection_tasks)
+    if pending_rejections:
+        await asyncio.gather(*pending_rejections)
     with scanner._candidate_outcomes._lock:
         rows = scanner._candidate_outcomes._conn.execute(
             "SELECT reason, entry_price, side FROM candidate_rejections"
@@ -717,6 +880,51 @@ async def test_iter_candidate_batches_records_timeout_and_queue_latency(event_bu
     assert runtime["symbol_execution"]["count"] == 1
     assert runtime["semaphore_wait"]["count"] == 1
     assert runtime["batch_execution"]["count"] == 1
+    assert runtime["stage_latency"]["scanner_start"]["count"] == 1
+    await scanner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_iter_candidate_batches_records_completed_stage_latency(event_bus):
+    from aitos.intelligence.scanner import _set_active_scan_stage
+
+    settings = TuningSettings()
+    analysis = settings.analysis.model_copy(
+        update={
+            "candidate_pool_limit": 1,
+            "max_candidate_analyses_per_cycle": 1,
+            "candidate_batch_size": 1,
+            "timeout_seconds": 1.0,
+        }
+    )
+    tuning = settings.model_copy(update={"analysis": analysis})
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+        tuning=tuning,
+    )
+    await scanner.initialize({})
+
+    async def rank_one(*_args, **_kwargs):
+        return ["BTCUSDT"]
+
+    async def staged_scan(*_args, **_kwargs):
+        _set_active_scan_stage("scanner_test_cpu_stage")
+        await asyncio.sleep(0.002)
+        _set_active_scan_stage("scanner_test_finalize_stage")
+        await asyncio.sleep(0.001)
+        return None
+
+    scanner._lightweight_rank_symbols = rank_one
+    scanner.scan_symbol = staged_scan
+    async for _batch in scanner.iter_candidate_batches():
+        pass
+
+    stage_latency = scanner._scan_runtime_snapshot()["stage_latency"]
+    assert stage_latency["scanner_test_cpu_stage"]["count"] == 1
+    assert stage_latency["scanner_test_finalize_stage"]["count"] == 1
     await scanner.shutdown()
 
 
@@ -731,6 +939,7 @@ async def test_financial_ml_consumer_waits_for_durable_work_before_return():
     scanner = object.__new__(OpportunityScanner)
     scanner._symbols = {"BTCUSDT"}
     scanner._symbol_set = {"BTCUSDT"}
+    scanner._financial_ml_symbol_locks = {}
     scanner._financial_ml_events_processed = 0
     scanner._financial_ml_event_errors = 0
     processed = threading.Event()
@@ -762,6 +971,64 @@ async def test_financial_ml_consumer_waits_for_durable_work_before_return():
     assert elapsed >= 0.09
     assert processed.is_set()
     assert scanner._financial_ml_events_processed == 1
+    assert scanner._financial_ml_event_errors == 0
+
+
+@pytest.mark.asyncio
+async def test_financial_ml_consumer_parallelizes_symbols_and_preserves_symbol_order():
+    from aitos.market_data.contracts import MarketSource
+
+    scanner = object.__new__(OpportunityScanner)
+    scanner._symbols = {"BTCUSDT", "ETHUSDT"}
+    scanner._symbol_set = {"BTCUSDT", "ETHUSDT"}
+    scanner._financial_ml_symbol_locks = {}
+    scanner._financial_ml_events_processed = 0
+    scanner._financial_ml_event_errors = 0
+    guard = threading.Lock()
+    active = 0
+    maximum_active = 0
+    started = []
+
+    def slow_analytics(work_item):
+        nonlocal active, maximum_active
+        symbol, research_event, _, _ = work_item
+        with guard:
+            active += 1
+            maximum_active = max(maximum_active, active)
+            started.append((symbol, research_event.event_id))
+        time.sleep(0.05)
+        with guard:
+            active -= 1
+
+    scanner._process_live_trade_analytics = slow_analytics
+
+    def make_event(symbol, trade_id):
+        return SimpleNamespace(
+            market_type="futures",
+            source=MarketSource.WEBSOCKET,
+            symbol=symbol,
+            event_time=NOW,
+            event_id=f"{symbol}:{trade_id}",
+            payload={
+                "symbol": symbol,
+                "trade_id": trade_id,
+                "price": 100.0 + trade_id,
+                "quantity": 0.5,
+                "side": "BUY",
+                "is_buyer_maker": False,
+            },
+        )
+
+    await asyncio.gather(
+        scanner._handle_financial_ml_market_event(make_event("BTCUSDT", 1)),
+        scanner._handle_financial_ml_market_event(make_event("BTCUSDT", 2)),
+        scanner._handle_financial_ml_market_event(make_event("ETHUSDT", 1)),
+    )
+
+    btc_order = [event_id for symbol, event_id in started if symbol == "BTCUSDT"]
+    assert btc_order == ["BTCUSDT:1", "BTCUSDT:2"]
+    assert maximum_active >= 2
+    assert scanner._financial_ml_events_processed == 3
     assert scanner._financial_ml_event_errors == 0
 
 
@@ -839,7 +1106,7 @@ async def test_scanner_fetches_independent_rest_fallbacks_concurrently(event_bus
 
 
 @pytest.mark.asyncio
-async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
+async def test_feature_bundle_cache_reuses_stable_candles_across_live_state_changes(
     monkeypatch,
 ):
     from types import SimpleNamespace
@@ -855,7 +1122,21 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
 
     async def fake_run_scanner_cpu(function, *args):
         calls.append((function, args))
-        return (f"bundle-{len(calls)}",)
+        candle_features = args[-1] if len(args) >= 13 else None
+        if candle_features is None:
+            candle_features = tuple(
+                f"candle-{len(calls)}-{index}" for index in range(5)
+            )
+        return (
+            candle_features[0],
+            candle_features[1],
+            candle_features[2],
+            candle_features[3],
+            f"flow-{len(calls)}",
+            candle_features[4],
+            f"amt-{len(calls)}",
+            f"footprint-{len(calls)}",
+        )
 
     monkeypatch.setattr(scanner_module, "run_scanner_cpu", fake_run_scanner_cpu)
     candle = SimpleNamespace(
@@ -896,8 +1177,10 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
     second = await scanner._compute_feature_bundle(
         "BTCUSDT", [candle], [trade], book, 0.01, flow, "websocket_live_state"
     )
-    assert first == second
-    assert len(calls) == 1
+    assert first[:4] == second[:4]
+    assert first[5] == second[5]
+    assert first[4] != second[4]
+    assert len(calls) == 2
 
     changed_trade = SimpleNamespace(
         trade_id=2,
@@ -916,7 +1199,7 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
         flow,
         "websocket_live_state",
     )
-    assert len(calls) == 2
+    assert len(calls) == 3
 
     changed_book = SimpleNamespace(
         last_update_id=11,
@@ -951,10 +1234,10 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
         flow,
         "websocket_live_state",
     )
-    assert len(calls) == 4
+    assert len(calls) == 5
 
-    # AMT's previous session profile is also a calculation input. Changing it
-    # must invalidate an otherwise identical live market snapshot.
+    # AMT's previous session profile changes dynamic AMT output, but must not
+    # invalidate the independently cached candle-derived indicators.
     from aitos.intelligence.amt.volume_profile import VolumeProfile
 
     scanner._last_amt_profile["BTCUSDT"] = VolumeProfile(
@@ -997,7 +1280,7 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
         flow,
         "websocket_live_state",
     )
-    assert len(calls) == 6
+    assert len(calls) == 7
 
     # REST recovery data is never promoted into the live snapshot cache.
     await scanner._compute_feature_bundle(
@@ -1006,11 +1289,12 @@ async def test_feature_bundle_cache_reuses_only_identical_websocket_snapshots(
     await scanner._compute_feature_bundle(
         "BTCUSDT", [candle], [trade], book, 0.01, flow, "rest_fallback"
     )
-    assert len(calls) == 8
+    assert len(calls) == 9
     assert scanner._scan_runtime_snapshot()["feature_bundle_cache"] == {
         "entries": 1,
-        "hits": 1,
-        "misses": 6,
+        "hits": 5,
+        "misses": 2,
+        "scope": "stable_candle_features_only",
     }
 
 
@@ -1023,11 +1307,24 @@ async def test_scanner_initializes_durable_financial_ml_consumer(event_bus):
         reference_symbol="",
         footprint_tick_sizes={"BTCUSDT": 0.01},
     )
+    subscribe_kwargs = {}
+    original_subscribe = scanner._financial_ml_bus.subscribe
+
+    async def capture_subscribe(*args, **kwargs):
+        subscribe_kwargs.update(kwargs)
+        return await original_subscribe(*args, **kwargs)
+
+    scanner._financial_ml_bus.subscribe = capture_subscribe
     await scanner.initialize({})
 
     subscription = scanner._financial_ml_subscription
     assert subscription is not None
     assert subscription.group == "scanner-financial-ml-v1"
+    assert subscribe_kwargs["max_in_flight"] == FINANCIAL_ML_MAX_IN_FLIGHT
+    assert (
+        scanner.background_work_snapshot()["financial_ml_consumer"]["max_in_flight"]
+        == FINANCIAL_ML_MAX_IN_FLIGHT
+    )
     assert scanner.background_work_snapshot()["financial_ml_consumer"]["active"]
 
     await scanner.shutdown()
@@ -1198,3 +1495,114 @@ def test_liquidity_depth_gate_exact_threshold_and_reason_replay():
     )
     assert above_cancel_limit is not None
     assert above_cancel_limit[0] == "directional_cancel_pressure_too_high"
+
+
+@pytest.mark.asyncio
+async def test_scan_symbol_fetches_independent_context_in_parallel(event_bus):
+    import asyncio
+    import time
+
+    exchange = FakeScannerExchange()
+    original_klines = exchange.fetch_klines
+    original_funding = exchange.fetch_funding_rate
+    original_oi = exchange.fetch_open_interest
+
+    async def delayed_klines(symbol, timeframe, limit=500):
+        await asyncio.sleep(0.25)
+        return await original_klines(symbol, timeframe, limit=limit)
+
+    async def delayed_funding(symbol):
+        await asyncio.sleep(0.25)
+        return await original_funding(symbol)
+
+    async def delayed_oi(symbol):
+        await asyncio.sleep(0.25)
+        return await original_oi(symbol)
+
+    exchange.fetch_klines = delayed_klines
+    exchange.fetch_funding_rate = delayed_funding
+    exchange.fetch_open_interest = delayed_oi
+    scanner = OpportunityScanner(
+        event_bus=event_bus,
+        exchange=exchange,
+        symbols=["BTCUSDT"],
+        reference_symbol="",
+    )
+    await scanner.initialize({})
+    try:
+        from aitos.forensics.data_flow_registry import get_data_flow_registry
+
+        registry = get_data_flow_registry()
+        registry.reset()
+        started = time.perf_counter()
+        await scanner.scan_symbol("BTCUSDT")
+        elapsed = time.perf_counter() - started
+        # Three 250ms context calls serialized would take >=750ms before MTF;
+        # with parallel context and 6-way HTF fetch the whole scan stays <1s.
+        assert elapsed < 1.0
+        for stage in (
+            "scanner_kline_context",
+            "scanner_funding_context",
+            "scanner_open_interest_context",
+        ):
+            assert (registry.snapshot_stage(stage).latency_p95_ms or 9999) < 400
+    finally:
+        await scanner.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_timed_scanner_context_enforces_bounded_timeout():
+    import asyncio
+
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+    from aitos.intelligence.async_ttl_cache import AsyncTTLCache
+    from aitos.intelligence.scanner import _timed_scanner_context
+
+    registry = get_data_flow_registry()
+    registry.reset()
+    cache: AsyncTTLCache[str, str] = AsyncTTLCache(ttl_seconds=10.0)
+
+    async def hang():
+        await asyncio.sleep(5)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await _timed_scanner_context(
+            "scanner_bounded_context_test",
+            "BTCUSDT",
+            cache,
+            hang,
+            timeout_seconds=0.05,
+        )
+    stage = registry.snapshot_stage("scanner_bounded_context_test")
+    assert stage.error_count >= 1
+
+
+@pytest.mark.asyncio
+async def test_scanner_health_does_not_block_on_slow_diagnostic_queries(monkeypatch):
+    import asyncio
+    import time
+
+    from aitos.core.contracts import ModuleStatus
+
+    scanner = OpportunityScanner(
+        event_bus=None,
+        exchange=FakeScannerExchange(),
+        symbols=[],
+        reference_symbol="",
+    )
+    scanner._initialized = True
+    release = asyncio.Event()
+
+    def slow_snapshots():
+        # Simulate a multi-second SQLite aggregation in the thread executor.
+        time.sleep(3.0)
+        return {"directional_funnel": {"events_retained": 1}}
+
+    monkeypatch.setattr(scanner, "_expensive_health_snapshots", slow_snapshots)
+    started = time.perf_counter()
+    try:
+        health = await asyncio.wait_for(scanner.health_check(), timeout=2.0)
+        assert health.status == ModuleStatus.HEALTHY
+        assert time.perf_counter() - started < 1.7
+    finally:
+        await scanner.shutdown()

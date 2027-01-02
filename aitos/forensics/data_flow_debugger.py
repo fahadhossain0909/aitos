@@ -86,9 +86,15 @@ def build_data_flow_report(
         if trace_id:
             previous_by_trace[trace_id] = timestamp_ms
         timeline.append(sample)
+    pipeline_names = {s.value for s in PIPELINE_ORDER}
+    diagnostics = reg.custom_stage_snapshots(
+        exclude=pipeline_names,
+        limit=80 if not symbol_n else 24,
+    )
     return {
         "symbol": symbol_n or "*",
         "stages": [_format_stage(s) for s in stages],
+        "diagnostic_stages": [_format_stage(s) for s in diagnostics],
         "pressure_point": pressure,
         "recent_traces": traces,
         "trace_timeline": timeline,

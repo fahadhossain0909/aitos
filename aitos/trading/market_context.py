@@ -446,6 +446,7 @@ def install_trade_lifecycle_market_bridge() -> None:
         recover_pending: bool = False,
         concurrency_class: str = "default",
         single_active_group: bool = False,
+        serialize_handlers: bool | None = None,
     ):
         """Preserve EventBus.subscribe compatibility while binding the bridge.
 
@@ -493,8 +494,10 @@ def install_trade_lifecycle_market_bridge() -> None:
             start_id=start_id,
             max_in_flight=max_in_flight,
             recover_pending=recover_pending,
+            live_only=live_only,
             concurrency_class=concurrency_class,
             single_active_group=single_active_group,
+            serialize_handlers=serialize_handlers,
         )
 
     EventBus.subscribe = _canonical_subscribe  # type: ignore[method-assign]

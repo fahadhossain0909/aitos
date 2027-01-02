@@ -2242,6 +2242,37 @@ class TradeLifecycle(AITOSModule):
             else:
                 self._order_executor.acknowledge_execution(client_id, trade.trade_id)
             self._execution_faults.pop(trade.trade_id, None)
+        elif (
+            getattr(self, "_postgres_canonical_oms_writer", None) is not None
+            and getattr(self._order_executor, "canonical_intent_store", None)
+            is not None
+        ):
+            client_id = order_result.client_order_id
+            if not client_id:
+                raise ExecutionUncertainError(
+                    opportunity.symbol,
+                    f"aitos-entry-{trade.trade_id}",
+                    "canonical paper execution is missing its client order id",
+                )
+            self._execution_faults[trade.trade_id] = client_id
+            try:
+                await self._postgres_canonical_oms_writer.apply_execution_intent(
+                    self._order_executor.canonical_intent_store,
+                    client_id,
+                    trade,
+                    ledger_entries=self._position_entry_ledger(trade, client_id),
+                )
+                acknowledge = getattr(
+                    self._order_executor, "acknowledge_execution_async", None
+                )
+                if callable(acknowledge):
+                    await acknowledge(client_id, trade.trade_id)
+                else:
+                    self._order_executor.acknowledge_execution(
+                        client_id, trade.trade_id
+                    )
+            finally:
+                self._execution_faults.pop(trade.trade_id, None)
         await self._event_bus.publish(
             Event(
                 topic=TOPIC_ORDER_SUBMITTED,

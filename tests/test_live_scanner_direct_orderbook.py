@@ -84,3 +84,31 @@ async def test_depth_sequence_break_is_retained_as_amd_history_gap():
     assert state is not None
     assert state.depth_history_gap_at_ms == timestamp_ms + 1
     assert state.depth_event_history[-1]["sequence_gap"] is True
+    # A gapped book must not be treated as fresh for liquidity inference until
+    # the sequence chain is re-established by a continuous snapshot.
+    assert state.book_sequence_gaps == 1
+    assert state.awaiting_book_recovery is True
+    assert cache.is_book_fresh("BTCUSDT", 5.0) is False
+
+    healed = OrderBookSnapshot(
+        symbol="BTCUSDT",
+        bids=((100.0, 3.0),),
+        asks=((101.0, 1.0),),
+        last_update_id=103,
+        timestamp=now + timedelta(milliseconds=2),
+        depth_event={
+            "event_time_ms": timestamp_ms + 2,
+            "first_update_id": 103,
+            "final_update_id": 103,
+            "previous_update_id": 102,
+            "ofi_raw": 1.0,
+            "ofi_scale": 2.0,
+            "reductions": [],
+        },
+    )
+    await cache.accept_live_order_book(healed)
+    state = cache.snapshot("BTCUSDT")
+    assert state is not None
+    assert state.awaiting_book_recovery is False
+    assert state.book_sequence_gaps == 1
+    assert cache.is_book_fresh("BTCUSDT", 5.0) is True

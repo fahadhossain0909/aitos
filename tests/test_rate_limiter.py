@@ -72,15 +72,18 @@ async def test_normal_call_cannot_consume_reserved_capacity():
 
 @pytest.mark.asyncio
 async def test_wait_telemetry_records_caller_weight_and_duration():
+    # A 1s refill wait (2 tokens / 2 per second) stays deterministic even
+    # when CI event-loop scheduling stalls for hundreds of milliseconds;
+    # with a 100ms wait, tokens could refill before the waiter's first poll.
     limiter = TokenBucketRateLimiter(
         capacity=2,
-        refill_per_second=20,
+        refill_per_second=2,
         reserved_capacity=0,
     )
     await limiter.acquire(weight=2)
 
     task = asyncio.create_task(limiter.acquire(weight=2), name="market-data-orderbook")
-    await asyncio.wait_for(task, timeout=0.5)
+    await asyncio.wait_for(task, timeout=3.0)
 
     snapshot = limiter.snapshot()
     assert snapshot["acquire_count"] == 2

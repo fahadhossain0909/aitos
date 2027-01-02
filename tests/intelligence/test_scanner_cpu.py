@@ -190,6 +190,95 @@ async def test_spawned_cpu_worker_matches_inline_feature_results():
     assert actual == expected
 
 
+def test_scanner_liquidity_bundle_matches_inline_calculation():
+    from aitos.intelligence.liquidity import (
+        absorption_proxy_score,
+        adverse_flow_without_progress,
+        depth_event_flow_analysis,
+        depth_imbalance_score,
+        liquidity_intelligence_score,
+        liquidity_quality_score,
+        liquidity_wall_score,
+        sweep_potential_score,
+    )
+    from aitos.intelligence.scanner_cpu import compute_scanner_liquidity_bundle
+    from aitos.models.market import OrderBookSnapshot
+
+    trades = _trades()
+    book = OrderBookSnapshot(
+        symbol="BTCUSDT",
+        bids=tuple((90000.0 - i * 0.1, 1.0 + i * 0.1) for i in range(20)),
+        asks=tuple((90000.1 + i * 0.1, 0.9 + i * 0.1) for i in range(20)),
+        last_update_id=42,
+        timestamp=datetime.now(timezone.utc),
+    )
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    depth_events = [
+        {
+            "event_time_ms": now_ms - index * 10,
+            "ofi_raw": 0.2 - index * 0.01,
+            "ofi_scale": 2.0,
+            "bid_add_qty": 0.1,
+            "bid_reduce_qty": 0.2,
+            "ask_add_qty": 0.3,
+            "ask_reduce_qty": 0.1,
+            "matched_trade_ids": [str(index)],
+            "matched_execution_qty": 0.1,
+            "matched_bid_execution_qty": 0.05,
+            "matched_ask_execution_qty": 0.05,
+            "bid_cancellation_proxy_qty": 0.1,
+            "ask_cancellation_proxy_qty": 0.05,
+            "replenishment_qty": 0.2,
+            "bid_replenishment_qty": 0.1,
+            "ask_replenishment_qty": 0.1,
+            "addition_qty": 0.4,
+        }
+        for index in range(8)
+    ]
+    expected_depth = depth_event_flow_analysis(depth_events, now_ms=now_ms)
+    expected = {
+        "depth_analysis": expected_depth,
+        "adverse_flow_without_progress": adverse_flow_without_progress(trades, "LONG"),
+        "liquidity_quality": liquidity_quality_score(book),
+        "depth_imbalance": depth_imbalance_score(book),
+        "liquidity_wall": liquidity_wall_score(book),
+        "sweep_potential": sweep_potential_score(book),
+        "absorption": absorption_proxy_score(book, trades),
+        "liquidity_score": liquidity_intelligence_score(book, trades),
+    }
+
+    assert (
+        compute_scanner_liquidity_bundle(depth_events, book, trades, "LONG", now_ms)
+        == expected
+    )
+
+
+@pytest.mark.asyncio
+async def test_spawned_worker_matches_inline_scanner_liquidity_bundle():
+    from aitos.intelligence.scanner_cpu import compute_scanner_liquidity_bundle
+    from aitos.models.market import OrderBookSnapshot
+
+    trades = _trades()
+    book = OrderBookSnapshot(
+        symbol="BTCUSDT",
+        bids=tuple((90000.0 - i * 0.1, 1.0 + i * 0.1) for i in range(20)),
+        asks=tuple((90000.1 + i * 0.1, 0.9 + i * 0.1) for i in range(20)),
+        last_update_id=43,
+        timestamp=datetime.now(timezone.utc),
+    )
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    depth_events = [
+        {"event_time_ms": now_ms - i * 10, "ofi_raw": 0.1, "ofi_scale": 1.0}
+        for i in range(8)
+    ]
+    args = (depth_events, book, trades, "SHORT", now_ms)
+
+    expected = compute_scanner_liquidity_bundle(*args)
+    actual = await run_scanner_cpu(compute_scanner_liquidity_bundle, *args)
+
+    assert actual == expected
+
+
 def test_scanner_cpu_executor_matches_bounded_scan_parallelism():
     assert get_scanner_cpu_executor()._max_workers == _SCANNER_CPU_WORKERS
     assert 1 <= _SCANNER_CPU_WORKERS <= 4
@@ -219,12 +308,36 @@ async def test_event_loop_lag_probe_detects_synchronous_scan_stall():
 
 
 @pytest.mark.asyncio
-async def test_cpu_executor_stage_timings_are_observable():
-    from aitos.forensics.data_flow_registry import get_data_flow_registry
+async def test_cpu_executor_stage_timings_are_observable(monkeypatch):
+    """Executor telemetry is retained when process offload is explicitly forced.
 
+    Small deterministic feature kernels now run inline by default because
+    production profiling measured p95 IPC overhead (~955ms) far above p95
+    worker compute (~15.7ms). Forcing the process pool preserves the original
+    executor observability contract for heavy/generic workloads.
+    """
+    from aitos.forensics.data_flow_registry import get_data_flow_registry
+    from aitos.intelligence.scanner_cpu import scanner_cpu_execution_snapshot
+
+    before = scanner_cpu_execution_snapshot()["counts"]
     registry = get_data_flow_registry()
     registry.reset()
     args = (_klines(), _trades(), 500)
+
+    await run_scanner_cpu(compute_scanner_market_features, *args)
+    inline = registry.snapshot_stage("scanner_cpu_inline_compute")
+    assert inline.output_count >= 1
+    assert inline.latency_sample_count >= 1
+    assert inline.latency_p50_ms is not None
+    assert registry.snapshot_stage("scanner_cpu_executor_roundtrip").output_count == 0
+    inline_snapshot = scanner_cpu_execution_snapshot()
+    assert (
+        inline_snapshot["counts"]["inline_calls"] >= before.get("inline_calls", 0) + 1
+    )
+    assert inline_snapshot["timings"]["inline_compute_ms"]["count"] >= 1
+
+    registry.reset()
+    monkeypatch.setenv("AITOS_SCANNER_FORCE_PROCESS_POOL", "1")
     await run_scanner_cpu(compute_scanner_market_features, *args)
 
     slot_wait = registry.snapshot_stage("scanner_cpu_slot_wait")
@@ -239,6 +352,11 @@ async def test_cpu_executor_stage_timings_are_observable():
     assert roundtrip.latency_p50_ms is not None
     assert worker_compute.latency_sample_count >= 1
     assert executor_overhead.latency_sample_count >= 1
+    process_snapshot = scanner_cpu_execution_snapshot()
+    assert process_snapshot["counts"]["process_pool_completed"] >= (
+        inline_snapshot["counts"].get("process_pool_completed", 0) + 1
+    )
+    assert process_snapshot["timings"]["executor_roundtrip_ms"]["count"] >= 1
 
 
 def test_consolidated_scanner_bundle_matches_two_original_feature_functions():
@@ -410,24 +528,49 @@ async def test_warm_scanner_cpu_executor_starts_spawned_workers():
 
 
 def test_scanner_cpu_worker_budget_honors_staging_environment_override(monkeypatch):
-    import os
+    from aitos.compute.resource_governor import ResourceSnapshot
+    from aitos.intelligence import scanner_cpu
 
-    from aitos.intelligence.scanner_cpu import _scanner_cpu_worker_count
+    def resources(cpus):
+        return ResourceSnapshot(cpus, float(cpus), 4096, 4096, 3000, False, False)
 
-    monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    monkeypatch.setattr(scanner_cpu, "detect_resources", lambda: resources(2))
     monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "1")
-    assert _scanner_cpu_worker_count() == 1
+    assert scanner_cpu._scanner_cpu_worker_count() == 1
 
     # A 2-vCPU host reserves one CPU for the live Paper event loop.
     monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "4")
-    assert _scanner_cpu_worker_count() == 1
+    assert scanner_cpu._scanner_cpu_worker_count() == 1
 
-    monkeypatch.setattr(os, "cpu_count", lambda: 6)
-    assert _scanner_cpu_worker_count() == 4
+    monkeypatch.setattr(scanner_cpu, "detect_resources", lambda: resources(6))
+    assert scanner_cpu._scanner_cpu_worker_count() == 4
 
     monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "0")
     with pytest.raises(ValueError, match="between 1 and 4"):
-        _scanner_cpu_worker_count()
+        scanner_cpu._scanner_cpu_worker_count()
+
+
+def test_scanner_cpu_worker_budget_respects_cgroup_quota_not_host_cpu_count(
+    monkeypatch,
+):
+    from aitos.compute.resource_governor import ResourceSnapshot
+    from aitos.intelligence import scanner_cpu
+
+    # 64 logical host CPUs, but the container is capped at 2 CPUs: the pool
+    # must be sized from the quota, not the host.
+    monkeypatch.setattr(
+        scanner_cpu,
+        "detect_resources",
+        lambda: ResourceSnapshot(64, 2.0, 8192, 8192, 6000, True, False),
+    )
+    monkeypatch.setenv("AITOS_SCANNER_CPU_WORKERS", "4")
+    assert scanner_cpu._scanner_cpu_worker_count() == 1
+
+    snapshot = scanner_cpu.cpu_allocation_snapshot()
+    assert snapshot["effective_cpus"] == 2.0
+    assert snapshot["quota_limited"] is True
+    assert snapshot["worker_pool_size"] == scanner_cpu._SCANNER_CPU_WORKERS
+    assert "cpu_throttling" in snapshot
 
 
 @pytest.mark.asyncio
@@ -483,3 +626,26 @@ async def test_scanner_feature_cache_matches_reference_bundle(monkeypatch):
     assert actual == expected
     assert cached == expected
     assert scanner._scan_runtime_snapshot()["feature_bundle_cache"]["hits"] == 1
+
+
+def test_small_feature_kernels_run_inline_while_heavy_inputs_offload(monkeypatch):
+    import aitos.intelligence.scanner_cpu as scanner_cpu
+
+    monkeypatch.delenv("AITOS_SCANNER_FORCE_PROCESS_POOL", raising=False)
+    args = (_klines(), _trades(), 500)
+    assert scanner_cpu._should_run_inline(
+        compute_scanner_feature_bundle, (*args, None, None, 0.1, 0.7, 60, 0.6, 0.0)
+    )
+    assert scanner_cpu._should_run_inline(
+        scanner_cpu.compute_scanner_liquidity_bundle,
+        ([], None, _trades(), "LONG", 1_700_000_000_000),
+    )
+    # Generic or deliberately heavy CPU kernels stay in the bounded worker pool.
+    assert not scanner_cpu._should_run_inline(scanner_cpu._execute_timed, args)
+    assert not scanner_cpu._should_run_inline(
+        compute_scanner_feature_bundle,
+        (*args, None, None, 0.1, 0.7, 60, 0.6, 0.0)
+        + (list(range(scanner_cpu._INLINE_MAX_ITEMS)),),
+    )
+    monkeypatch.setenv("AITOS_SCANNER_FORCE_PROCESS_POOL", "1")
+    assert not scanner_cpu._should_run_inline(compute_scanner_market_features, args)

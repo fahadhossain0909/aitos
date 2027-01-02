@@ -87,7 +87,15 @@ async def test_runtime_restarts_streams_after_unexpected_end():
     )
 
     await runtime.start()
-    await asyncio.sleep(1.2)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 5.0
+    while (
+        len(published) < 2
+        or adapter.trade_starts < 2
+        or adapter.book_starts < 2
+        or gateway.health.reconnect_count < 2
+    ) and loop.time() < deadline:
+        await asyncio.sleep(0.05)
     await runtime.stop()
 
     assert len(published) >= 2
@@ -124,3 +132,31 @@ async def test_runtime_hot_switches_orderbook_symbols():
     assert adapter.book_starts >= 2
     assert adapter.book_symbols[0] == ["BTCUSDT"]
     assert adapter.book_symbols[-1] == ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_supports_benchmark_plus_top_five_kline_symbols():
+    adapter = FakeAdapter()
+    gateway = MarketDataGateway(
+        venue="binance",
+        market_type="usd_m_futures",
+        publisher=NoopBus().publish,
+    )
+    symbols = [
+        "BTCUSDT",
+        "ETHUSDT",
+        "SOLUSDT",
+        "XRPUSDT",
+        "BNBUSDT",
+        "ADAUSDT",
+    ]
+    runtime = CanonicalMarketDataRuntime(
+        adapter=adapter,
+        market_bus=NoopBus(),
+        gateway=gateway,
+        symbols=["BTCUSDT"],
+        kline_symbols=symbols,
+        enable_klines=True,
+    )
+
+    assert runtime.kline_symbols == symbols

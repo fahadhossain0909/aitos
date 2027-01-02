@@ -11,6 +11,7 @@ permissions:
 jobs:
   audit:
     runs-on: ubuntu-latest
+    environment: staging
     timeout-minutes: 15
     steps:
       - name: Require staging monitoring to be enabled
@@ -53,8 +54,12 @@ jobs:
           command_timeout: 10m
           script: |
             set -u
-            cd /opt/aitos-staging
-            CLICKHOUSE_PASSWORD="$(sed -n 's/^CLICKHOUSE_PASSWORD=//p' .env | tail -n1)"
+            CLICKHOUSE_CONTAINER="${AITOS_CLICKHOUSE_CONTAINER:-aitos-paper-run-clickhouse}"
+            PAPER_CONTAINER="${AITOS_PAPER_CONTAINER:-aitos-paper-run}"
+            docker inspect "$CLICKHOUSE_CONTAINER" >/dev/null
+            CLICKHOUSE_USER="$(docker exec "$CLICKHOUSE_CONTAINER" printenv CLICKHOUSE_USER 2>/dev/null || true)"
+            CLICKHOUSE_USER="${CLICKHOUSE_USER:-default}"
+            CLICKHOUSE_PASSWORD="$(docker exec "$CLICKHOUSE_CONTAINER" printenv CLICKHOUSE_PASSWORD 2>/dev/null || true)"
             mkdir -p "$HOME/aitos-strategy-funnel-audit"
             REPORT="$HOME/aitos-strategy-funnel-audit/report.txt"
             : > "$REPORT"
@@ -68,7 +73,7 @@ jobs:
               echo
 
               echo '--- 1. BROAD-MARKET SCANNER FUNNEL ---'
-              logs="$(docker logs --since 24h --timestamps aitos-paper 2>&1 || true)"
+              logs="$(docker logs --since 24h --timestamps "$PAPER_CONTAINER" 2>&1 || true)"
               score_logs="$(printf '%s\n' "$logs" | grep -E 'paper signal diagnostics|scanner score breakdown|scanner ranking decision' || true)"
               candidate_logs="$(printf '%s\n' "$logs" | grep -E 'trade candidate|candidate.*(accepted|rejected|skipped)|kernel.*(accepted|rejected)|trade.*submitted' || true)"
               echo 'Raw scanner/decision events (last 300):'
@@ -87,8 +92,8 @@ jobs:
               echo
 
               echo '--- 2. CURRENT POSITION INVENTORY ---'
-              if docker inspect aitos-clickhouse >/dev/null 2>&1; then
-                docker exec aitos-clickhouse clickhouse-client --user default --password "$CLICKHOUSE_PASSWORD" --query "SELECT trade_id, symbol, side, strategy_id, state, entry_price, sl_price, tp_price, entry_time, recorded_at FROM (SELECT * FROM aitos.trades ORDER BY trade_id, recorded_at DESC, parseDateTimeBestEffortOrNull(exit_time) DESC, parseDateTimeBestEffortOrNull(entry_time) DESC LIMIT 1 BY trade_id) WHERE state IN ('position_opened','exit_triggered') ORDER BY parseDateTimeBestEffortOrNull(entry_time) ASC FORMAT TSVWithNames" > /tmp/open_positions.tsv 2>/tmp/open_positions.err || status=1
+              if docker inspect "$CLICKHOUSE_CONTAINER" >/dev/null 2>&1; then
+                docker exec "$CLICKHOUSE_CONTAINER" clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query "SELECT trade_id, symbol, side, strategy_id, state, entry_price, sl_price, tp_price, entry_time, recorded_at FROM (SELECT * FROM aitos.trades ORDER BY trade_id, recorded_at DESC, parseDateTimeBestEffortOrNull(exit_time) DESC, parseDateTimeBestEffortOrNull(entry_time) DESC LIMIT 1 BY trade_id) WHERE state IN ('position_opened','exit_triggered') ORDER BY parseDateTimeBestEffortOrNull(entry_time) ASC FORMAT TSVWithNames" > /tmp/open_positions.tsv 2>/tmp/open_positions.err || status=1
                 cat /tmp/open_positions.err || true
                 if [ -s /tmp/open_positions.tsv ]; then
                   cat /tmp/open_positions.tsv
@@ -153,11 +158,11 @@ jobs:
               echo
 
               echo '--- 6. POSITION STATE SUMMARY ---'
-              if docker inspect aitos-clickhouse >/dev/null 2>&1; then
-                docker exec aitos-clickhouse clickhouse-client --user default --password "$CLICKHOUSE_PASSWORD" --query "SELECT state, countDistinct(trade_id) AS trades FROM (SELECT * FROM aitos.trades ORDER BY trade_id, recorded_at DESC, parseDateTimeBestEffortOrNull(exit_time) DESC, parseDateTimeBestEffortOrNull(entry_time) DESC LIMIT 1 BY trade_id) GROUP BY state ORDER BY state FORMAT PrettyCompactMonoBlock" 2>&1 || status=1
+              if docker inspect "$CLICKHOUSE_CONTAINER" >/dev/null 2>&1; then
+                docker exec "$CLICKHOUSE_CONTAINER" clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query "SELECT state, countDistinct(trade_id) AS trades FROM (SELECT * FROM aitos.trades ORDER BY trade_id, recorded_at DESC, parseDateTimeBestEffortOrNull(exit_time) DESC, parseDateTimeBestEffortOrNull(entry_time) DESC LIMIT 1 BY trade_id) GROUP BY state ORDER BY state FORMAT PrettyCompactMonoBlock" 2>&1 || status=1
                 echo
                 echo 'Open positions by symbol:'
-                docker exec aitos-clickhouse clickhouse-client --user default --password "$CLICKHOUSE_PASSWORD" --query "SELECT symbol, side, countDistinct(trade_id) AS open_trades FROM (SELECT * FROM aitos.trades ORDER BY trade_id, recorded_at DESC, parseDateTimeBestEffortOrNull(exit_time) DESC, parseDateTimeBestEffortOrNull(entry_time) DESC LIMIT 1 BY trade_id) WHERE state IN ('position_opened','exit_triggered') GROUP BY symbol, side ORDER BY open_trades DESC, symbol FORMAT PrettyCompactMonoBlock" 2>&1 || status=1
+                docker exec "$CLICKHOUSE_CONTAINER" clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query "SELECT symbol, side, countDistinct(trade_id) AS open_trades FROM (SELECT * FROM aitos.trades ORDER BY trade_id, recorded_at DESC, parseDateTimeBestEffortOrNull(exit_time) DESC, parseDateTimeBestEffortOrNull(entry_time) DESC LIMIT 1 BY trade_id) WHERE state IN ('position_opened','exit_triggered') GROUP BY symbol, side ORDER BY open_trades DESC, symbol FORMAT PrettyCompactMonoBlock" 2>&1 || status=1
               fi
               echo
 

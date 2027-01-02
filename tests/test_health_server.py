@@ -558,3 +558,73 @@ async def test_readiness_recovers_after_unhealthy_dependency_recovers():
     assert payload["status"] == "healthy"
     assert module.health_checks >= 2
     await client.close()
+
+
+@pytest.mark.asyncio
+async def test_health_live_and_ready_aliases_with_dependency_aware_readiness():
+    """Alias paths required by operators reflect real readiness, not just PID liveness."""
+    import aiohttp
+    import pytest
+
+    from aitos.core.contracts import HealthStatus, ModuleStatus
+    from aitos.health_server import HealthServer
+
+    class HealthyModule:
+        module_id = "event-bus"
+
+        async def health_check(self):
+            return HealthStatus(
+                module_id=self.module_id,
+                status=ModuleStatus.HEALTHY,
+                latency_ms=0.0,
+                last_event_time=None,
+                details={},
+            )
+
+    class DegradedModule:
+        module_id = "trade-lifecycle"
+
+        async def health_check(self):
+            return HealthStatus(
+                module_id=self.module_id,
+                status=ModuleStatus.DEGRADED,
+                latency_ms=0.0,
+                last_event_time=None,
+                details={"unresolved_execution": True},
+            )
+
+    server = HealthServer(
+        [HealthyModule(), DegradedModule()], port=0, health_probe_port=0
+    )
+    server._health_snapshot = [
+        {"module_id": "event-bus", "status": "healthy", "details": {}},
+        {
+            "module_id": "trade-lifecycle",
+            "status": "degraded",
+            "details": {"unresolved_execution": True},
+        },
+    ]
+    server._health_snapshot_at = __import__("time").monotonic()
+    app = server._build_app()
+    runner = aiohttp.web.AppRunner(app)
+    await runner.setup()
+    site = aiohttp.web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"http://127.0.0.1:{port}/health/live") as resp:
+                assert resp.status == 200
+                assert (await resp.json())["status"] == "alive"
+            async with session.get(f"http://127.0.0.1:{port}/health/ready") as resp:
+                assert resp.status == 503
+                body = await resp.json()
+                assert (
+                    "trade-lifecycle" in body["readiness_summary"]["degraded_modules"]
+                )
+                assert (
+                    body["readiness_summary"]["execution_queue"]["unresolved_execution"]
+                    is True
+                )
+    finally:
+        await runner.cleanup()

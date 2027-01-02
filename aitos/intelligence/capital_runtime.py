@@ -10,6 +10,7 @@ capital gate by skipping the scanner/application helper.
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import replace
 from datetime import datetime, timezone
 from functools import wraps
@@ -138,6 +139,86 @@ def _capital_reason(decision: Any) -> str:
     if reasons:
         return "capital_objective: " + "; ".join(str(item) for item in reasons)
     return "capital_objective: opportunity not allocated"
+
+
+def _capital_gate_diagnostics(
+    *,
+    gateway: CapitalGateway,
+    opportunity: Opportunity,
+    decision: Any,
+    fee_bps: float,
+    slippage_bps: float,
+    funding_bps: float,
+) -> dict[str, Any]:
+    """Expose the full economic inputs behind each capital decision.
+
+    Without predicted loss probability, gross return, expected loss and the
+    probability provenance, a `loss_probability_above_limit` rejection cannot
+    be distinguished from a calibration or configuration defect. These fields
+    are observational only; they never alter gate behavior.
+    """
+    consensus = opportunity.agent_consensus
+    try:
+        estimate = gateway.estimate_opportunity(
+            opportunity,
+            fee_bps=fee_bps,
+            slippage_bps=slippage_bps,
+            funding_bps=funding_bps,
+        )
+    except (TypeError, ValueError, ArithmeticError):
+        estimate = None
+    diagnostics = {
+        "expected_net_edge_pct": decision.expected_net_edge_pct,
+        "total_cost_pct": decision.total_cost_pct,
+        "composite_score": decision.composite_score,
+        "growth_score": decision.growth_score,
+        "protection_score": decision.protection_score,
+        "rejection_reasons": list(decision.rejection_reasons),
+        "decision_eligible": bool(decision.eligible),
+        "decision_rationale": list(decision.rationale),
+        "predicted_loss_probability": (
+            estimate.loss_probability if estimate is not None else None
+        ),
+        "expected_gross_return_pct": (
+            estimate.expected_gross_return_pct if estimate is not None else None
+        ),
+        "expected_loss_pct": (
+            estimate.expected_loss_pct if estimate is not None else None
+        ),
+        "fee_bps": fee_bps,
+        "slippage_bps": estimate.slippage_bps if estimate is not None else None,
+        "funding_bps": funding_bps,
+        "loss_probability_source": (
+            "consensus"
+            if consensus.get("loss_probability") is not None
+            else "1_minus_confidence"
+        ),
+        "calibration_samples": getattr(gateway.calibrator, "samples", 0),
+        "candidate_id": consensus.get("candidate_id"),
+        "opportunity_id": opportunity.opportunity_id,
+    }
+    # The decision uses the age-decayed estimate. Preserve those exact inputs
+    # beside the un-decayed opportunity estimate so a rejection can be
+    # attributed to freshness/decay rather than misread as an allocation bug.
+    for item in getattr(decision, "rationale", ()) or ():
+        if item.startswith("opportunity_age_seconds="):
+            try:
+                diagnostics["opportunity_age_seconds"] = float(item.split("=", 1)[1])
+            except (TypeError, ValueError):
+                pass
+        elif item.startswith("opportunity_decay_factor="):
+            try:
+                diagnostics["opportunity_decay_factor"] = float(item.split("=", 1)[1])
+            except (TypeError, ValueError):
+                pass
+        elif item.startswith("gross_return="):
+            try:
+                diagnostics["decayed_expected_gross_return_pct"] = float(
+                    item.split("=", 1)[1].removesuffix("%")
+                )
+            except (TypeError, ValueError):
+                pass
+    return diagnostics
 
 
 def _portfolio_consensus(portfolio: Any, opportunity: Opportunity) -> dict[str, Any]:
@@ -292,6 +373,42 @@ async def _hard_limit_reason(
     return f"hard limit breach: {breach.message}"
 
 
+def _reconcile_open_position_reservations(
+    lifecycle: Any, gateway: CapitalGateway
+) -> None:
+    """Restore durable capital coverage for every already-open position.
+
+    Paper reservations must survive process restarts just like live exposure.
+    Expired leases can be reclaimed by the new owner; unexpired leases owned by
+    another runtime remain fenced and fail closed.
+    """
+    for trade in lifecycle.get_open_trades():
+        symbol = str(getattr(trade, "symbol", "") or "").strip().upper()
+        position_size = float(getattr(trade, "position_size_usd", 0.0) or 0.0)
+        leverage = float(getattr(trade, "leverage", 0.0) or 0.0)
+        risk_budget = float(getattr(trade, "risk_amount_usd", 0.0) or 0.0)
+        if (
+            not symbol
+            or not all(
+                isfinite(value) for value in (position_size, leverage, risk_budget)
+            )
+            or position_size <= 0
+            or leverage <= 0
+            or risk_budget <= 0
+        ):
+            trade_id = str(getattr(trade, "trade_id", "unknown"))
+            raise ValueError(
+                f"open trade {trade_id} has invalid capital reservation exposure"
+            )
+        gateway.reservation.restore_confirmed_exposure(
+            Reservation(
+                symbol,
+                position_size / leverage,
+                risk_budget,
+            )
+        )
+
+
 def install_capital_guard() -> None:
     """Install the capital gate exactly once on TradeLifecycle."""
     from aitos.trading.lifecycle import TradeLifecycle
@@ -377,9 +494,14 @@ def install_capital_guard() -> None:
         )
         gateway = getattr(self, _GATEWAY_ATTR, None)
         if gateway is None:
+            owner_id = (
+                os.getenv("AITOS_PAPER_CAPITAL_OWNER_ID", "aitos-paper").strip()
+                or "aitos-paper"
+            )
             gateway = CapitalGateway(
                 reservation=CapitalReservation(
-                    path=get_model_data_dir() / "capital_reservations.sqlite3"
+                    path=get_model_data_dir() / "capital_reservations.sqlite3",
+                    owner_id=owner_id,
                 ),
                 calibrator=ProbabilityCalibrator(
                     path=get_model_data_dir()
@@ -388,17 +510,42 @@ def install_capital_guard() -> None:
             )
             setattr(self, _GATEWAY_ATTR, gateway)
 
+        if not getattr(self, "_aitos_capital_reservations_reconciled", False):
+            try:
+                _reconcile_open_position_reservations(self, gateway)
+                setattr(self, "_aitos_capital_reservations_reconciled", True)
+            except Exception as exc:
+                logger.critical(
+                    "open-position capital reservation reconciliation failed (%s)",
+                    type(exc).__name__,
+                    extra={"error": str(exc)},
+                )
+                reason = (
+                    "capital_objective: open_position_reservation_reconciliation_failed"
+                )
+                await record_gate(
+                    symbol=opportunity.symbol,
+                    side=opportunity.side.value,
+                    stage="capital_gate",
+                    accepted=False,
+                    reason=reason,
+                )
+                return _rejected_trade(protected_opportunity, reason)
+
         reservation_held = False
         try:
             execution_costs = dict(
                 protected_opportunity.agent_consensus.get("execution_costs") or {}
             )
+            fee_bps = float(execution_costs.get("fee_bps", 10.0))
+            slippage_bps = float(execution_costs.get("slippage_bps", 5.0))
+            funding_bps = float(execution_costs.get("funding_bps", 0.0))
             decision, allocation = gateway.authorize_opportunity(
                 equity,
                 protected_opportunity,
-                fee_bps=float(execution_costs.get("fee_bps", 10.0)),
-                slippage_bps=float(execution_costs.get("slippage_bps", 5.0)),
-                funding_bps=float(execution_costs.get("funding_bps", 0.0)),
+                fee_bps=fee_bps,
+                slippage_bps=slippage_bps,
+                funding_bps=funding_bps,
             )
         except (TypeError, ValueError, ArithmeticError) as exc:
             reason = f"capital_objective: {exc}"
@@ -411,6 +558,14 @@ def install_capital_guard() -> None:
             )
             return _rejected_trade(protected_opportunity, reason)
 
+        gate_diagnostics = _capital_gate_diagnostics(
+            gateway=gateway,
+            opportunity=protected_opportunity,
+            decision=decision,
+            fee_bps=fee_bps,
+            slippage_bps=slippage_bps,
+            funding_bps=funding_bps,
+        )
         if not decision.eligible or allocation is None:
             reason = _capital_reason(decision)
             await record_gate(
@@ -419,10 +574,7 @@ def install_capital_guard() -> None:
                 stage="capital_gate",
                 accepted=False,
                 reason=reason,
-                details={
-                    "expected_net_edge_pct": decision.expected_net_edge_pct,
-                    "total_cost_pct": decision.total_cost_pct,
-                },
+                details=gate_diagnostics,
             )
             return _rejected_trade(protected_opportunity, reason)
         await record_gate(
@@ -431,11 +583,7 @@ def install_capital_guard() -> None:
             stage="capital_gate",
             accepted=True,
             reason="capital_authorized",
-            details={
-                "expected_net_edge_pct": decision.expected_net_edge_pct,
-                "total_cost_pct": decision.total_cost_pct,
-                "risk_budget_usd": allocation.risk_budget_usd,
-            },
+            details={**gate_diagnostics, "risk_budget_usd": allocation.risk_budget_usd},
         )
 
         consensus = dict(protected_opportunity.agent_consensus)
@@ -470,9 +618,7 @@ def install_capital_guard() -> None:
         }
         authorized = replace(protected_opportunity, agent_consensus=consensus)
         try:
-            if self._order_executor.requires_exchange_execution and not gateway.pin(
-                opportunity.symbol
-            ):
+            if not gateway.pin(opportunity.symbol):
                 raise RuntimeError("capital reservation lost before submission")
             trade = await original(self, authorized, portfolio, *args, **kwargs)
         except BaseException as exc:
@@ -514,7 +660,7 @@ def install_capital_guard() -> None:
             raise
         else:
             accepted = trade.state == TradeLifecycleState.POSITION_OPENED
-            if accepted and self._order_executor.requires_exchange_execution:
+            if accepted:
                 gateway.reservation.restore_confirmed_exposure(
                     Reservation(
                         trade.symbol,

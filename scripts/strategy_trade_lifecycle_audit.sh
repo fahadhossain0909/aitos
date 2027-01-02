@@ -10,12 +10,14 @@ STATUS=0
 
 log() { printf '[%s] %s\n' "$(date -u +%FT%TZ)" "$*"; }
 
-CH="aitos-clickhouse"
-PAPER="aitos-paper"
-STAGING_ENV_FILE="/opt/aitos-staging/.env"
-CLICKHOUSE_USER="$(sed -n 's/^CLICKHOUSE_USER=//p' "$STAGING_ENV_FILE" 2>/dev/null | tail -n1)"
-CLICKHOUSE_PASSWORD="$(sed -n 's/^CLICKHOUSE_PASSWORD=//p' "$STAGING_ENV_FILE" 2>/dev/null | tail -n1)"
-CLICKHOUSE_USER="${CLICKHOUSE_USER:-default}"
+CH="${AITOS_CLICKHOUSE_CONTAINER:-aitos-paper-run-clickhouse}"
+PAPER="${AITOS_PAPER_CONTAINER:-aitos-paper-run}"
+if ! docker inspect "$CH" >/dev/null 2>&1; then
+  CH="$(docker ps --format '{{.Names}}' | grep clickhouse | head -n1 || true)"
+fi
+if ! docker inspect "$PAPER" >/dev/null 2>&1; then
+  PAPER="$(docker ps --format '{{.Names}}' | grep paper | head -n1 || true)"
+fi
 
 if ! docker inspect "$CH" >/dev/null 2>&1; then
   echo "ClickHouse container unavailable." > "$REPORT"
@@ -28,7 +30,7 @@ if ! docker inspect "$PAPER" >/dev/null 2>&1; then
 fi
 
 ch() {
-  docker exec "$CH" clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query "$1" 2>&1
+  docker exec "$CH" sh -lc 'clickhouse-client --user "${CLICKHOUSE_USER:-default}" --password "${CLICKHOUSE_PASSWORD:-}" --query "$1"' _ "$1" 2>&1
 }
 
 latest_cte="(SELECT * FROM aitos.trades ORDER BY trade_id, recorded_at DESC, parseDateTimeBestEffortOrNull(exit_time) DESC, parseDateTimeBestEffortOrNull(entry_time) DESC LIMIT 1 BY trade_id)"
@@ -46,6 +48,29 @@ latest_cte="(SELECT * FROM aitos.trades ORDER BY trade_id, recorded_at DESC, par
   echo
   echo '### Latest lifecycle state per trade'
   ch "SELECT state, countDistinct(trade_id) AS trades FROM $latest_cte GROUP BY state ORDER BY state FORMAT PrettyCompactMonoBlock" || STATUS=1
+  echo
+  echo '### Evidence coverage (exact row counts)'
+  for table in trade_ticks order_book_snapshots decision_journal order_execution_ledger trade_runtime_state trades paper_closed_trade_ledger; do
+    count="$(ch "SELECT count() FROM aitos.${table} FORMAT TabSeparated" 2>/dev/null | tail -n 1 || true)"
+    if [[ "$count" =~ ^[0-9]+$ ]]; then
+      printf '  %-28s %s\n' "$table" "$count"
+    else
+      printf '  %-28s UNAVAILABLE\n' "$table"
+      STATUS=1
+    fi
+  done
+  closed_count="$(ch "SELECT count() FROM $latest_cte WHERE state='position_closed' FORMAT TabSeparated" 2>/dev/null | tail -n 1 || true)"
+  if [[ "$closed_count" =~ ^[0-9]+$ ]] && (( closed_count == 0 )); then
+    echo '  PROFITABILITY EVIDENCE: INSUFFICIENT — no closed trades are recorded.'
+  elif [[ "$closed_count" =~ ^[0-9]+$ ]]; then
+    echo "  PROFITABILITY EVIDENCE: $closed_count closed trades available; statistical acceptance still requires fees/funding/slippage and out-of-sample checks."
+  else
+    echo '  PROFITABILITY EVIDENCE: UNAVAILABLE — lifecycle query failed.'
+    STATUS=1
+  fi
+  echo
+  echo '### Decision evidence quality'
+  ch "SELECT record_type, side, count() AS decisions, round(avg(confidence),4) AS avg_confidence, countIf(position(payload,'market_source=rest_fallback')>0) AS rest_fallback, countIf(position(payload,'ofi_confidence=0.000')>0) AS zero_ofi_confidence, countIf(position(payload,'unavailable_features')>0) AS unavailable_features, countIf(position(payload,'htf=disabled')>0) AS htf_disabled, countIf(position(payload,'ev=-')>0) AS negative_statistical_ev FROM aitos.decision_journal GROUP BY record_type,side ORDER BY record_type,side FORMAT PrettyCompactMonoBlock" || STATUS=1
   echo
   echo '### Currently open / exit-managed positions'
   ch "SELECT trade_id, symbol, side, strategy_id, state, entry_price, sl_price, tp_price, entry_time, exit_time, recorded_at AS updated_at, pnl, pnl_percent, risk_amount_usd, exit_reason FROM $latest_cte WHERE state IN ('position_opened','exit_triggered') ORDER BY parseDateTimeBestEffortOrNull(entry_time) ASC FORMAT TSVWithNames" > "$RAW/open_positions.tsv" || STATUS=1
@@ -132,6 +157,7 @@ PY
   echo '## 6. STRATEGY FUNNEL — LOG EVIDENCE'
   echo
   if docker inspect "$PAPER" >/dev/null 2>&1; then
+    docker inspect "$PAPER" --format 'Paper container: state={{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}} oom_killed={{.State.OOMKilled}} image={{.Config.Image}}'
     docker logs --since "${WINDOW_HOURS}h" --timestamps "$PAPER" > "$RAW/paper_logs.txt" 2>&1 || true
     grep -E 'paper signal diagnostics|scanner score breakdown|scanner ranking decision|trade candidate|candidate.*(accepted|rejected|skipped)|kernel.*(accepted|rejected)|trade.*submitted' "$RAW/paper_logs.txt" > "$RAW/funnel_events.txt" || true
     echo '### Funnel event counts'
@@ -184,6 +210,10 @@ PY
   if [ -s "$RAW/paper_logs.txt" ]; then
     echo 'Redis connection pressure:'
     grep -c 'Too many connections' "$RAW/paper_logs.txt" 2>/dev/null || true
+    echo 'Redis authentication failures:'
+    grep -c -Ei 'NOAUTH|AuthenticationError|HELLO must be called with the client already authenticated|Redis authentication failed' "$RAW/paper_logs.txt" 2>/dev/null || true
+    echo 'Recent Redis authentication diagnostics:'
+    grep -Ei 'NOAUTH|AuthenticationError|HELLO must be called with the client already authenticated|Redis authentication failed' "$RAW/paper_logs.txt" | tail -n 12 || true
     echo 'Market-data reconnects:'
     grep -c -Ei 'canonical_reconnect_scheduled|reconnect(ing|ed)?' "$RAW/paper_logs.txt" 2>/dev/null || true
     echo 'Order-book sequence/bootstrap errors:'

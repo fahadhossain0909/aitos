@@ -65,6 +65,10 @@ class MarketDataGateway:
         self._queue_wait_samples_ms: deque[float] = deque(maxlen=2048)
         self._batch_fill_samples_ms: deque[float] = deque(maxlen=2048)
         self._publish_retry_batch: deque[MarketEvent] = deque()
+        self._latency_summary_cache_at = 0.0
+        self._latency_summary_cache: dict[str, dict[str, float | int | None]] | None = (
+            None
+        )
 
     def begin_connect(self) -> None:
         self.state = GatewayState.CONNECTING
@@ -101,7 +105,8 @@ class MarketDataGateway:
         return str(getattr(event, "symbol", "") or "")
 
     def _validate_event(self, event: MarketEvent) -> bool:
-        age = self._source_freshness_age_seconds(event)
+        now = datetime.now(timezone.utc)
+        age = (now - event.event_time).total_seconds()
         stale_websocket = (
             event.source == MarketSource.WEBSOCKET
             and age > self.config.max_source_age_seconds
@@ -113,9 +118,9 @@ class MarketDataGateway:
         )
         post_ingest_age_ms = max(
             0.0,
-            (datetime.now(timezone.utc) - event.ingest_time).total_seconds() * 1000.0,
+            (now - event.ingest_time).total_seconds() * 1000.0,
         )
-        stage_timestamps = dict(event.stage_timestamps or {})
+        stage_timestamps = event.stage_timestamps or {}
         frame_received_monotonic = stage_timestamps.get("ws_frame_received_monotonic")
         decode_started_monotonic = stage_timestamps.get("ws_decode_started_monotonic")
         decode_completed_monotonic = stage_timestamps.get(
@@ -212,7 +217,12 @@ class MarketDataGateway:
             except Exception:
                 pass
             return False
-        if event.source == MarketSource.REST:
+        if event.source == MarketSource.REST and event.event_type not in {
+            # These channels are intentionally REST-polled by the auxiliary
+            # adapter; they are not substitutes for a failed live WebSocket.
+            MarketEventType.OPEN_INTEREST,
+            MarketEventType.INSTRUMENT,
+        }:
             self.health.record_error("rest_fallback", "REST fallback source is active")
             if self.state == GatewayState.CONNECTED:
                 self.state = GatewayState.DEGRADED
@@ -404,11 +414,17 @@ class MarketDataGateway:
             self._record_drain_stage("queue_get", queue_started)
         else:
             try:
-                first = await asyncio.wait_for(self.queue.get(), timeout=0.01)
-            except asyncio.TimeoutError:
-                return False
-            except asyncio.CancelledError:
-                raise
+                # The hot path normally has queued market data already. Avoid
+                # allocating a wait_for task for every non-empty drain; retain
+                # the bounded wait only when the queue is actually empty.
+                first = self.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                try:
+                    first = await asyncio.wait_for(self.queue.get(), timeout=0.01)
+                except asyncio.TimeoutError:
+                    return False
+                except asyncio.CancelledError:
+                    raise
             events.append(first)
             self._record_event_queue_wait(first)
             self._record_drain_stage("queue_get", queue_started)
@@ -614,17 +630,33 @@ class MarketDataGateway:
             "max_ms": round(ordered[-1], 3),
         }
 
+    def _latency_summaries(self) -> dict[str, dict[str, float | int | None]]:
+        """Cache percentile sorting briefly so health snapshots do not sort per call."""
+        now = time.monotonic()
+        cached = self._latency_summary_cache
+        if cached is not None and now - self._latency_summary_cache_at < 1.0:
+            return cached
+        summaries = {
+            "publisher": self._latency_summary(self._publisher_latency_samples_ms),
+            "queue_wait": self._latency_summary(self._queue_wait_samples_ms),
+            "batch_fill": self._latency_summary(self._batch_fill_samples_ms),
+        }
+        self._latency_summary_cache_at = now
+        self._latency_summary_cache = summaries
+        return summaries
+
     def snapshot(self) -> dict[str, object]:
+        summaries = self._latency_summaries()
         snapshot: dict[str, object] = {
             "state": self.state.value,
             "publisher_latency": {
-                **self._latency_summary(self._publisher_latency_samples_ms),
+                **summaries["publisher"],
                 "slow_operations_over_100ms": self._publisher_slow_operations,
                 "slow_threshold_ms": 100.0,
                 "measurement": "one gateway publish call; may contain a multi-event batch",
             },
-            "queue_wait_latency": self._latency_summary(self._queue_wait_samples_ms),
-            "batch_fill_latency": self._latency_summary(self._batch_fill_samples_ms),
+            "queue_wait_latency": dict(summaries["queue_wait"]),
+            "batch_fill_latency": dict(summaries["batch_fill"]),
             "queue_wait_metadata_pending": len(self._queue_enqueued_monotonic),
             "queue": self.queue.snapshot(),
             "publish_retry": {

@@ -24,15 +24,39 @@ importer never renames, drops, or mutates ClickHouse tables.
 The importer detects the source schema through `system.columns`:
 
 1. If the active table is already scope-keyed, it reads the active table and
-   checks the retained pre-scope backup row count.
+   requires a retained companion source. It prefers `*_import_backup_v1` (an
+   exact physical snapshot of the current scoped source) and falls back to
+   `*_legacy_pre_scope_v1`.
 2. If the active table is legacy and a scope-keyed `*_v2` table exists, it
    reads the v2 table and checks its row count against the legacy source.
 3. Otherwise it reads the legacy source and requires explicit scope attribution
    from the source payload or `--scope-map`.
 
-For scope-keyed rows it re-computes the original source fingerprint and the
+For a scoped import backup, the importer verifies both physical row counts and
+a canonical row fingerprint across the scoped identity/payload columns. For
+scope-keyed rows it also re-computes the original source fingerprint and the
 canonical payload SHA-256. Any mismatch aborts the import. For legacy rows it
 preserves exact JSON text and requires the account scope to be explicit.
+
+If the pre-scope backup is absent, stop all writers first, create a new exact
+snapshot of each current scope-keyed source, and retain it through the rollback
+window. Example (run once per source table):
+
+```sql
+CREATE TABLE aitos.trade_runtime_state_import_backup_v1
+AS aitos.trade_runtime_state;
+INSERT INTO aitos.trade_runtime_state_import_backup_v1
+SELECT * FROM aitos.trade_runtime_state;
+
+CREATE TABLE aitos.paper_closed_trade_ledger_import_backup_v1
+AS aitos.paper_closed_trade_ledger;
+INSERT INTO aitos.paper_closed_trade_ledger_import_backup_v1
+SELECT * FROM aitos.paper_closed_trade_ledger;
+```
+
+The `*_import_backup_v1` tables are current-source snapshots, not proof that
+older rows absent from the active source still exist. Keep the independent,
+restorable ClickHouse backup as a separate precondition.
 
 ## Dry run
 

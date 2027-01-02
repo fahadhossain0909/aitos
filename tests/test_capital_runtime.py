@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +13,7 @@ from aitos.intelligence.capital_protection import (
 )
 from aitos.intelligence.capital_runtime import (
     _portfolio_consensus,
+    _reconcile_open_position_reservations,
     install_capital_guard,
 )
 from aitos.models.trade import Opportunity, TradeLifecycleState, TradeSide
@@ -51,6 +53,53 @@ def make_opportunity(**overrides) -> Opportunity:
     )
     values.update(overrides)
     return Opportunity(**values)
+
+
+def test_open_position_reconciliation_adopts_expired_prior_owner_reservation(
+    tmp_path,
+):
+    path = tmp_path / "capital_reservations.sqlite3"
+    previous = CapitalReservation(path=path, owner_id="previous-runtime")
+    current = CapitalReservation(path=path, owner_id="aitos-paper")
+    try:
+        assert previous.reserve(
+            Reservation("BTCUSDT", 50.0, 5.0),
+            available_capital_usd=100.0,
+            available_risk_usd=10.0,
+            capital_limit_usd=100.0,
+            risk_limit_usd=10.0,
+        )
+        previous._conn.execute(
+            "UPDATE capital_reservations SET expires_at=? WHERE symbol=?",
+            (datetime.now(timezone.utc).timestamp() - 1.0, "BTCUSDT"),
+        )
+        previous._conn.commit()
+        lifecycle = SimpleNamespace(
+            get_open_trades=lambda: [
+                SimpleNamespace(
+                    trade_id="restored-trade",
+                    symbol="BTCUSDT",
+                    position_size_usd=500.0,
+                    leverage=5.0,
+                    risk_amount_usd=8.0,
+                )
+            ]
+        )
+        _reconcile_open_position_reservations(
+            lifecycle, CapitalGateway(reservation=current)
+        )
+        row = current._conn.execute(
+            "SELECT owner_id, capital_usd, risk_budget_usd, expires_at "
+            "FROM capital_reservations WHERE symbol=?",
+            ("BTCUSDT",),
+        ).fetchone()
+        assert row[0] == "aitos-paper"
+        assert row[1] == pytest.approx(100.0)
+        assert row[2] == pytest.approx(8.0)
+        assert row[3] == float("inf")
+    finally:
+        previous.close()
+        current.close()
 
 
 def test_gateway_reservation_coverage_requires_owned_full_open_exposure():
@@ -183,6 +232,86 @@ async def test_runtime_guard_allows_eligible_trade(event_bus, risk_engine):
     assert funnel["stages"]["risk_gate"]["by_side"]["LONG"]["accepted"] >= 1
     assert funnel["stages"]["capital_gate"]["by_side"]["LONG"]["accepted"] >= 1
     assert funnel["stages"]["lifecycle_open"]["by_side"]["LONG"]["accepted"] >= 1
+    reservation = lifecycle._aitos_capital_gateway.reservation
+    row = reservation._conn.execute(
+        "SELECT owner_id, expires_at FROM capital_reservations WHERE symbol=?",
+        ("BTCUSDT",),
+    ).fetchone()
+    assert row[0] == "aitos-paper"
+    assert row[1] == float("inf")
+    await lifecycle.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_paper_lifecycle_commits_simulated_fill_to_canonical_oms(
+    event_bus, risk_engine
+):
+    install_capital_guard()
+
+    class FakeIntentStore:
+        scope = "paper:default"
+
+        def __init__(self):
+            self.rows = {}
+
+        async def begin(self, request):
+            client_id = request["client_order_id"]
+            self.rows[client_id] = {
+                "client_id": client_id,
+                "state": "SUBMITTING",
+                "revision": 1,
+                "symbol": request["symbol"],
+                "side": request["side"],
+                "request": request,
+                "result": None,
+                "trade_id": None,
+            }
+
+        async def record_result(self, client_id, result):
+            row = self.rows[client_id]
+            row["state"] = "CONFIRMED"
+            row["result"] = result
+            row["revision"] += 1
+
+        async def get(self, client_id):
+            row = self.rows.get(client_id)
+            return dict(row) if row is not None else None
+
+        async def mark_applied(self, client_id, trade_id):
+            row = self.rows[client_id]
+            row["state"] = "APPLIED"
+            row["trade_id"] = trade_id
+            row["revision"] += 1
+            return dict(row)
+
+    class FakeCanonicalWriter:
+        def __init__(self, store):
+            self.store = store
+            self.calls = []
+
+        async def apply_execution_intent(
+            self, intent_store, client_order_id, trade, *, ledger_entries
+        ):
+            assert intent_store is self.store
+            assert ledger_entries
+            self.calls.append((client_order_id, trade.trade_id))
+            await self.store.mark_applied(client_order_id, trade.trade_id)
+
+    lifecycle = TradeLifecycle(event_bus=event_bus, risk_engine=risk_engine)
+    store = FakeIntentStore()
+    lifecycle._order_executor.bind_postgres_intent_store(store)
+    writer = FakeCanonicalWriter(store)
+    lifecycle._postgres_canonical_oms_writer = writer
+    await lifecycle.initialize({})
+
+    trade = await lifecycle.submit_opportunity(make_opportunity(), make_portfolio())
+
+    assert trade.state == TradeLifecycleState.POSITION_OPENED
+    assert len(writer.calls) == 1
+    client_id, trade_id = writer.calls[0]
+    assert client_id == f"aitos-entry-{trade_id}"
+    assert store.rows[client_id]["state"] == "APPLIED"
+    assert lifecycle._order_executor.has_unresolved_orders() is False
     await lifecycle.shutdown()
 
 
@@ -205,6 +334,46 @@ def test_gateway_decays_expected_edge_and_confidence_with_opportunity_age(monkey
     assert stale.expected_net_edge_pct < fresh.expected_net_edge_pct
     assert any("opportunity_decay_factor=0.500000" in item for item in stale.rationale)
     assert any("opportunity_age_seconds=15.000" in item for item in stale.rationale)
+
+
+def test_gateway_preserves_rejection_reason_after_opportunity_decay(monkeypatch):
+    import aitos.intelligence.capital_gateway as gateway_module
+    from aitos.intelligence.capital_runtime import _capital_gate_diagnostics
+
+    gateway = CapitalGateway(
+        controls=CapitalControlConfig(
+            opportunity_max_age_seconds=60.0,
+            opportunity_decay_half_life_seconds=15.0,
+        )
+    )
+    opportunity = make_opportunity(take_profit_levels=[101.0])
+    monkeypatch.setattr(gateway_module, "opportunity_age_seconds", lambda _: 30.0)
+
+    decision, allocation = gateway.authorize_opportunity(
+        10_000.0,
+        opportunity,
+        fee_bps=10.0,
+        slippage_bps=5.0,
+        funding_bps=0.0,
+    )
+
+    assert decision.eligible is False
+    assert "net_edge_below_minimum" in decision.rejection_reasons
+    assert allocation is None
+    assert "opportunity_age_seconds=30.000" in decision.rationale
+    assert "opportunity_decay_factor=0.250000" in decision.rationale
+
+    diagnostics = _capital_gate_diagnostics(
+        gateway=gateway,
+        opportunity=opportunity,
+        decision=decision,
+        fee_bps=10.0,
+        slippage_bps=5.0,
+        funding_bps=0.0,
+    )
+    assert diagnostics["opportunity_age_seconds"] == pytest.approx(30.0)
+    assert diagnostics["opportunity_decay_factor"] == pytest.approx(0.25)
+    assert diagnostics["decayed_expected_gross_return_pct"] == pytest.approx(0.25)
 
 
 def test_opportunity_decay_half_life_must_be_positive():
@@ -646,3 +815,101 @@ def test_gateway_snapshot_rejects_unknown_or_non_positive_position_risk():
         )
         with pytest.raises(ValueError, match="open position risk projection"):
             gateway._snapshot(10_000.0, estimate)
+
+
+@pytest.mark.asyncio
+async def test_capital_gate_records_full_economic_diagnostics(event_bus, risk_engine):
+    """Every capital decision exposes probability provenance and economic inputs."""
+    import json
+
+    from aitos.intelligence.capital_runtime import install_capital_guard
+
+    install_capital_guard()
+    lifecycle = TradeLifecycle(event_bus=event_bus, risk_engine=risk_engine)
+    await lifecycle.initialize({})
+    try:
+        await lifecycle.submit_opportunity(make_opportunity(), make_portfolio())
+        events = lifecycle._aitos_directional_funnel._conn.execute(
+            "SELECT accepted, details_json FROM directional_funnel_events "
+            "WHERE stage='capital_gate' ORDER BY event_id DESC LIMIT 1"
+        ).fetchone()
+        assert events is not None
+        accepted, details_json = events
+        assert accepted == 1
+        details = json.loads(details_json)
+        for key in (
+            "predicted_loss_probability",
+            "expected_gross_return_pct",
+            "expected_loss_pct",
+            "loss_probability_source",
+            "calibration_samples",
+            "fee_bps",
+            "slippage_bps",
+            "funding_bps",
+            "composite_score",
+            "expected_net_edge_pct",
+            "total_cost_pct",
+            "candidate_id",
+        ):
+            assert key in details
+    finally:
+        await lifecycle.shutdown()
+
+
+def test_gateway_preserves_protection_rejection_reason(tmp_path):
+    class RejectingProtection:
+        def evaluate(self, *, requested_risk_pct, **_kwargs):
+            return ProtectionDecision(
+                False,
+                0.0,
+                requested_risk_pct,
+                0.0,
+                0.0,
+                0.0,
+                "portfolio_correlation_or_risk_limit",
+            )
+
+    gateway = CapitalGateway(
+        protection=RejectingProtection(),
+        reservation=CapitalReservation(
+            path=tmp_path / "protection-reservations.sqlite3"
+        ),
+    )
+    decision, allocation = gateway.authorize_opportunity(10_000.0, make_opportunity())
+
+    assert allocation is None
+    assert not decision.eligible
+    assert "portfolio_correlation_or_risk_limit" in decision.rejection_reasons
+
+
+def test_gateway_preserves_reservation_conflict_reason(tmp_path):
+    class AllowProtection:
+        def evaluate(self, *, requested_risk_pct, **_kwargs):
+            return ProtectionDecision(
+                True,
+                1.0,
+                requested_risk_pct,
+                requested_risk_pct,
+                0.0,
+                0.0,
+                "approved",
+            )
+
+    reservation = CapitalReservation(path=tmp_path / "conflict-reservations.sqlite3")
+    assert reservation.reserve(
+        Reservation("BTCUSDT", 100.0, 1.0),
+        available_capital_usd=10_000.0,
+        available_risk_usd=1_000.0,
+        capital_limit_usd=10_000.0,
+        risk_limit_usd=1_000.0,
+    )
+    gateway = CapitalGateway(
+        protection=AllowProtection(),
+        reservation=reservation,
+    )
+    decision, allocation = gateway.authorize_opportunity(10_000.0, make_opportunity())
+
+    assert allocation is None
+    assert not decision.eligible
+    assert "existing_reservation_conflict" in decision.rejection_reasons
+    assert "opportunity_not_allocated" not in decision.rejection_reasons

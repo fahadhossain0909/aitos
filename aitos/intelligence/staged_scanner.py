@@ -28,14 +28,19 @@ SubscriptionCallback = Callable[[list[str], str], Awaitable[None]]
 
 
 async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, float]]:
-    """Rank configured symbols and preserve the scanner's cooldown policy."""
-    allowed = set(scanner._symbols)
-    anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
+    """Rank all eligible discovery symbols by live short-horizon opportunity.
+
+    The market-reference symbol is intentionally not promoted here: reference
+    candles are fetched independently and the reference must not consume a
+    tradable Top-2 slot or a dynamic Top-50 slot.
+    """
+    allowed = set(getattr(scanner, "_aitos_discovery_symbols", scanner._symbols))
+    configured_anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
+    scanner._reference_symbol = "BTCUSDT" if "BTCUSDT" in allowed else configured_anchor
     fingerprints = getattr(scanner, "_lightweight_fingerprints", None)
     if fingerprints is None:
         fingerprints = {}
         scanner._lightweight_fingerprints = fingerprints
-    rotation = getattr(scanner, "_candidate_rotation", None)
     snapshots = await universe.snapshot()
     ranked: list[tuple[str, float]] = []
     for symbol, row in snapshots.items():
@@ -47,16 +52,182 @@ async def _rank_live_universe(scanner: Any, universe: Any) -> list[tuple[str, fl
         fingerprints[symbol] = (
             f"{round(float(row.get('last_price', 0.0)), 10)}:"
             f"{round(float(row.get('change_pct_24h', 0.0)), 5)}:"
-            f"{round(float(row.get('quote_volume_24h', 0.0)), 2)}"
+            f"{round(float(row.get('quote_volume_24h', 0.0)), 2)}:"
+            f"{round(float(row.get('momentum_1m_pct', 0.0)), 5)}:"
+            f"{round(float(row.get('momentum_5m_pct', 0.0)), 5)}:"
+            f"{round(float(row.get('range_1m_pct', 0.0)), 5)}:"
+            f"{round(float(row.get('range_5m_pct', 0.0)), 5)}:"
+            f"{bool(row.get('momentum_1m_ready', False))}:"
+            f"{bool(row.get('momentum_5m_ready', False))}"
         )
-        if (
-            rotation is not None
-            and symbol != anchor
-            and rotation.should_skip(symbol, fingerprints[symbol])
+        ranked.append((symbol, score))
+    ranked.sort(key=lambda item: (-item[1], item[0]))
+    scanner._last_universe_snapshot_count = len(snapshots)
+    scanner._last_universe_ranked_count = len(ranked)
+    scanner._last_universe_ranked_top50_symbols = tuple(
+        symbol for symbol, _score in ranked[:TOP_50]
+    )
+    scanner._last_universe_ranked_top25_symbols = tuple(
+        symbol for symbol, _score in ranked[:TOP_25]
+    )
+    scanner._last_universe_ranked_top10_symbols = tuple(
+        symbol for symbol, _score in ranked[:TOP_10]
+    )
+    scanner._last_universe_ranked_top5_symbols = tuple(
+        symbol for symbol, _score in ranked[:TOP_5]
+    )
+    scanner._aitos_last_universe_ranked_scores = tuple(
+        (symbol, score) for symbol, score in ranked[:TOP_50]
+    )
+    logger.info(
+        "live universe opportunity ranking completed",
+        extra={
+            "aitos_extra": {
+                "snapshot_symbols": len(snapshots),
+                "eligible_symbols": len(ranked),
+                "top50_symbols": list(scanner._last_universe_ranked_top50_symbols),
+                "top10_scores": [
+                    {"symbol": symbol, "score": score}
+                    for symbol, score in ranked[:TOP_10]
+                ],
+                "reference_symbol": scanner._reference_symbol,
+                "ranking_basis": "short_horizon_1m_5m",
+                "quote_volume_24h_weight": 0.05,
+            }
+        },
+    )
+    return ranked
+
+
+def _select_deep_symbols(scanner: Any, ranked_top10: list[str]) -> list[str]:
+    """Rotate two tradable slots fairly across the live Top-10 opportunity pool.
+
+    BTC remains a separately fetched market reference, never a permanently
+    reserved candidate slot. A round-robin cursor prevents stable rankings
+    from starving lower-ranked but still eligible short-term opportunities.
+    """
+    pool = list(dict.fromkeys(ranked_top10))
+    scanner._aitos_deep_rotation_pool_symbols = tuple(pool)
+    if not pool:
+        scanner._aitos_deep_rotation_cursor = 0
+        scanner._aitos_deep_rotation_last_symbols = ()
+        return []
+
+    rotation = getattr(scanner, "_candidate_rotation", None)
+    fingerprints = getattr(scanner, "_lightweight_fingerprints", {})
+    last_symbol = getattr(scanner, "_aitos_deep_rotation_last_symbol", None)
+    if last_symbol in pool:
+        cursor = (pool.index(last_symbol) + 1) % len(pool)
+    else:
+        cursor = int(getattr(scanner, "_aitos_deep_rotation_cursor", 0)) % len(pool)
+    selected: list[str] = []
+    last_index: int | None = None
+    for offset in range(len(pool)):
+        index = (cursor + offset) % len(pool)
+        symbol = pool[index]
+        if rotation is not None and rotation.should_skip(
+            symbol, fingerprints.get(symbol, "")
         ):
             continue
-        ranked.append((symbol, score))
-    return sorted(ranked, key=lambda item: (-item[1], item[0]))
+        selected.append(symbol)
+        last_index = index
+        if len(selected) >= TOP_2:
+            break
+
+    if last_index is not None:
+        scanner._aitos_deep_rotation_cursor = (last_index + 1) % len(pool)
+    else:
+        scanner._aitos_deep_rotation_cursor = (cursor + 1) % len(pool)
+    scanner._aitos_deep_rotation_cycles = (
+        int(getattr(scanner, "_aitos_deep_rotation_cycles", 0)) + 1
+    )
+    scanner._aitos_deep_rotation_last_symbols = tuple(selected)
+    scanner._aitos_deep_rotation_last_symbol = selected[-1] if selected else None
+    logger.info(
+        "live universe deep-analysis cohort selected",
+        extra={
+            "aitos_extra": {
+                "top10_symbols": pool,
+                "deep_analysis_symbols": selected,
+                "rotation_cursor": scanner._aitos_deep_rotation_cursor,
+                "rotation_cycle": scanner._aitos_deep_rotation_cycles,
+                "reference_symbol_excluded_from_reserved_slots": True,
+            }
+        },
+    )
+    return selected
+
+
+async def _scan_deep_symbols(
+    scanner: Any,
+    symbols: list[str],
+    reference_klines: list[Any] | None,
+    *,
+    failure_message: str,
+) -> list[Any]:
+    """Run independent deep scans concurrently within the scanner's CPU budget.
+
+    The staged path previously awaited each selected symbol serially and
+    bypassed the scanner semaphore used by the regular candidate path. Reuse
+    that semaphore and adaptive gate so two independent symbols can progress
+    in parallel without exceeding the configured expensive-analysis budget.
+    """
+
+    semaphore = getattr(scanner, "_scan_semaphore", None)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(1)
+    adaptive_gate = getattr(scanner, "_aitos_adaptive_concurrency_gate", None)
+    analysis = getattr(getattr(scanner, "_tuning", None), "analysis", None)
+    timeout = getattr(analysis, "timeout_seconds", None)
+
+    async def scan_one(symbol: str) -> Any | None:
+        async def bounded_scan() -> Any | None:
+            async with semaphore:
+                try:
+                    scan = scanner.scan_symbol(symbol, reference_klines)
+                    if timeout is not None and float(timeout) > 0:
+                        return await asyncio.wait_for(scan, timeout=float(timeout))
+                    return await scan
+                except Exception as exc:
+                    logger.error(
+                        failure_message,
+                        extra={"aitos_extra": {"symbol": symbol, "error": str(exc)}},
+                    )
+                    return None
+
+        if adaptive_gate is None:
+            return await bounded_scan()
+        async with adaptive_gate.slot():
+            return await bounded_scan()
+
+    results = await asyncio.gather(*(scan_one(symbol) for symbol in symbols))
+    return [candidate for candidate in results if candidate is not None]
+
+
+def _select_top5_cohort(
+    scanner: Any, ranked_top10: list[str], deep_symbols: list[str]
+) -> list[str]:
+    """Keep the top-ranked core and warm Klines for the rotating challenger."""
+    selected: list[str] = []
+
+    def add(symbol: str) -> None:
+        if symbol in ranked_top10 and symbol not in selected and len(selected) < TOP_5:
+            selected.append(symbol)
+
+    # Deep selections must always have their live Kline stream warmed, even
+    # when the reference anchor is outside the ranked Top-10 cohort.
+    for symbol in deep_symbols:
+        add(symbol)
+    for symbol in ranked_top10:
+        add(symbol)
+    return selected[:TOP_5]
+
+
+def _select_staged_cohort(
+    scanner: Any, ranked_top10: list[str]
+) -> tuple[list[str], list[str]]:
+    deep = _select_deep_symbols(scanner, ranked_top10)
+    return _select_top5_cohort(scanner, ranked_top10, deep), deep
 
 
 async def _enrich_promoted_candidates(scanner: Any, candidates: list[Any]) -> None:
@@ -217,13 +388,11 @@ async def install_staged_scan(
     scanner: Any,
     on_subscription_change: SubscriptionCallback,
 ) -> None:
-    """Install the ALL→50→25→10→5→2 scanner pipeline.
+    """Install the ALL→50→25→10→5→2 short-horizon opportunity pipeline.
 
-    BTC is always retained as the deep anchor and is analyzed with the
-    expensive scanner even when it would not rank inside the non-BTC cohort.
-    Returned trading candidates are the final Top-2 scored candidates; BTC's
-    anchor status controls transport retention, not whether it may be a
-    legitimate trading candidate.
+    The BTC market reference is fetched independently for context and does not
+    occupy a tradable candidate slot. One-hour and four-hour evidence is added
+    after short-term discovery during promoted-candidate enrichment.
     """
     if getattr(scanner, "_staged_scan_installed", False):
         return
@@ -254,10 +423,7 @@ async def install_staged_scan(
                 scanner._last_candidate_symbols = ()
                 return []
             anchor = scanner._reference_symbol or "BTCUSDT"
-            scores = dict(ranked)
             top50 = [symbol for symbol, _ in ranked[:TOP_50]]
-            if anchor in scores and anchor not in top50:
-                top50 = [anchor, *top50[: TOP_50 - 1]]
             await on_subscription_change(top50, "TOP_50")
             top25 = top50[:TOP_25]
             await on_subscription_change(top25, "TOP_25")
@@ -272,28 +438,20 @@ async def install_staged_scan(
                         "live-universe reference candle unavailable",
                         extra={"aitos_extra": {"symbol": anchor, "error": str(exc)}},
                     )
-            ranked_symbols = [symbol for symbol, _ in ranked]
-            top10_symbols = ([anchor] if anchor in top25 else []) + [
-                symbol
-                for symbol in ranked_symbols
-                if symbol in top25 and symbol != anchor
-            ][: TOP_10 - (1 if anchor in top25 else 0)]
-            top5_symbols = top10_symbols[:TOP_5]
-            deep = top10_symbols[:TOP_2]
+            top10_symbols = top25[:TOP_10]
+            top5_symbols, deep = _select_staged_cohort(scanner, top10_symbols)
+            scanner._aitos_ranked_top10_symbols = tuple(top10_symbols)
+            scanner._aitos_ranked_top5_symbols = tuple(top5_symbols)
+            scanner._aitos_ranked_top2_symbols = tuple(deep)
             await on_subscription_change(top10_symbols, "TOP_10")
             await on_subscription_change(top5_symbols, "TOP_5")
             await on_subscription_change(deep, "TOP_2")
-            candidates = []
-            for symbol in deep:
-                try:
-                    candidate = await scanner.scan_symbol(symbol, reference_klines)
-                    if candidate is not None:
-                        candidates.append(candidate)
-                except Exception as exc:
-                    logger.error(
-                        "live-context candidate analysis failed",
-                        extra={"aitos_extra": {"symbol": symbol, "error": str(exc)}},
-                    )
+            candidates = await _scan_deep_symbols(
+                scanner,
+                deep,
+                reference_klines,
+                failure_message="live-context candidate analysis failed",
+            )
             candidates.sort(key=lambda item: float(item.composite_score), reverse=True)
             top2 = candidates[:TOP_2]
             await _enrich_promoted_candidates(scanner, top2)
@@ -335,8 +493,6 @@ async def install_staged_scan(
             )
             if score >= 0
         ][:TOP_50]
-        if anchor in symbols and anchor not in top50:
-            top50 = [anchor, *top50[: TOP_50 - 1]]
         await on_subscription_change(top50, "TOP_50")
 
         medium_scores = {
@@ -352,33 +508,24 @@ async def install_staged_scan(
             )
             if score >= 0
         ][:TOP_25]
-        if anchor in top50 and anchor not in top25:
-            top25 = [anchor, *top25[: TOP_25 - 1]]
         await on_subscription_change(top25, "TOP_25")
 
         # Subscribe the ranked tiers first, then spend expensive analysis only
         # on the final Top-2 candidates.
-        non_anchor = [symbol for symbol in top25 if symbol != anchor]
-        top10 = ([anchor] if anchor in top25 else []) + non_anchor[
-            : TOP_10 - (1 if anchor in top25 else 0)
-        ]
+        top10 = top25[:TOP_10]
         top5 = top10[:TOP_5]
         deep_symbols = top5[:TOP_2]
+        scanner._aitos_ranked_top2_symbols = tuple(deep_symbols)
         await on_subscription_change(top10, "TOP_10")
         await on_subscription_change(top5, "TOP_5")
         await on_subscription_change(deep_symbols, "TOP_2")
 
-        expensive: list[Any] = []
-        for symbol in deep_symbols:
-            try:
-                candidate = await scanner.scan_symbol(symbol, reference_klines)
-                if candidate is not None:
-                    expensive.append(candidate)
-            except Exception as exc:
-                logger.error(
-                    "staged expensive scan failed",
-                    extra={"aitos_extra": {"symbol": symbol, "error": str(exc)}},
-                )
+        expensive = await _scan_deep_symbols(
+            scanner,
+            deep_symbols,
+            reference_klines,
+            failure_message="staged expensive scan failed",
+        )
 
         expensive.sort(key=lambda candidate: candidate.composite_score, reverse=True)
         top2 = expensive[:TOP_2]
@@ -418,13 +565,10 @@ async def install_staged_scan(
 
         async def _rank_and_subscribe(*args: Any, **kwargs: Any) -> list[str]:
             universe = getattr(scanner, "_aitos_universe_market_context", None)
-            anchor = getattr(scanner, "_reference_symbol", None) or "BTCUSDT"
             if universe is not None:
                 ranked = await _rank_live_universe(scanner, universe)
                 ranked_symbols = [symbol for symbol, _score in ranked]
                 top50 = ranked_symbols[:TOP_50]
-                if anchor in ranked_symbols and anchor not in top50:
-                    top50 = [anchor, *top50[: TOP_50 - 1]]
             else:
                 rank_args = list(args)
                 rank_kwargs = dict(kwargs)
@@ -437,12 +581,10 @@ async def install_staged_scan(
                     *rank_args, **rank_kwargs
                 )
                 top50 = list(ranked_symbols[:TOP_50])
-                if anchor in scanner._symbols and anchor not in top50:
-                    top50 = [anchor, *top50[: TOP_50 - 1]]
             top25 = top50[:TOP_25]
             top10 = top25[:TOP_10]
-            top5 = top10[:TOP_5]
-            top2 = top5[:TOP_2]
+            top5, top2 = _select_staged_cohort(scanner, top10)
+            scanner._aitos_ranked_top2_symbols = tuple(top2)
             await on_subscription_change(top50, "TOP_50")
             await on_subscription_change(top25, "TOP_25")
             await on_subscription_change(top10, "TOP_10")
@@ -458,6 +600,7 @@ async def install_staged_scan(
         async def _iter_candidate_batches_with_subscriptions(*args: Any, **kwargs: Any):
             scanner._last_candidate_count = 0
             scanner._last_candidate_symbols = ()
+            scanner._aitos_ranked_top2_symbols = ()
             batches: list[list[Any]] = []
             candidates: list[Any] = []
             async for batch in original_iter_candidate_batches(*args, **kwargs):
@@ -475,7 +618,14 @@ async def install_staged_scan(
                 scanner._last_candidate_symbols = tuple(
                     sorted({item.symbol for item in top2})
                 )
-                await on_subscription_change([item.symbol for item in top2], "TOP_2")
+                # The ranked Top-2 subscription was applied before scanning.
+                # Do not shrink it to only candidates that survived scan_symbol():
+                # a rejected/stale candidate must remain subscribed so its live
+                # order book can recover and be reconsidered on the next cycle.
+                if not getattr(scanner, "_aitos_ranked_top2_symbols", ()):
+                    await on_subscription_change(
+                        [item.symbol for item in top2], "TOP_2"
+                    )
 
                 def candidate_key(item: Any) -> str:
                     return str(

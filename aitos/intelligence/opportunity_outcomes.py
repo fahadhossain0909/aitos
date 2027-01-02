@@ -72,7 +72,11 @@ class CandidateOutcomeStore:
         return parsed.timestamp()
 
     def record_rejection(
-        self, candidate: Any, reason: str, timestamp: Any = None
+        self,
+        candidate: Any,
+        reason: str,
+        timestamp: Any = None,
+        diagnostics: dict[str, Any] | None = None,
     ) -> str:
         entry = float(candidate.entry_price)
         if entry <= 0:
@@ -98,6 +102,8 @@ class CandidateOutcomeStore:
                 getattr(candidate, "world_intelligence_shadow", {}) or {}
             ),
         }
+        if diagnostics:
+            features["gate_diagnostics"] = dict(diagnostics)
         with self._lock:
             self._conn.execute(
                 """INSERT INTO candidate_rejections
@@ -183,30 +189,48 @@ class CandidateOutcomeStore:
         return updated
 
     def completed_markouts(
-        self, *, horizon_seconds: int = 900, limit: int = 5000
+        self,
+        *,
+        horizon_seconds: int = 900,
+        limit: int = 5000,
+        after_rowid: int | None = None,
     ) -> tuple[dict[str, Any], ...]:
-        """Return persisted counterfactual markouts with their scanner trace IDs."""
+        """Return counterfactual markouts, optionally after a durable SQLite row cursor.
+
+        The scanner reconciles this stream on every trade. Returning the full
+        5,000-row window repeatedly forced JSON decoding and ledger lookups for
+        already-processed rows. SQLite rowid provides an append cursor without
+        changing the schema or adding an index; a process restart safely replays
+        the bounded history and the decision ledger remains the idempotency guard.
+        """
         if horizon_seconds not in self.HORIZONS_SECONDS or limit <= 0:
             raise ValueError("unsupported markout horizon or invalid limit")
+        if after_rowid is not None and (
+            type(after_rowid) is not int or after_rowid < 0
+        ):
+            raise ValueError("after_rowid must be a non-negative integer")
+        query = """
+            SELECT m.rowid AS cursor_id, r.rejection_id, r.symbol, r.side,
+                   r.reason, r.features_json, m.horizon_seconds, m.observed_at,
+                   m.price, m.signed_return_pct, m.mae_pct, m.mfe_pct
+            FROM candidate_markouts m
+            JOIN candidate_rejections r ON r.rejection_id=m.rejection_id
+            WHERE m.horizon_seconds=?
+        """
+        params: list[Any] = [horizon_seconds]
+        if after_rowid is not None:
+            query += " AND m.rowid > ?"
+            params.append(after_rowid)
+        query += " ORDER BY m.rowid ASC LIMIT ?"
+        params.append(limit)
         with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT r.rejection_id, r.symbol, r.side, r.reason, r.features_json,
-                       m.horizon_seconds, m.observed_at, m.price,
-                       m.signed_return_pct, m.mae_pct, m.mfe_pct
-                FROM candidate_markouts m
-                JOIN candidate_rejections r ON r.rejection_id=m.rejection_id
-                WHERE m.horizon_seconds=?
-                ORDER BY m.observed_at ASC
-                LIMIT ?
-                """,
-                (horizon_seconds, limit),
-            ).fetchall()
+            rows = self._conn.execute(query, params).fetchall()
         results = []
         for row in rows:
             features = json.loads(row["features_json"])
             results.append(
                 {
+                    "cursor_id": int(row["cursor_id"]),
                     "rejection_id": row["rejection_id"],
                     "candidate_id": features.get("candidate_id"),
                     "symbol": row["symbol"],
@@ -306,7 +330,9 @@ class CandidateOutcomeStore:
             "dimensions": summaries,
         }
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(
+        self, *, include_world_intelligence_attribution: bool = True
+    ) -> dict[str, Any]:
         with self._lock:
             pending = self._conn.execute(
                 "SELECT COUNT(*) FROM candidate_rejections WHERE horizon_mask < 7"
@@ -348,8 +374,14 @@ class CandidateOutcomeStore:
             "pending_markouts": pending,
             "markouts_recorded": markouts,
             "horizon_summary": horizon_summary,
-            "world_intelligence_attribution": self.world_intelligence_attribution_report(
-                horizon_seconds=900
+            "world_intelligence_attribution": (
+                self.world_intelligence_attribution_report(horizon_seconds=900)
+                if include_world_intelligence_attribution
+                else {
+                    "scope": "rejected_candidate_counterfactuals",
+                    "interpretation": "observational_not_causal",
+                    "status": "deferred_from_health_snapshot",
+                }
             ),
         }
 
@@ -384,6 +416,8 @@ class DirectionalFunnelStore:
             );
             CREATE INDEX IF NOT EXISTS idx_directional_funnel_stage_time
             ON directional_funnel_events(stage, created_at);
+            CREATE INDEX IF NOT EXISTS idx_directional_funnel_stage_symbol
+            ON directional_funnel_events(stage, symbol);
             """
         )
         self._conn.commit()
@@ -399,41 +433,71 @@ class DirectionalFunnelStore:
         details: dict[str, Any] | None = None,
         timestamp: Any = None,
     ) -> None:
-        normalized_side = str(side).upper()
-        if normalized_side not in {"LONG", "SHORT", "UNKNOWN"}:
-            raise ValueError("side must be LONG, SHORT or UNKNOWN")
-        if not symbol or not stage:
-            raise ValueError("symbol and stage are required")
-        with self._lock:
-            self._conn.execute(
-                """
-                INSERT INTO directional_funnel_events
-                (created_at, symbol, side, stage, accepted, reason, details_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
+        self.record_many(
+            [
+                {
+                    "symbol": symbol,
+                    "side": side,
+                    "stage": stage,
+                    "accepted": accepted,
+                    "reason": reason,
+                    "details": details,
+                    "timestamp": timestamp,
+                }
+            ]
+        )
+
+    def record_many(self, events: list[dict[str, Any]]) -> None:
+        prepared = []
+        for event in events:
+            normalized_side = str(event.get("side", "")).upper()
+            symbol = str(event.get("symbol", "")).upper()
+            stage = str(event.get("stage", "")).strip()
+            if normalized_side not in {"LONG", "SHORT", "UNKNOWN"}:
+                raise ValueError("side must be LONG, SHORT or UNKNOWN")
+            if not symbol or not stage:
+                raise ValueError("symbol and stage are required")
+            prepared.append(
                 (
-                    CandidateOutcomeStore._epoch(timestamp),
-                    symbol.upper(),
+                    CandidateOutcomeStore._epoch(event.get("timestamp")),
+                    symbol,
                     normalized_side,
                     stage,
-                    int(bool(accepted)),
-                    str(reason),
-                    json.dumps(details or {}, sort_keys=True, default=str),
-                ),
-            )
-            self._conn.execute(
-                """
-                DELETE FROM directional_funnel_events
-                WHERE event_id <= (
-                    SELECT COALESCE(MAX(event_id), 0) - ? 
-                    FROM directional_funnel_events
+                    int(bool(event.get("accepted"))),
+                    str(event.get("reason") or ""),
+                    json.dumps(event.get("details") or {}, sort_keys=True, default=str),
                 )
-                """,
-                (self.max_events,),
             )
-            self._conn.commit()
+        if not prepared:
+            return
+        with self._lock:
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                self._conn.executemany(
+                    """
+                    INSERT INTO directional_funnel_events
+                    (created_at, symbol, side, stage, accepted, reason, details_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    prepared,
+                )
+                self._conn.execute(
+                    """
+                    DELETE FROM directional_funnel_events
+                    WHERE event_id <= (
+                        SELECT COALESCE(MAX(event_id), 0) - ?
+                        FROM directional_funnel_events
+                    )
+                    """,
+                    (self.max_events,),
+                )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, summary_limit: int = 10_000) -> dict[str, Any]:
+        limit = max(1, int(summary_limit))
         with self._lock:
             total = int(
                 self._conn.execute(
@@ -442,29 +506,53 @@ class DirectionalFunnelStore:
             )
             rows = self._conn.execute(
                 """
-                SELECT stage, side, accepted, reason, COUNT(*) AS events
-                FROM directional_funnel_events
-                GROUP BY stage, side, accepted, reason
-                ORDER BY stage, side, accepted, reason
-                """
+                SELECT stage, symbol, side, accepted, reason, COUNT(*) AS events
+                FROM (
+                    SELECT stage, symbol, side, accepted, reason
+                    FROM directional_funnel_events
+                    ORDER BY event_id DESC
+                    LIMIT ?
+                )
+                GROUP BY stage, symbol, side, accepted, reason
+                ORDER BY stage, symbol, side, accepted, reason
+                """,
+                (limit,),
             ).fetchall()
         stages: dict[str, dict[str, Any]] = {}
         for row in rows:
             stage = str(row["stage"])
             stage_data = stages.setdefault(
-                stage, {"events": 0, "by_side": {}, "reasons": {}}
+                stage,
+                {"events": 0, "by_side": {}, "reasons": {}, "by_symbol": {}},
             )
             count = int(row["events"])
             side = str(row["side"])
+            outcome = "accepted" if row["accepted"] else "rejected"
             side_data = stage_data["by_side"].setdefault(
                 side, {"accepted": 0, "rejected": 0}
             )
-            outcome = "accepted" if row["accepted"] else "rejected"
             side_data[outcome] += count
             stage_data["events"] += count
             reason_key = f"{side}:{outcome}:{row['reason']}"
-            stage_data["reasons"][reason_key] = count
-        return {"events_retained": total, "stages": stages}
+            stage_data["reasons"][reason_key] = (
+                stage_data["reasons"].get(reason_key, 0) + count
+            )
+            symbol = str(row["symbol"])
+            symbol_data = stage_data["by_symbol"].setdefault(
+                symbol, {"events": 0, "accepted": 0, "rejected": 0, "by_side": {}}
+            )
+            symbol_side = symbol_data["by_side"].setdefault(
+                side, {"accepted": 0, "rejected": 0}
+            )
+            symbol_side[outcome] += count
+            symbol_data[outcome] += count
+            symbol_data["events"] += count
+        return {
+            "events_retained": total,
+            "events_summarized": min(total, limit),
+            "summary_limit": limit,
+            "stages": stages,
+        }
 
     def close(self) -> None:
         with self._lock:

@@ -9,25 +9,28 @@ services:
       REDIS_PASSWORD: "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
     volumes:
       - "${REDIS_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/eventbus/redis}/live:/data"
+    entrypoint: ["/bin/sh", "-ec"]
     command:
-      - redis-server
-      - --appendonly
-      - "yes"
-      - --appendfsync
-      - everysec
-      - --aof-use-rdb-preamble
-      - "yes"
-      - --auto-aof-rewrite-percentage
-      - "50"
-      - --auto-aof-rewrite-min-size
-      - 64mb
-      - --maxmemory
-      - "${REDIS_MAXMEMORY:-2gb}"
-      - --maxmemory-policy
-      - noeviction
-      - --requirepass
-      - "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
-    healthcheck: {test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" ping | grep -q PONG && test \"$(redis-cli --no-auth-warning -a \"$REDIS_PASSWORD\" INFO persistence | awk -F: '/^loading:/{print $2}' | tr -d '\\r')\" = 0"], interval: 5s, timeout: 3s, retries: 20, start_period: 120s}
+      - |
+        set -eu
+        : "$(printenv REDIS_PASSWORD)"
+        umask 077
+        {
+          printf '%s\n' 'bind 0.0.0.0'
+          printf '%s\n' 'protected-mode yes'
+          printf '%s\n' 'port 6379'
+          printf '%s\n' 'appendonly yes'
+          printf '%s\n' 'appendfsync everysec'
+          printf '%s\n' 'aof-use-rdb-preamble yes'
+          printf '%s\n' 'auto-aof-rewrite-percentage 50'
+          printf '%s\n' 'auto-aof-rewrite-min-size 64mb'
+          printf 'maxmemory %s\n' "${REDIS_MAXMEMORY:-2gb}"
+          printf '%s\n' 'maxmemory-policy noeviction'
+          printf 'requirepass %s\n' "$(printenv REDIS_PASSWORD)"
+        } > /tmp/redis.conf
+        chmod 600 /tmp/redis.conf
+        exec redis-server /tmp/redis.conf
+    healthcheck: {test: ["CMD-SHELL", "REDISCLI_AUTH=\"$(printenv REDIS_PASSWORD)\" redis-cli --no-auth-warning ping | grep -q PONG && test \"$(REDISCLI_AUTH=\"$(printenv REDIS_PASSWORD)\" redis-cli --no-auth-warning INFO persistence | awk -F: '/^loading:/{print $2}' | tr -d '\\r')\" = 0"], interval: 5s, timeout: 3s, retries: 20, start_period: 120s}
     mem_limit: "${REDIS_MEM_LIMIT:-2.5g}"
     logging: {driver: json-file, options: {max-size: "20m", max-file: "3"}}
     restart: unless-stopped
@@ -78,7 +81,7 @@ services:
     environment:
       CLICKHOUSE_DB: aitos
       CLICKHOUSE_USER: "${CLICKHOUSE_USER:-default}"
-      CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:-}"
+      CLICKHOUSE_PASSWORD: "${CLICKHOUSE_PASSWORD:?CLICKHOUSE_PASSWORD is required}"
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
     volumes:
       # Keep the Docker named volume by default for Windows/local filesystems.
@@ -88,7 +91,7 @@ services:
       - ./docker/clickhouse/users.d/aitos.xml:/etc/clickhouse-server/users.d/aitos.xml:ro
       - ./docker/clickhouse/init.d/:/docker-entrypoint-initdb.d/:ro
     mem_limit: "${CLICKHOUSE_MEM_LIMIT:-2.5g}"
-    healthcheck: {test: ["CMD-SHELL", "clickhouse-client --user \"$CLICKHOUSE_USER\" --password \"$CLICKHOUSE_PASSWORD\" --query 'SELECT 1' || exit 1"], interval: 10s, timeout: 7s, retries: 12, start_period: 120s}
+    healthcheck: {test: ["CMD-SHELL", "clickhouse-client --user \"$$(printenv CLICKHOUSE_USER)\" --query 'SELECT 1' || exit 1"], interval: 10s, timeout: 7s, retries: 12, start_period: 120s}
     restart: unless-stopped
 
   clickhouse-init:
@@ -102,7 +105,7 @@ services:
     image: neo4j:5.19-community
     container_name: aitos-neo4j
     ports: ["127.0.0.1:7474:7474", "127.0.0.1:7687:7687"]
-    environment: {NEO4J_AUTH: "${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-changeme}", NEO4J_server_memory_pagecache_size: "${NEO4J_PAGECACHE_SIZE:-1G}", NEO4J_server_memory_heap_max__size: "${NEO4J_HEAP_MAX_SIZE:-1G}"}
+    environment: {NEO4J_AUTH: "${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:?NEO4J_PASSWORD is required}", NEO4J_server_memory_pagecache_size: "${NEO4J_PAGECACHE_SIZE:-1G}", NEO4J_server_memory_heap_max__size: "${NEO4J_HEAP_MAX_SIZE:-1G}"}
     volumes:
       - "${NEO4J_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/databases/neo4j}:/data"
       - "${NEO4J_LOG_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/logs/neo4j}:/logs"
@@ -120,16 +123,20 @@ services:
       - "${MODEL_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/models}:/models"
     environment:
       REDIS_HOST: redis
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"
+      AITOS_LIVE_ORDERBOOK_SNAPSHOT_LEVELS: "${AITOS_LIVE_ORDERBOOK_SNAPSHOT_LEVELS:-1000}"
       AITOS_PAPER_HEALTH_PROBE_PORT: "8092"
       MODEL_DATA_DIR: /models
       REDIS_MAX_CONNECTIONS: "256"
       CLICKHOUSE_HOST: clickhouse
       AITOS_EMBEDDED_LEARNING_WORKER_ENABLED: "${AITOS_EMBEDDED_LEARNING_WORKER_ENABLED:-false}"
       NEO4J_URI: bolt://neo4j:7687
-      REDIS_STREAM_MAXLEN_MARKET_TRADE: "10000"
+      REDIS_STREAM_MAXLEN_MARKET_TRADE: "${REDIS_STREAM_MAXLEN_MARKET_TRADE:-200000}"
       REDIS_STREAM_MAXLEN_MARKET_ORDERBOOK: "10000"
       REDIS_STREAM_MAXLEN_MARKET_LIQUIDITY: "20000"
       REDIS_STREAM_MAXLEN_MARKET_LIVE_STATE: "10000"
+      REDIS_STREAM_MAXLEN_MARKET_TICKER: "${REDIS_STREAM_MAXLEN_MARKET_TICKER:-20000}"
+      REDIS_STREAM_MAXLEN_MARKET_BOOK_SNAPSHOT: "${REDIS_STREAM_MAXLEN_MARKET_BOOK_SNAPSHOT:-10000}"
     ports: ["127.0.0.1:8090:8090", "127.0.0.1:8092:8092"]
     mem_limit: "${AITOS_TRADING_MEM_LIMIT:-2g}"
     depends_on: {redis: {condition: service_healthy}, clickhouse-init: {condition: service_completed_successfully}, neo4j: {condition: service_healthy}}
@@ -246,17 +253,36 @@ services:
     mem_limit: "${STORAGE_MAINTENANCE_MEM_LIMIT:-256m}"
     restart: unless-stopped
 
+  postgres:
+    image: postgres:16-alpine
+    container_name: aitos-postgres
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-aitos_oms}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+      POSTGRES_DB: "${POSTGRES_DB:-aitos_oms}"
+    volumes:
+      - "${POSTGRES_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/databases/postgres}:/var/lib/postgresql/data"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$(printenv POSTGRES_USER)\" -d \"$$(printenv POSTGRES_DB)\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s
+    mem_limit: "${POSTGRES_MEM_LIMIT:-1g}"
+    restart: unless-stopped
+    profiles: [live]
+
   aitos-live:
     image: "${AITOS_RUNTIME_IMAGE:-${AITOS_IMAGE:-ghcr.io/fahadhossain0909/aitos}:${AITOS_IMAGE_TAG:-latest}}"
     container_name: aitos-live
     user: "${AITOS_UID:-1000}:${AITOS_GID:-1000}"
     command: ["python3", "run_live_trading.py"]
     env_file: [.env]
-    environment: {MODEL_DATA_DIR: /models, REDIS_HOST: redis, CLICKHOUSE_HOST: clickhouse, NEO4J_URI: bolt://neo4j:7687, AITOS_LIVE_HEALTH_PROBE_PORT: "8093"}
+    environment: {MODEL_DATA_DIR: /models, AITOS_POSTGRES_OMS_DSN: "${AITOS_POSTGRES_OMS_DSN:-}", REDIS_HOST: redis, REDIS_PASSWORD: "${REDIS_PASSWORD:?REDIS_PASSWORD is required}", CLICKHOUSE_HOST: clickhouse, NEO4J_URI: bolt://neo4j:7687, AITOS_LIVE_ORDERBOOK_SNAPSHOT_LEVELS: "${AITOS_LIVE_ORDERBOOK_SNAPSHOT_LEVELS:-1000}", AITOS_LIVE_HEALTH_PROBE_PORT: "8093"}
     volumes: ["${MODEL_DATA_DIR:-${AITOS_DATA_ROOT:-./data}/runtime/models}:/models"]
     ports: ["127.0.0.1:8091:8091", "127.0.0.1:8093:8093"]
     mem_limit: "${AITOS_TRADING_MEM_LIMIT:-2g}"
-    depends_on: {redis: {condition: service_healthy}, clickhouse-init: {condition: service_completed_successfully}, neo4j: {condition: service_healthy}}
+    depends_on: {redis: {condition: service_healthy}, clickhouse-init: {condition: service_completed_successfully}, neo4j: {condition: service_healthy}, postgres: {condition: service_healthy}}
     healthcheck: {test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8093/health')"], interval: 30s, timeout: 10s, retries: 5, start_period: 30s}
     restart: unless-stopped
     profiles: [live]

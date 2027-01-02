@@ -86,9 +86,14 @@ def test_reservation_prevents_oversubscription_and_is_idempotent():
     assert ledger.reserve(
         first, available_capital_usd=10_000.0, available_risk_usd=100.0
     )
+    diagnostics = {}
     assert not ledger.reserve(
-        second, available_capital_usd=4_000.0, available_risk_usd=40.0
+        second,
+        available_capital_usd=4_000.0,
+        available_risk_usd=40.0,
+        diagnostics=diagnostics,
     )
+    assert diagnostics["reason"] == "insufficient_available_capital"
     assert ledger.reserve(first, available_capital_usd=4_000.0, available_risk_usd=40.0)
     assert ledger.reserved_capital_usd == 6_000.0
     assert ledger.release("BTCUSDT") == first
@@ -317,6 +322,41 @@ def test_crashed_worker_reservation_expires_after_lease(tmp_path):
         ledger.close()
 
 
+def test_confirmed_exposure_can_adopt_an_expired_reservation_from_previous_owner(
+    tmp_path,
+):
+    path = tmp_path / "expired-owner-reservation.sqlite3"
+    previous_owner = CapitalReservation(path=path, owner_id="previous-runtime")
+    current_owner = CapitalReservation(path=path, owner_id="aitos-paper")
+    try:
+        assert previous_owner.reserve(
+            Reservation("BTCUSDT", 50.0, 5.0),
+            available_capital_usd=100.0,
+            available_risk_usd=10.0,
+            capital_limit_usd=100.0,
+            risk_limit_usd=10.0,
+        )
+        previous_owner._conn.execute(
+            "UPDATE capital_reservations SET expires_at=? WHERE symbol=?",
+            (time.time() - 1.0, "BTCUSDT"),
+        )
+        previous_owner._conn.commit()
+        current_owner.restore_confirmed_exposure(Reservation("BTCUSDT", 80.0, 8.0))
+        row = current_owner._conn.execute(
+            "SELECT owner_id, capital_usd, risk_budget_usd, expires_at "
+            "FROM capital_reservations WHERE symbol=?",
+            ("BTCUSDT",),
+        ).fetchone()
+        assert row[0] == "aitos-paper"
+        assert row[1] == pytest.approx(80.0)
+        assert row[2] == pytest.approx(8.0)
+        assert row[3] == float("inf")
+        assert current_owner.renew("BTCUSDT")
+    finally:
+        previous_owner.close()
+        current_owner.close()
+
+
 def test_reservation_owner_can_renew_lease_but_other_owner_cannot(tmp_path):
     path = tmp_path / "renewable-reservation.sqlite3"
     first = CapitalReservation(path=path, lease_seconds=5.0)
@@ -331,6 +371,8 @@ def test_reservation_owner_can_renew_lease_but_other_owner_cannot(tmp_path):
         )
         assert first.renew("BTCUSDT")
         assert not second.renew("BTCUSDT")
+        with pytest.raises(ValueError, match="another owner"):
+            second.restore_confirmed_exposure(Reservation("BTCUSDT", 50.0, 5.0))
     finally:
         first.close()
         second.close()
@@ -399,3 +441,45 @@ def test_sqlite_reservation_risk_policy_is_serialized_across_instances(tmp_path)
     finally:
         first.close()
         second.close()
+
+
+def test_reservation_reports_risk_policy_rejection():
+    ledger = CapitalReservation()
+    diagnostics = {}
+    assert not ledger.reserve(
+        Reservation("ETHUSDT", 100.0, 10.0),
+        available_capital_usd=1_000.0,
+        available_risk_usd=100.0,
+        risk_policy=lambda _active: False,
+        diagnostics=diagnostics,
+    )
+    assert diagnostics["reason"] == "risk_policy_rejected"
+
+
+def test_sqlite_reservation_ignores_only_sub_micro_dollar_rounding(tmp_path):
+    ledger = CapitalReservation(path=tmp_path / "reservations.sqlite3")
+    available_capital = 999.22259655
+    available_risk = 49.9611298275
+    limits = {
+        "capital_limit_usd": available_capital,
+        "risk_limit_usd": available_risk,
+    }
+    try:
+        assert ledger.reserve(
+            Reservation("AGTUSDT", 999.222597, 9.99222597),
+            available_capital_usd=available_capital,
+            available_risk_usd=available_risk,
+            **limits,
+        )
+        assert ledger.release("AGTUSDT") is not None
+        diagnostics = {}
+        assert not ledger.reserve(
+            Reservation("REZUSDT", 999.22259855, 9.99222597),
+            available_capital_usd=available_capital,
+            available_risk_usd=available_risk,
+            diagnostics=diagnostics,
+            **limits,
+        )
+        assert diagnostics["reason"] == "portfolio_capital_limit_exceeded"
+    finally:
+        ledger.close()

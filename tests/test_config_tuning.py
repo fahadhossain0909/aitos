@@ -39,7 +39,7 @@ def test_dead_candle_and_liquidity_guard_defaults_and_env_overrides(monkeypatch)
 def test_low_resource_profile_reduces_workload():
     low = load_tuning_settings(profile="low_resource", mode="paper")
     balanced = load_tuning_settings(profile="balanced", mode="paper")
-    assert low.scanner.universe_limit < balanced.scanner.universe_limit
+    assert low.scanner.universe_limit == balanced.scanner.universe_limit == 50
     assert low.analysis.expensive_analysis_concurrency == 1
     assert low.positions.max_positions_per_symbol == 1
 
@@ -213,3 +213,17 @@ def test_risk_ceilings_are_centralized_and_cannot_be_relaxed(monkeypatch):
     monkeypatch.setenv("AITOS_TUNING_RISK_MAX_RISK_PER_TRADE_PCT", "1.5")
     with pytest.raises(ValidationError):
         load_tuning_settings(profile="balanced", mode="paper")
+
+
+def test_allowlist_mode_cannot_exceed_api_key_symbol_cap():
+    with pytest.raises(ValidationError):
+        TuningSettings.model_validate(
+            {
+                "profile": "balanced",
+                "mode": "paper",
+                "scanner": {
+                    "universe_mode": "allowlist",
+                    "symbol_allowlist": [f"S{i:02d}USDT" for i in range(51)],
+                },
+            }
+        )

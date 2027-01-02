@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 import uuid
 from collections import deque
@@ -38,16 +39,6 @@ from aitos.intelligence.entry_quality import (
 from aitos.intelligence.footprint_signals import FootprintSignalEngine
 from aitos.intelligence.funding import funding_rate_score
 from aitos.intelligence.htf_cache import HigherTimeframeCandleCache
-from aitos.intelligence.liquidity import (
-    absorption_proxy_score,
-    adverse_flow_without_progress,
-    depth_event_flow_analysis,
-    depth_imbalance_score,
-    liquidity_intelligence_score,
-    liquidity_quality_score,
-    liquidity_wall_score,
-    sweep_potential_score,
-)
 from aitos.intelligence.liquidity_tracker import LiquidityTracker
 from aitos.intelligence.live_auction import live_auction_score
 from aitos.intelligence.live_scanner import LiveMarketSnapshot, LiveScannerCache
@@ -65,7 +56,11 @@ from aitos.intelligence.rest_recovery import get_shared_rest_recovery_coordinato
 from aitos.intelligence.rl_policy import NeutralRLScorer, RLPolicyScorer
 from aitos.intelligence.scanner_cpu import (
     compute_scanner_feature_bundle,
+    compute_scanner_liquidity_bundle,
+    cpu_allocation_snapshot,
     run_scanner_cpu,
+    scanner_cpu_execution_snapshot,
+    warm_scanner_cpu_modules,
 )
 from aitos.logging_setup import get_logger
 from aitos.market_data.bus import MarketDataBus
@@ -77,6 +72,9 @@ from aitos.statistics.financial_ml_pipeline import FinancialMLPipeline
 
 logger = get_logger("aitos.intelligence.scanner")
 FINANCIAL_ML_CONSUMER_GROUP = "scanner-financial-ml-v1"
+# Bound research fan-out so the durable trade stream can keep up with the
+# selected 50-symbol universe without allowing unbounded background work.
+FINANCIAL_ML_MAX_IN_FLIGHT = 64
 
 
 async def _measure_event_loop_lag(
@@ -104,8 +102,23 @@ _ACTIVE_SCAN_STAGE_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
 def _set_active_scan_stage(stage: str) -> None:
     context = _ACTIVE_SCAN_STAGE_CONTEXT.get()
     if context is not None:
+        now = time.perf_counter()
+        previous_stage = context.get("stage")
+        previous_started_at = context.get("stage_started_at")
+        if previous_stage and previous_started_at is not None:
+            durations = context.setdefault("stage_durations_ms", {})
+            durations[previous_stage] = durations.get(previous_stage, 0.0) + max(
+                0.0, (now - float(previous_started_at)) * 1000.0
+            )
+            thread_started = context.get("stage_thread_started_at")
+            if thread_started is not None:
+                thread_durations = context.setdefault("stage_thread_cpu_ms", {})
+                thread_durations[previous_stage] = thread_durations.get(
+                    previous_stage, 0.0
+                ) + max(0.0, (time.thread_time() - float(thread_started)) * 1000.0)
         context["stage"] = stage
-        context["stage_started_at"] = time.perf_counter()
+        context["stage_started_at"] = now
+        context["stage_thread_started_at"] = time.thread_time()
 
 
 _ACTIVE_SCAN_TRACE_ID: ContextVar[str] = ContextVar("aitos_scan_trace_id", default="")
@@ -187,8 +200,7 @@ async def _timed_scanner_await(
     context = _ACTIVE_SCAN_STAGE_CONTEXT.get()
     if context is not None:
         context["last_completed_stage"] = stage
-        context["stage"] = "scanner_between_stages"
-        context["stage_started_at"] = time.perf_counter()
+        _set_active_scan_stage("scanner_between_stages")
     return result
 
 
@@ -197,12 +209,20 @@ async def _timed_scanner_context(
     symbol: str,
     cache: AsyncTTLCache[str, Any],
     fetch: Any,
+    *,
+    timeout_seconds: float | None = None,
 ) -> Any:
     """Measure cache wait/fetch and retain cache-hit provenance in trace data."""
     started = time.perf_counter()
     _set_active_scan_stage(stage)
     try:
-        value, cache_status = await cache.get_or_fetch_with_status(symbol, fetch)
+        pending = cache.get_or_fetch_with_status(symbol, fetch)
+        if timeout_seconds is not None:
+            value, cache_status = await asyncio.wait_for(
+                pending, timeout=timeout_seconds
+            )
+        else:
+            value, cache_status = await pending
     except asyncio.CancelledError:
         _record_scanner_stage(
             stage,
@@ -229,8 +249,7 @@ async def _timed_scanner_context(
     context = _ACTIVE_SCAN_STAGE_CONTEXT.get()
     if context is not None:
         context["last_completed_stage"] = stage
-        context["stage"] = "scanner_between_stages"
-        context["stage_started_at"] = time.perf_counter()
+        _set_active_scan_stage("scanner_between_stages")
     return value
 
 
@@ -602,6 +621,10 @@ class OpportunityScanner(AITOSModule):
             configured_symbols = [
                 symbol for symbol in configured_symbols if symbol.upper() in allowed
             ]
+        # Discovery covers all eligible contracts; only _symbols is subscribed.
+        self._aitos_discovery_symbols = configured_symbols[
+            : scanner_tuning.discovery_universe_limit
+        ]
         self._symbols = configured_symbols[: scanner_tuning.universe_limit]
         self._symbol_set = {symbol.upper() for symbol in self._symbols}
         self._timeframe = timeframe
@@ -624,6 +647,10 @@ class OpportunityScanner(AITOSModule):
         self._scan_exception_count = 0
         self._scan_completed_count = 0
         self._scan_batch_count = 0
+        # Bounded per-symbol diagnostics for timeout recovery and attribution.
+        self._scan_symbol_diagnostics: deque[dict[str, Any]] = deque(maxlen=64)
+        self._scan_stage_latency_samples_ms: dict[str, deque[float]] = {}
+        self._scan_stage_thread_cpu_samples_ms: dict[str, deque[float]] = {}
         self._kline_lookback, self._trade_lookback = kline_lookback, trade_lookback
         self._footprint_tick_sizes = footprint_tick_sizes or {}
         self._live_state_stale_seconds = max(0.5, live_state_stale_seconds)
@@ -651,8 +678,9 @@ class OpportunityScanner(AITOSModule):
         self._last_order_book_sources = {}
         self._last_amt_profile = {}
         self._last_amt_context = {}
-        # Cache only immutable, coherent WebSocket snapshots. REST fallback
-        # inputs are deliberately never cached as live market state.
+        # Cache only candle-derived features: trades and books change on
+        # nearly every scan, while the candle snapshot is stable between closes.
+        # Dynamic order-flow, AMT and footprint features are always recomputed.
         self._feature_bundle_cache: dict[
             str, tuple[tuple[Any, ...], tuple[Any, ...]]
         ] = {}
@@ -702,20 +730,49 @@ class OpportunityScanner(AITOSModule):
             MarketDataBus(event_bus) if event_bus is not None else None
         )
         self._financial_ml_subscription = None
+        # Redis may deliver a small batch concurrently. Preserve strict
+        # per-symbol event order while allowing independent symbols to use
+        # separate worker threads and avoid serialising the entire market.
+        self._financial_ml_symbol_locks: dict[str, asyncio.Lock] = {}
+        self._financial_ml_queue: asyncio.Queue[
+            tuple[tuple[Any, ...], asyncio.Future[None], float]
+        ] = asyncio.Queue(maxsize=4096)
+        self._financial_ml_worker_task: asyncio.Task | None = None
+        self._financial_ml_batch_max_size = 64
+        self._financial_ml_batch_wait_seconds = 0.025
+        self._financial_ml_batch_count = 0
+        self._financial_ml_batch_sizes: deque[int] = deque(maxlen=2048)
+        self._financial_ml_batch_processing_ms: deque[float] = deque(maxlen=2048)
+        self._financial_ml_batch_queue_wait_ms: deque[float] = deque(maxlen=2048)
         self._financial_ml_events_processed = 0
         self._financial_ml_event_errors = 0
-        # Decision diagnostics are durable secondary work, not synchronous
-        # scanner-stage dependencies. A separate ordered queue prevents a
-        # slow SQLite ledger from serializing feature calculation.
-        self._funnel_queue: asyncio.Queue[tuple[dict[str, Any], float]] = asyncio.Queue(
-            maxsize=4096
-        )
+        # Batch SQLite decision attribution and secondary funnel projection
+        # while preserving durable completion before a scanner gate returns.
+        self._funnel_queue: asyncio.Queue[
+            tuple[dict[str, Any], float, asyncio.Future[None]]
+        ] = asyncio.Queue(maxsize=4096)
         self._funnel_worker_task: asyncio.Task | None = None
+        self._funnel_batch_size = 32
+        # A slightly wider window groups short bursts from one symbol scan,
+        # reducing SQLite transaction frequency without meaningful gate delay.
+        self._funnel_batch_window_seconds = 0.025
         self._funnel_enqueued = 0
         self._funnel_persisted = 0
         self._funnel_errors = 0
+        self._decision_attribution_errors = 0
+        self._funnel_batch_count = 0
         self._funnel_queue_wait_ms: deque[float] = deque(maxlen=2048)
         self._funnel_processing_ms: deque[float] = deque(maxlen=2048)
+        self._decision_attribution_wait_ms: deque[float] = deque(maxlen=2048)
+        self._decision_ledger_processing_ms: deque[float] = deque(maxlen=2048)
+        self._funnel_store_processing_ms: deque[float] = deque(maxlen=2048)
+        self._funnel_batch_sizes: deque[int] = deque(maxlen=2048)
+        self._funnel_batch_processing_ms: deque[float] = deque(maxlen=2048)
+        # Terminal rejection attribution is secondary to scan completion. Keep
+        # a bounded set of background writes so SQLite contention cannot hold
+        # the symbol scanner's critical path; shutdown drains accepted writes.
+        self._terminal_rejection_tasks: set[asyncio.Task[None]] = set()
+        self._terminal_rejection_max_pending = 256
 
     def apply_tuning_settings(self, settings: TuningSettings) -> None:
         """Apply runtime-safe scanner budgets; universe changes require restart."""
@@ -753,10 +810,17 @@ class OpportunityScanner(AITOSModule):
     async def initialize(self, config: dict[str, Any]) -> None:
         if self._initialized:
             return
+        # Preload inline kernels off-loop: the first scan must not pay import
+        # costs while market-data streams and persistence consumers are live.
+        await asyncio.to_thread(warm_scanner_cpu_modules)
         self._rest_recovery = get_shared_rest_recovery_coordinator()
         await self._exchange.connect()
         await self._live_cache.initialize(direct_market_data=True)
         if self._financial_ml_bus is not None:
+            self._financial_ml_worker_task = asyncio.create_task(
+                self._run_financial_ml_batch_worker(),
+                name="scanner-financial-ml-batch-writer",
+            )
             self._financial_ml_subscription = await self._financial_ml_bus.subscribe(
                 MarketEventType.TRADE,
                 self._handle_financial_ml_market_event,
@@ -764,6 +828,7 @@ class OpportunityScanner(AITOSModule):
                 live_only=True,
                 recover_pending=True,
                 market_type="futures",
+                max_in_flight=FINANCIAL_ML_MAX_IN_FLIGHT,
             )
         self._funnel_worker_task = asyncio.create_task(
             self._run_funnel_persistence(),
@@ -846,20 +911,108 @@ class OpportunityScanner(AITOSModule):
             "batch_execution": self._scan_latency_summary(
                 self._scan_batch_latency_samples_ms
             ),
+            "stage_latency": {
+                stage: self._scan_latency_summary(samples)
+                for stage, samples in sorted(
+                    self._scan_stage_latency_samples_ms.items()
+                )
+            },
+            "stage_thread_cpu": {
+                stage: self._scan_latency_summary(samples)
+                for stage, samples in sorted(
+                    self._scan_stage_thread_cpu_samples_ms.items()
+                )
+            },
+            "last_symbol_diagnostics": list(self._scan_symbol_diagnostics),
             "feature_bundle_cache": {
                 "entries": len(self._feature_bundle_cache),
                 "hits": self._feature_bundle_cache_hits,
                 "misses": self._feature_bundle_cache_misses,
+                "scope": "stable_candle_features_only",
             },
+            # Effective CPU capacity, per-pool worker bounds and cgroup
+            # throttling, so scale decisions are observable from /health.
+            "cpu_allocation": cpu_allocation_snapshot(),
+            "cpu_execution": scanner_cpu_execution_snapshot(),
         }
+
+    def _expensive_health_snapshots(self) -> dict[str, Any]:
+        """Compute SQLite/aggregation-heavy health fields off the event loop."""
+        return {
+            "candidate_rotation": self._candidate_rotation.snapshot(),
+            # Full world-intelligence markout attribution parses up to 5,000
+            # JSON feature blobs. It is an observational report, not a health
+            # invariant; do not contend with the live markout reconciler here.
+            "candidate_outcomes": self._candidate_outcomes.snapshot(
+                include_world_intelligence_attribution=False
+            ),
+            "decision_outcome_ledger": self._decision_outcome_ledger.snapshot(),
+            "financial_ml": self._financial_ml.snapshot(),
+            "directional_funnel": self._directional_funnel.snapshot(),
+            "ranking_hysteresis": self._ranking_hysteresis.snapshot(),
+        }
+
+    async def _refresh_expensive_health_snapshots(self) -> dict[str, Any]:
+        """Refresh SQLite/aggregation diagnostics off the event loop (single-flight)."""
+        lock = getattr(self, "_expensive_health_cache_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._expensive_health_cache_lock = lock
+        async with lock:
+            value = await asyncio.to_thread(self._expensive_health_snapshots)
+            self._expensive_health_cache = (time.monotonic(), value)
+            return value
+
+    async def _cached_expensive_health_snapshots(self) -> dict[str, Any]:
+        # SQLite reads/aggregations and markout lineage joins can exceed the
+        # health server's 2s module-sample timeout once the ledger grows.
+        # Never block health_check on them: keep one bounded background refresh
+        # task and serve the last good snapshot until it completes. A slow
+        # diagnostic query must never falsely mark the scanner UNHEALTHY.
+        ttl = 15.0
+        now = time.monotonic()
+        cached = getattr(self, "_expensive_health_cache", None)
+        if cached is not None and now - cached[0] < ttl:
+            return cached[1]
+        task = getattr(self, "_expensive_health_refresh_task", None)
+        if task is None or task.done():
+            task = asyncio.create_task(
+                self._refresh_expensive_health_snapshots(),
+                name="aitos-scanner-health-diagnostics",
+            )
+            self._expensive_health_refresh_task = task
+        if cached is not None:
+            return cached[1]
+        try:
+            return await asyncio.wait_for(asyncio.shield(task), timeout=1.2)
+        except Exception:
+            return {}
 
     async def health_check(self) -> HealthStatus:
         now = datetime.now(timezone.utc)
+        expensive = await self._cached_expensive_health_snapshots()
         live_states = {
             symbol: state
             for symbol in self._symbols
             if (state := self._live_cache.snapshot(symbol)) is not None
         }
+        expected_live_book_symbols = set(
+            getattr(self, "_aitos_ranked_top2_symbols", ())
+        )
+        if self._reference_symbol and self._reference_symbol in self._symbol_set:
+            expected_live_book_symbols.add(self._reference_symbol)
+        observed_live_book_symbols = {
+            symbol
+            for symbol, state in live_states.items()
+            if state.order_book is not None
+        }
+        universe_context = getattr(self, "_aitos_universe_market_context", None)
+        universe_context_health = (
+            universe_context.health_snapshot()
+            if universe_context is not None
+            and callable(getattr(universe_context, "health_snapshot", None))
+            else {}
+        )
         return HealthStatus(
             module_id=self.module_id,
             status=(
@@ -870,11 +1023,60 @@ class OpportunityScanner(AITOSModule):
             details={
                 "last_candidate_count": self._last_candidate_count,
                 "last_candidate_symbols": list(self._last_candidate_symbols),
+                "ranked_top2_symbols": list(
+                    getattr(self, "_aitos_ranked_top2_symbols", ())
+                ),
                 "scan_runtime": self._scan_runtime_snapshot(),
                 "background_work": self.background_work_snapshot(),
                 "symbols_tracked": len(self._symbols),
+                "universe_snapshot_symbols": int(
+                    getattr(self, "_last_universe_snapshot_count", 0)
+                ),
+                "universe_ranked_symbols": int(
+                    getattr(self, "_last_universe_ranked_count", 0)
+                ),
+                "universe_market_context": universe_context_health,
+                "ranked_top50_symbols": list(
+                    getattr(self, "_last_universe_ranked_top50_symbols", ())
+                ),
+                "ranked_top25_symbols": list(
+                    getattr(self, "_last_universe_ranked_top25_symbols", ())
+                ),
+                "ranked_top10_symbols": list(
+                    getattr(self, "_last_universe_ranked_top10_symbols", ())
+                ),
+                "ranked_top10_scores": [
+                    {"symbol": symbol, "score": score}
+                    for symbol, score in getattr(
+                        self, "_aitos_last_universe_ranked_scores", ()
+                    )[:10]
+                ],
+                "ranked_top5_symbols": list(
+                    getattr(self, "_last_universe_ranked_top5_symbols", ())
+                ),
+                "market_reference_symbol": self._reference_symbol,
+                "deep_rotation": {
+                    "cursor": int(getattr(self, "_aitos_deep_rotation_cursor", 0)),
+                    "cycles": int(getattr(self, "_aitos_deep_rotation_cycles", 0)),
+                    "pool_size": len(
+                        getattr(self, "_aitos_deep_rotation_pool_symbols", ())
+                    ),
+                    "pool_symbols": list(
+                        getattr(self, "_aitos_deep_rotation_pool_symbols", ())
+                    ),
+                    "last_selected_symbols": list(
+                        getattr(self, "_aitos_deep_rotation_last_symbols", ())
+                    ),
+                    "last_selected_symbol": getattr(
+                        self, "_aitos_deep_rotation_last_symbol", None
+                    ),
+                },
+                "expected_live_book_symbols": sorted(expected_live_book_symbols),
                 "footprint_tick_sizes_loaded": len(self._footprint_tick_sizes),
-                "amt_symbols": len(self._amt_engines),
+                # AMT is computed in the CPU worker pool via
+                # compute_amt_footprint_features() and cached in
+                # _last_amt_context; _amt_engines is an unused legacy dict.
+                "amt_symbols": len(self._last_amt_context),
                 "live_state_symbols": len(live_states),
                 "live_state_symbols_by_symbol": list(live_states),
                 "live_trade_events_by_symbol": {
@@ -887,6 +1089,36 @@ class OpportunityScanner(AITOSModule):
                     for symbol, state in live_states.items()
                     if state.order_book is not None
                 ],
+                "fresh_live_book_symbols": [
+                    symbol
+                    for symbol, state in live_states.items()
+                    if state.order_book is not None
+                    and not getattr(state, "awaiting_book_recovery", False)
+                    and (
+                        now - (state.last_book_source_at or state.last_book_at)
+                    ).total_seconds()
+                    <= self._live_state_stale_seconds
+                ],
+                "stale_live_book_symbols": [
+                    symbol
+                    for symbol, state in live_states.items()
+                    if state.order_book is not None
+                    and (
+                        getattr(state, "awaiting_book_recovery", False)
+                        or (
+                            now - (state.last_book_source_at or state.last_book_at)
+                        ).total_seconds()
+                        > self._live_state_stale_seconds
+                    )
+                ],
+                "missing_live_book_symbols_count": len(
+                    expected_live_book_symbols - observed_live_book_symbols
+                ),
+                "book_sequence_gaps_by_symbol": {
+                    symbol: int(state.book_sequence_gaps)
+                    for symbol, state in live_states.items()
+                    if getattr(state, "book_sequence_gaps", 0)
+                },
                 "live_book_age_ms_by_symbol": {
                     symbol: round(
                         max(
@@ -923,16 +1155,33 @@ class OpportunityScanner(AITOSModule):
                     if (state := self._live_cache.snapshot(symbol)) is not None
                     and state.last_hawkes_timestamp is not None
                 },
-                "candidate_rotation": self._candidate_rotation.snapshot(),
-                "candidate_outcomes": self._candidate_outcomes.snapshot(),
-                "decision_outcome_ledger": self._decision_outcome_ledger.snapshot(),
-                "financial_ml": self._financial_ml.snapshot(),
-                "directional_funnel": self._directional_funnel.snapshot(),
-                "ranking_hysteresis": self._ranking_hysteresis.snapshot(),
+                "financial_ml_ingestion": {
+                    "queue_depth": self._financial_ml_queue.qsize(),
+                    "queue_capacity": self._financial_ml_queue.maxsize,
+                    "worker_alive": bool(
+                        self._financial_ml_worker_task
+                        and not self._financial_ml_worker_task.done()
+                    ),
+                    "batch_count": self._financial_ml_batch_count,
+                    "batch_size_recent": list(self._financial_ml_batch_sizes)[-32:],
+                    "batch_processing_ms_recent": list(
+                        self._financial_ml_batch_processing_ms
+                    )[-32:],
+                    "batch_queue_wait_ms_recent": list(
+                        self._financial_ml_batch_queue_wait_ms
+                    )[-32:],
+                    "events_processed": self._financial_ml_events_processed,
+                    "event_errors": self._financial_ml_event_errors,
+                },
+                **expensive,
             },
         )
 
     async def shutdown(self, grace_period_seconds: float = 30.0) -> None:
+        refresh_task = getattr(self, "_expensive_health_refresh_task", None)
+        if refresh_task is not None and not refresh_task.done():
+            refresh_task.cancel()
+            await asyncio.gather(refresh_task, return_exceptions=True)
         await self._live_cache.shutdown(grace_period_seconds=grace_period_seconds)
         financial_ml_subscription = self._financial_ml_subscription
         if financial_ml_subscription is not None:
@@ -971,6 +1220,24 @@ class OpportunityScanner(AITOSModule):
                         await asyncio.gather(consumer_task, return_exceptions=True)
             self._financial_ml_subscription = None
 
+        financial_ml_worker = self._financial_ml_worker_task
+        if financial_ml_worker is not None:
+            try:
+                await asyncio.wait_for(
+                    self._financial_ml_queue.join(),
+                    timeout=max(0.0, grace_period_seconds),
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "scanner financial-ML batch queue exceeded shutdown grace; "
+                    "waiting for accepted market events before closing SQLite",
+                    extra={"aitos_extra": self.background_work_snapshot()},
+                )
+                await self._financial_ml_queue.join()
+            financial_ml_worker.cancel()
+            await asyncio.gather(financial_ml_worker, return_exceptions=True)
+            self._financial_ml_worker_task = None
+
         funnel_task = self._funnel_worker_task
         if funnel_task is not None:
             try:
@@ -988,6 +1255,21 @@ class OpportunityScanner(AITOSModule):
             funnel_task.cancel()
             await asyncio.gather(funnel_task, return_exceptions=True)
             self._funnel_worker_task = None
+        terminal_rejection_tasks = tuple(
+            getattr(self, "_terminal_rejection_tasks", set())
+        )
+        if terminal_rejection_tasks:
+            done, pending = await asyncio.wait(
+                terminal_rejection_tasks,
+                timeout=max(0.0, float(grace_period_seconds)),
+            )
+            if pending:
+                logger.warning(
+                    "terminal rejection writes exceeded scanner shutdown grace; "
+                    "waiting for accepted attribution writes before closing SQLite",
+                    extra={"aitos_extra": {"pending": len(pending)}},
+                )
+                await asyncio.gather(*pending, return_exceptions=True)
         while self._reconcile_financial_ml_labels():
             pass
         self._candidate_outcomes.close()
@@ -1002,21 +1284,137 @@ class OpportunityScanner(AITOSModule):
     async def handle_event(self, event: Event) -> EventResponse | None:
         return None
 
-    def _process_live_trade_analytics(self, work_item: tuple[Any, ...]) -> None:
-        """Run secondary learning and rejected-candidate markouts off-loop."""
-        symbol, event, price, timestamp = work_item
-        self._financial_ml.ingest_market_event(symbol, event)
-        self._financial_ml.observe_price(symbol, price, timestamp)
+    def _process_live_trade_analytics_batch(
+        self, work_items: list[tuple[Any, ...]]
+    ) -> None:
+        """Persist a bounded batch of secondary research and markout updates."""
+        ordered = sorted(
+            work_items,
+            key=lambda item: (
+                str(item[0]).upper(),
+                getattr(item[1], "timestamp", ""),
+            ),
+        )
+        batch_ingest = getattr(self._financial_ml, "ingest_market_events", None)
+        if callable(batch_ingest):
+            batch_ingest(
+                [
+                    (symbol, event, price, timestamp)
+                    for symbol, event, price, timestamp in ordered
+                ]
+            )
+        else:
+            # Preserve compatibility with lightweight test doubles and older
+            # injected implementations; production uses the atomic batch API.
+            for symbol, event, price, timestamp in ordered:
+                self._financial_ml.ingest_market_event(symbol, event)
+                self._financial_ml.observe_price(symbol, price, timestamp)
+        for symbol, _event, price, timestamp in ordered:
+            self._candidate_outcomes.update_price(symbol, price, timestamp)
+
+        # Reconciliation scans the SQLite decision ledger and is idempotent.
+        # Run once per durable batch rather than once per trade tick.
+        gate = getattr(self, "_financial_ml_reconcile_gate", None)
+        if gate is None:
+            gate = threading.Lock()
+            self._financial_ml_reconcile_gate = gate
+            self._financial_ml_last_reconcile_at = 0.0
+        now = time.monotonic()
+        with gate:
+            if now - self._financial_ml_last_reconcile_at < 5.0:
+                return
+            self._financial_ml_last_reconcile_at = now
         self._reconcile_financial_ml_labels()
-        self._candidate_outcomes.update_price(symbol, price, timestamp)
         self._reconcile_candidate_markouts()
+        ledger = getattr(self, "_decision_outcome_ledger", None)
+        last_expire = getattr(self, "_last_gate_expiration_at", 0.0)
+        if ledger is not None and now - last_expire >= 300.0:
+            self._last_gate_expiration_at = now
+            expire = getattr(ledger, "expire_stale_gate_decisions", None)
+            if callable(expire):
+                expire()
+            expire_rejections = getattr(
+                ledger, "expire_stale_rejection_diagnostics", None
+            )
+            if callable(expire_rejections):
+                expire_rejections()
+
+    def _process_live_trade_analytics(self, work_item: tuple[Any, ...]) -> None:
+        """Compatibility wrapper for one-event callers and existing tests."""
+        self._process_live_trade_analytics_batch([work_item])
+
+    async def _run_financial_ml_batch_worker(self) -> None:
+        """Commit several trade observations in one FULL-synchronous SQLite transaction."""
+        while True:
+            first = await self._financial_ml_queue.get()
+            batch = [first]
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + self._financial_ml_batch_wait_seconds
+            while len(batch) < self._financial_ml_batch_max_size:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    break
+                try:
+                    item = await asyncio.wait_for(
+                        self._financial_ml_queue.get(), timeout=remaining
+                    )
+                except asyncio.TimeoutError:
+                    break
+                batch.append(item)
+
+            started = time.perf_counter()
+            try:
+                worker = asyncio.create_task(
+                    asyncio.to_thread(
+                        self._process_live_trade_analytics_batch,
+                        [item[0] for item in batch],
+                    )
+                )
+                try:
+                    await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    await worker
+                    raise
+                for _work_item, future, _enqueued_at in batch:
+                    if not future.done():
+                        future.set_result(None)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                for _work_item, future, _enqueued_at in batch:
+                    if not future.done():
+                        future.set_exception(exc)
+                logger.exception(
+                    "financial-ML trade batch persistence failed",
+                    extra={
+                        "aitos_extra": {
+                            "batch_size": len(batch),
+                            "error_type": type(exc).__name__,
+                        }
+                    },
+                )
+            finally:
+                self._financial_ml_batch_count += 1
+                self._financial_ml_batch_sizes.append(len(batch))
+                self._financial_ml_batch_processing_ms.append(
+                    (time.perf_counter() - started) * 1000.0
+                )
+                self._financial_ml_batch_queue_wait_ms.append(
+                    max(
+                        0.0,
+                        (time.monotonic() - min(item[2] for item in batch)) * 1000.0,
+                    )
+                )
+                for _work_item, _future, _enqueued_at in batch:
+                    self._financial_ml_queue.task_done()
 
     async def _handle_financial_ml_market_event(self, event: Any) -> None:
         """Persist research features from the durable trade stream before ACK."""
+        symbol = event.symbol.upper()
         if (
             event.market_type.lower() == "spot"
             or event.source != MarketSource.WEBSOCKET
-            or event.symbol.upper() not in self._symbol_set
+            or symbol not in self._symbol_set
         ):
             return
         payload = dict(event.payload)
@@ -1033,18 +1431,43 @@ class OpportunityScanner(AITOSModule):
             price=float(trade.price),
             volume=quantity,
             signed_volume=signed_volume,
-            event_id=str(event.event_id or f"{trade.symbol.upper()}:{trade.trade_id}"),
+            event_id=str(event.event_id or f"{symbol}:{trade.trade_id}"),
         )
-        work_item = (trade.symbol, research_event, float(trade.price), event.event_time)
-        worker = asyncio.create_task(
-            asyncio.to_thread(self._process_live_trade_analytics, work_item)
-        )
+        work_item = (symbol, research_event, float(trade.price), event.event_time)
+        worker_task = getattr(self, "_financial_ml_worker_task", None)
+        queue = getattr(self, "_financial_ml_queue", None)
+        symbol_lock = self._financial_ml_symbol_locks.setdefault(symbol, asyncio.Lock())
+
+        if queue is None or worker_task is None:
+            # Compatibility path for pre-initialize callers and isolated tests.
+            # The production path starts the batch worker before subscribing.
+            try:
+                async with symbol_lock:
+                    worker = asyncio.create_task(
+                        asyncio.to_thread(self._process_live_trade_analytics, work_item)
+                    )
+                    try:
+                        await asyncio.shield(worker)
+                    except asyncio.CancelledError:
+                        await worker
+                        raise
+            except Exception:
+                self._financial_ml_event_errors += 1
+                raise
+            self._financial_ml_events_processed += 1
+            return
+        if worker_task.done():
+            raise RuntimeError("financial-ML batch worker is not running")
+
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        async with symbol_lock:
+            await queue.put((work_item, future, time.monotonic()))
         try:
-            # Shield the thread operation so cancellation leaves the Redis
-            # entry pending only after the SQLite operation has actually ended.
-            await asyncio.shield(worker)
+            # The Redis entry is ACKed only after the batch's durable SQLite
+            # transaction and candidate markout updates have completed.
+            await asyncio.shield(future)
         except asyncio.CancelledError:
-            await worker
+            await future
             raise
         except Exception:
             self._financial_ml_event_errors += 1
@@ -1091,7 +1514,7 @@ class OpportunityScanner(AITOSModule):
                 )
 
     def _persist_decision_attribution(self, event: dict[str, Any]) -> None:
-        """Write the authoritative decision ledger record before the scan returns."""
+        """Write one durable decision ledger record for pre-worker fallback."""
         if not event.get("symbol") or not event.get("stage"):
             return
         details = dict(event.get("details") or {})
@@ -1119,68 +1542,185 @@ class OpportunityScanner(AITOSModule):
             candidate_id=str(candidate_id) if candidate_id else None,
         )
 
+    def _persist_decision_attributions(self, events: list[dict[str, Any]]) -> None:
+        """Append a group of gate decisions in one durable SQLite transaction."""
+        decisions = []
+        for event in events:
+            if not event.get("symbol") or not event.get("stage"):
+                continue
+            details = dict(event.get("details") or {})
+            trace_id = str(details.get("trace_id") or "")
+            candidate_id = details.get("candidate_id")
+            attribution_id = str(
+                candidate_id or trace_id or f"scan:{event['symbol']}:{time.time_ns()}"
+            )
+            decisions.append(
+                {
+                    "decision_id": (
+                        f"{attribution_id}:{event.get('symbol')}:"
+                        f"{event.get('side', 'UNKNOWN')}:{event['stage']}:"
+                        f"{time.time_ns()}"
+                    ),
+                    "entity_id": attribution_id,
+                    "symbol": str(event["symbol"]),
+                    "side": str(event.get("side") or "UNKNOWN"),
+                    "decision_type": "GATE",
+                    "accepted": bool(event.get("accepted", False)),
+                    "reason": str(event.get("reason") or event["stage"]),
+                    "payload": {
+                        "stage": str(event["stage"]),
+                        "details": details,
+                        "candidate_id": candidate_id,
+                    },
+                    "candidate_id": str(candidate_id) if candidate_id else None,
+                }
+            )
+        if decisions:
+            self._decision_outcome_ledger.record_decisions(decisions)
+
     def _persist_funnel_event(self, event: dict[str, Any]) -> None:
-        """Persist optional directional diagnostics outside the decision path."""
-        self._directional_funnel.record(**event)
+        """Persist one optional directional diagnostic for pre-worker fallback."""
+        self._persist_funnel_events([event])
+
+    def _persist_funnel_events(self, events: list[dict[str, Any]]) -> None:
+        """Append optional directional diagnostics in one bounded transaction."""
+        record_many = getattr(self._directional_funnel, "record_many", None)
+        if callable(record_many):
+            record_many(events)
+            return
+        for event in events:
+            self._directional_funnel.record(**event)
 
     async def _run_funnel_persistence(self) -> None:
-        """Serialize SQLite diagnostics away from scanner decision execution."""
+        """Batch durable decision attribution and secondary funnel SQLite writes."""
         while True:
-            event, enqueued_at = await self._funnel_queue.get()
-            loop = asyncio.get_running_loop()
-            started = time.perf_counter()
-            self._funnel_queue_wait_ms.append(
-                max(0.0, loop.time() - enqueued_at) * 1000.0
-            )
+            first = await self._funnel_queue.get()
+            batch = [first]
             try:
-                await asyncio.to_thread(self._persist_funnel_event, event)
-                self._funnel_persisted += 1
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + self._funnel_batch_window_seconds
+                while len(batch) < self._funnel_batch_size:
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        break
+                    try:
+                        item = await asyncio.wait_for(
+                            self._funnel_queue.get(), timeout=remaining
+                        )
+                    except asyncio.TimeoutError:
+                        break
+                    batch.append(item)
+
+                events = [item[0] for item in batch]
+                for _, enqueued_at, _ in batch:
+                    self._funnel_queue_wait_ms.append(
+                        max(0.0, loop.time() - enqueued_at) * 1000.0
+                    )
+
+                batch_started = time.perf_counter()
+                ledger_started = time.perf_counter()
+                funnel_started = time.perf_counter()
+                # These stores are independent SQLite databases. Run their
+                # blocking writes concurrently, but release scanner callers as
+                # soon as the authoritative decision journal has completed.
+                ledger_task = asyncio.create_task(
+                    asyncio.to_thread(self._persist_decision_attributions, events)
+                )
+                funnel_task = asyncio.create_task(
+                    asyncio.to_thread(self._persist_funnel_events, events)
+                )
+                try:
+                    await ledger_task
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    self._decision_attribution_errors += len(events)
+                    logger.exception(
+                        "scanner decision attribution batch persistence failed",
+                        extra={
+                            "aitos_extra": {
+                                "batch_size": len(events),
+                                "queue_depth": self._funnel_queue.qsize(),
+                                "error_count": self._decision_attribution_errors,
+                            }
+                        },
+                    )
+                finally:
+                    ledger_ms = max(0.0, time.perf_counter() - ledger_started) * 1000.0
+                    self._decision_ledger_processing_ms.append(ledger_ms)
+
+                # The decision journal is the durable audit record. Its
+                # completion, not the secondary funnel projection, releases
+                # the scanner gate. The projection continues concurrently.
+                for _, _, future in batch:
+                    if not future.done():
+                        future.set_result(None)
+
+                try:
+                    await funnel_task
+                    self._funnel_persisted += len(events)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    self._funnel_errors += len(events)
+                    logger.exception(
+                        "scanner funnel batch persistence failed",
+                        extra={
+                            "aitos_extra": {
+                                "batch_size": len(events),
+                                "queue_depth": self._funnel_queue.qsize(),
+                                "error_count": self._funnel_errors,
+                            }
+                        },
+                    )
+                finally:
+                    funnel_ms = max(0.0, time.perf_counter() - funnel_started) * 1000.0
+                    self._funnel_store_processing_ms.append(funnel_ms)
+                    self._funnel_processing_ms.append(funnel_ms / max(1, len(events)))
+                    batch_ms = max(0.0, time.perf_counter() - batch_started) * 1000.0
+                    self._funnel_batch_processing_ms.append(batch_ms)
+                    self._funnel_batch_sizes.append(len(events))
+                    self._funnel_batch_count += 1
+
             except asyncio.CancelledError:
+                for _, _, future in batch:
+                    if not future.done():
+                        future.set_exception(
+                            RuntimeError("scanner funnel persistence worker stopped")
+                        )
                 raise
-            except Exception:
-                self._funnel_errors += 1
-                logger.exception(
-                    "scanner funnel/decision attribution persistence failed",
-                    extra={
-                        "aitos_extra": {
-                            "symbol": event.get("symbol"),
-                            "stage": event.get("stage"),
-                            "queue_depth": self._funnel_queue.qsize(),
-                            "error_count": self._funnel_errors,
-                        }
-                    },
-                )
             finally:
-                self._funnel_processing_ms.append(
-                    max(0.0, time.perf_counter() - started) * 1000.0
-                )
-                self._funnel_queue.task_done()
+                for _ in batch:
+                    self._funnel_queue.task_done()
+
+    async def _record_funnel_many(self, events: list[dict[str, Any]]) -> None:
+        """Enqueue related gate decisions together so the durable ledger batches them."""
+        if not events:
+            return
+        await asyncio.gather(*(self._record_funnel(**dict(event)) for event in events))
 
     async def _record_funnel(self, **event: Any) -> None:
-        """Queue secondary diagnostics without awaiting SQLite in the scan path."""
+        """Queue batched diagnostics and await durable decision-ledger completion."""
         trace_id = _ACTIVE_SCAN_TRACE_ID.get()
         if trace_id:
             details = dict(event.get("details") or {})
             details.setdefault("trace_id", trace_id)
             event["details"] = details
-        # The decision-outcome ledger is authoritative and remains durable
-        # before this method returns. Only the optional funnel projection is
-        # moved to the asynchronous diagnostics worker.
-        try:
-            await asyncio.to_thread(self._persist_decision_attribution, event)
-        except Exception:
-            logger.exception(
-                "scanner decision attribution persistence failed",
-                extra={
-                    "aitos_extra": {
-                        "symbol": event.get("symbol"),
-                        "stage": event.get("stage"),
-                    }
-                },
-            )
         worker = getattr(self, "_funnel_worker_task", None)
         queue = getattr(self, "_funnel_queue", None)
-        if worker is None or queue is None:
+        if worker is None or worker.done() or queue is None:
+            try:
+                await asyncio.to_thread(self._persist_decision_attribution, event)
+            except Exception:
+                logger.exception(
+                    "scanner decision attribution persistence failed",
+                    extra={
+                        "aitos_extra": {
+                            "symbol": event.get("symbol"),
+                            "stage": event.get("stage"),
+                        }
+                    },
+                )
             try:
                 await asyncio.to_thread(self._persist_funnel_event, event)
             except Exception:
@@ -1194,8 +1734,18 @@ class OpportunityScanner(AITOSModule):
                     },
                 )
             return
-        await queue.put((dict(event), asyncio.get_running_loop().time()))
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[None] = loop.create_future()
+        wait_started = time.perf_counter()
+        await queue.put((dict(event), loop.time(), future))
         self._funnel_enqueued += 1
+        try:
+            await future
+        finally:
+            self._decision_attribution_wait_ms.append(
+                max(0.0, time.perf_counter() - wait_started) * 1000.0
+            )
 
     def background_work_snapshot(self) -> dict[str, Any]:
         """Expose durable research-consumer state and diagnostic queue pressure."""
@@ -1204,6 +1754,11 @@ class OpportunityScanner(AITOSModule):
             "financial_ml_consumer": {
                 "active": bool(consumer_task is not None and not consumer_task.done()),
                 "group": FINANCIAL_ML_CONSUMER_GROUP,
+                "max_in_flight": FINANCIAL_ML_MAX_IN_FLIGHT,
+                "symbol_lock_count": len(self._financial_ml_symbol_locks),
+                "active_symbol_locks": sum(
+                    lock.locked() for lock in self._financial_ml_symbol_locks.values()
+                ),
                 "events_processed": self._financial_ml_events_processed,
                 "errors": self._financial_ml_event_errors,
                 "delivery": "redis_stream_at_least_once_ack_after_sqlite_commit",
@@ -1224,7 +1779,22 @@ class OpportunityScanner(AITOSModule):
                 "enqueued": self._funnel_enqueued,
                 "persisted": self._funnel_persisted,
                 "errors": self._funnel_errors,
+                "decision_attribution_errors": self._decision_attribution_errors,
+                "batch_count": self._funnel_batch_count,
+                "batch_size": self._scan_latency_summary(self._funnel_batch_sizes),
                 "queue_wait": self._scan_latency_summary(self._funnel_queue_wait_ms),
+                "decision_attribution_wait": self._scan_latency_summary(
+                    self._decision_attribution_wait_ms
+                ),
+                "decision_ledger_processing": self._scan_latency_summary(
+                    self._decision_ledger_processing_ms
+                ),
+                "funnel_store_processing": self._scan_latency_summary(
+                    self._funnel_store_processing_ms
+                ),
+                "batch_processing": self._scan_latency_summary(
+                    self._funnel_batch_processing_ms
+                ),
                 "processing": self._scan_latency_summary(self._funnel_processing_ms),
             },
         }
@@ -1251,6 +1821,7 @@ class OpportunityScanner(AITOSModule):
         book_fresh = (
             book_source_at is not None
             and state.order_book is not None
+            and not getattr(state, "awaiting_book_recovery", False)
             and (now - book_source_at).total_seconds() <= self._live_state_stale_seconds
         )
         return (
@@ -1419,7 +1990,7 @@ class OpportunityScanner(AITOSModule):
         flow_features_override: Any | None,
         market_source: str,
     ) -> tuple[Any, ...]:
-        """Reuse deterministic features only for an identical live-state snapshot."""
+        """Reuse stable candle features without caching live order-flow state."""
         args = (
             klines,
             trades,
@@ -1436,9 +2007,9 @@ class OpportunityScanner(AITOSModule):
         if market_source != "websocket_live_state":
             return await run_scanner_cpu(compute_scanner_feature_bundle, *args)
 
-        # Content signatures make cache validity independent of scan cadence.
-        # The bounded scanner inputs are small compared with rebuilding AMT,
-        # footprint and order-flow features and serializing them to a process.
+        # Kline-derived indicators are unchanged while the candle snapshot is
+        # unchanged. Avoid rebuilding signatures for every live trade and book
+        # update: those inputs feed the dynamic calculations below, not this cache.
         candle_signature = tuple(
             (
                 candle.open_time,
@@ -1451,92 +2022,40 @@ class OpportunityScanner(AITOSModule):
             )
             for candle in klines
         )
-        trade_signature = tuple(
-            (
-                trade.trade_id,
-                trade.timestamp,
-                trade.price,
-                trade.quantity,
-                getattr(getattr(trade, "side", None), "value", None),
-                getattr(trade, "is_buyer_maker", None),
-            )
-            for trade in trades
-        )
-        book_signature = (
-            getattr(order_book, "last_update_id", None),
-            getattr(order_book, "timestamp", None),
-            tuple(getattr(order_book, "bids", ())),
-            tuple(getattr(order_book, "asks", ())),
-        )
-        flow_signature = (
-            None
-            if flow_features_override is None
-            else tuple(
-                getattr(flow_features_override, name, None)
-                for name in (
-                    "delta",
-                    "cvd",
-                    "buy_ratio",
-                    "aggression",
-                    "vwap",
-                    "bias_score",
-                )
-            )
-        )
-        key_components = (
-            candle_signature,
-            trade_signature,
-            book_signature,
-            flow_signature,
-            tick_size,
-            self._amt_value_area_pct,
-            self._amt_ib_minutes,
-            self._footprint_signal_engine.imbalance_threshold,
-            self._footprint_signal_engine.min_level_volume,
-        )
         lock = self._feature_bundle_locks.setdefault(symbol, asyncio.Lock())
         async with lock:
-            # The previous session profile is a real AMT input. Read it only
-            # after acquiring the symbol lock and include its immutable content
-            # in the cache identity, otherwise an unchanged feed snapshot could
-            # reuse a bundle computed against an older value-area profile.
             previous_profile = self._last_amt_profile.get(symbol)
-            previous_profile_signature = (
-                None
-                if previous_profile is None
-                else (
-                    previous_profile.bins,
-                    previous_profile.poc,
-                    previous_profile.vah,
-                    previous_profile.val,
-                    previous_profile.high,
-                    previous_profile.low,
-                    previous_profile.total_volume,
-                    previous_profile.value_area_volume,
-                    previous_profile.value_area_pct,
-                )
-            )
-            key = (*key_components, previous_profile_signature)
             cached = self._feature_bundle_cache.get(symbol)
-            if cached is not None and cached[0] == key:
-                self._feature_bundle_cache_hits += 1
-                return cached[1]
-            args = (
-                klines,
-                trades,
-                max(100, self._trade_lookback),
-                order_book,
-                previous_profile,
-                tick_size,
-                self._amt_value_area_pct,
-                self._amt_ib_minutes,
-                self._footprint_signal_engine.imbalance_threshold,
-                self._footprint_signal_engine.min_level_volume,
-                flow_features_override,
+            candle_override = (
+                cached[1]
+                if cached is not None and cached[0] == candle_signature
+                else None
             )
-            result = await run_scanner_cpu(compute_scanner_feature_bundle, *args)
-            self._feature_bundle_cache[symbol] = (key, result)
-            self._feature_bundle_cache_misses += 1
+            result = await run_scanner_cpu(
+                compute_scanner_feature_bundle,
+                *args[:4],
+                previous_profile,
+                *args[5:],
+                None,
+                candle_override,
+            )
+            if candle_override is None:
+                # Bundle layout: ATR, volatility, regime, structure, flow,
+                # candle-CVD, AMT, footprint. Cache only the five candle values.
+                candle_features = (
+                    result[0],
+                    result[1],
+                    result[2],
+                    result[3],
+                    result[5],
+                )
+                self._feature_bundle_cache[symbol] = (
+                    candle_signature,
+                    candle_features,
+                )
+                self._feature_bundle_cache_misses += 1
+            else:
+                self._feature_bundle_cache_hits += 1
             return result
 
     async def _scan_symbol_impl(
@@ -1555,14 +2074,37 @@ class OpportunityScanner(AITOSModule):
             )
             return tuple(candles)
 
-        klines = list(
-            await _timed_scanner_context(
+        # Completed candles, funding and open interest are independent REST
+        # context. Fetch them concurrently instead of serializing ~250ms of
+        # network latency per call; per-symbol TTL caches still coalesce misses
+        # and keep each snapshot deterministic for this symbol.
+        context_timeout = min(
+            2.5, max(0.5, float(self._tuning.analysis.timeout_seconds) * 0.5)
+        )
+        klines_raw, funding, oi_current = await asyncio.gather(
+            _timed_scanner_context(
                 "scanner_kline_context",
                 symbol,
                 self._klines_cache,
                 fetch_completed_candle_context,
-            )
+                timeout_seconds=context_timeout,
+            ),
+            _timed_scanner_context(
+                "scanner_funding_context",
+                symbol,
+                self._funding_cache,
+                lambda: self._exchange.fetch_funding_rate(symbol),
+                timeout_seconds=context_timeout,
+            ),
+            _timed_scanner_context(
+                "scanner_open_interest_context",
+                symbol,
+                self._open_interest_cache,
+                lambda: self._exchange.fetch_open_interest(symbol),
+                timeout_seconds=context_timeout,
+            ),
         )
+        klines = list(klines_raw)
         # REST may return the currently-forming candle. Structural signals
         # must be evaluated only on completed bars, irrespective of source.
         klines = [k for k in klines if getattr(k, "is_closed", True)]
@@ -1771,25 +2313,9 @@ class OpportunityScanner(AITOSModule):
         market_snapshot_version = (
             live_snapshot_version if market_source == "websocket_live_state" else None
         )
-        # Per-symbol TTL caches coalesce concurrent scans and remove repeated REST I/O.
-        funding, oi_current = await asyncio.gather(
-            _timed_scanner_context(
-                "scanner_funding_context",
-                symbol,
-                self._funding_cache,
-                lambda: self._exchange.fetch_funding_rate(symbol),
-            ),
-            _timed_scanner_context(
-                "scanner_open_interest_context",
-                symbol,
-                self._open_interest_cache,
-                lambda: self._exchange.fetch_open_interest(symbol),
-            ),
-        )
         oi_previous = self._last_oi.get(symbol)
         tick_size = self._footprint_tick_size(symbol)
         feature_started = time.perf_counter()
-        _set_active_scan_stage("scanner_cpu_feature_bundle")
         (
             atr,
             vol_percentile,
@@ -1799,20 +2325,28 @@ class OpportunityScanner(AITOSModule):
             candle_cvd,
             amt_context,
             footprint_signals,
-        ) = await self._compute_feature_bundle(
+        ) = await _timed_scanner_await(
+            "scanner_cpu_feature_bundle",
             symbol,
-            klines,
-            trades,
-            order_book,
-            tick_size,
-            (live_order_flow_features if live_trade_fresh and live_trades else None),
-            market_source,
+            self._compute_feature_bundle(
+                symbol,
+                klines,
+                trades,
+                order_book,
+                tick_size,
+                (
+                    live_order_flow_features
+                    if live_trade_fresh and live_trades
+                    else None
+                ),
+                market_source,
+            ),
         )
         if amt_context is not None:
             self._last_amt_profile[symbol] = amt_context.profile
             self._last_amt_context[symbol] = amt_context
         logger.debug(
-            "scanner feature bundle computed in one isolated worker round-trip",
+            "scanner feature bundle computed using adaptive CPU execution",
             extra={
                 "aitos_extra": {
                     "symbol": symbol,
@@ -1820,7 +2354,7 @@ class OpportunityScanner(AITOSModule):
                     "latency_ms": round(
                         (time.perf_counter() - feature_started) * 1000.0, 3
                     ),
-                    "worker": "process_pool",
+                    "worker": "adaptive_inline_or_process_pool",
                     "amt_footprint_included": amt_context is not None,
                 }
             },
@@ -1903,33 +2437,41 @@ class OpportunityScanner(AITOSModule):
             )
         )
         try:
+            funnel_events = []
             for side_key in ("long", "short"):
                 side_diagnostic = directional_funnel[side_key]
-                await self._record_funnel(
-                    symbol=symbol,
-                    side=side_key,
-                    stage="directional_gate",
-                    accepted=side_diagnostic["accepted_by_diagnostic"],
-                    reason=(
-                        "accepted"
-                        if side_diagnostic["accepted_by_diagnostic"]
-                        else ",".join(side_diagnostic["rejection_reasons"])
-                    ),
-                    details={
-                        "structure_direction": structure_direction,
-                        "structure_bias": market_structure.bias,
-                        "structure_event": market_structure.event,
-                        "cvd_score": round(flow_score, 4),
-                    },
+                funnel_events.append(
+                    {
+                        "symbol": symbol,
+                        "side": side_key,
+                        "stage": "directional_gate",
+                        "accepted": side_diagnostic["accepted_by_diagnostic"],
+                        "reason": (
+                            "accepted"
+                            if side_diagnostic["accepted_by_diagnostic"]
+                            else ",".join(side_diagnostic["rejection_reasons"])
+                        ),
+                        "details": {
+                            "structure_direction": structure_direction,
+                            "structure_bias": market_structure.bias,
+                            "structure_event": market_structure.event,
+                            "cvd_score": round(flow_score, 4),
+                        },
+                    }
                 )
-            await self._record_funnel(
-                symbol=symbol,
-                side=direction.value if direction else "UNKNOWN",
-                stage="direction_selection",
-                accepted=direction is not None,
-                reason="selected" if direction is not None else "no_directional_setup",
-                details={"cvd_score": round(flow_score, 4)},
+            funnel_events.append(
+                {
+                    "symbol": symbol,
+                    "side": direction.value if direction else "UNKNOWN",
+                    "stage": "direction_selection",
+                    "accepted": direction is not None,
+                    "reason": (
+                        "selected" if direction is not None else "no_directional_setup"
+                    ),
+                    "details": {"cvd_score": round(flow_score, 4)},
+                }
             )
+            await self._record_funnel_many(funnel_events)
         except Exception:
             logger.exception(
                 "could not persist directional funnel event",
@@ -1970,17 +2512,21 @@ class OpportunityScanner(AITOSModule):
                     lookback=self._tuning.scanner.htf_lookback,
                     freshness_grace_seconds=self._tuning.scanner.htf_freshness_grace_seconds,
                 )
-                mtf_result = await mtf.analyze(
-                    self._exchange,
+                mtf_result = await _timed_scanner_await(
+                    "scanner_multi_timeframe_analysis",
                     symbol,
-                    direction,
-                    klines,
-                    flow_score=flow_score,
-                    structure_bias=market_structure.bias,
-                    allow_neutral=self._tuning.scanner.htf_allow_neutral,
-                    neutral_min_score=self._tuning.scanner.htf_neutral_min_ltf_score,
-                    countertrend_min_score=self._tuning.scanner.htf_countertrend_min_ltf_score,
-                    alignment_balance_threshold=self._tuning.scanner.htf_alignment_balance_threshold,
+                    mtf.analyze(
+                        self._exchange,
+                        symbol,
+                        direction,
+                        klines,
+                        flow_score=flow_score,
+                        structure_bias=market_structure.bias,
+                        allow_neutral=self._tuning.scanner.htf_allow_neutral,
+                        neutral_min_score=self._tuning.scanner.htf_neutral_min_ltf_score,
+                        countertrend_min_score=self._tuning.scanner.htf_countertrend_min_ltf_score,
+                        alignment_balance_threshold=self._tuning.scanner.htf_alignment_balance_threshold,
+                    ),
                 )
                 amd_mtf_candles = {
                     snapshot.timeframe: tuple(snapshot.candles)
@@ -2006,7 +2552,7 @@ class OpportunityScanner(AITOSModule):
                         reason="mtf_rejected",
                         details={"mtf_reason": mtf_result.decision.reason},
                     )
-                    self._record_terminal_scan_rejection(
+                    await self._record_terminal_scan_rejection(
                         symbol=symbol,
                         direction=direction,
                         entry_price=float(klines[-1].close),
@@ -2052,7 +2598,7 @@ class OpportunityScanner(AITOSModule):
                     accepted=False,
                     reason="mtf_analysis_error",
                 )
-                self._record_terminal_scan_rejection(
+                await self._record_terminal_scan_rejection(
                     symbol=symbol,
                     direction=direction,
                     entry_price=float(klines[-1].close),
@@ -2082,7 +2628,19 @@ class OpportunityScanner(AITOSModule):
             if live_state is not None and market_source == "websocket_live_state"
             else []
         )
-        depth_analysis = depth_event_flow_analysis(depth_events)
+        liquidity_bundle = await _timed_scanner_await(
+            "scanner_depth_and_liquidity_analysis",
+            symbol,
+            run_scanner_cpu(
+                compute_scanner_liquidity_bundle,
+                depth_events,
+                order_book,
+                trades,
+                direction.value if direction is not None else None,
+                int(time.time() * 1000),
+            ),
+        )
+        depth_analysis = liquidity_bundle["depth_analysis"]
         ofi_score = (
             depth_analysis["ofi_score"] if depth_analysis["ofi_available"] else 5.0
         )
@@ -2091,9 +2649,7 @@ class OpportunityScanner(AITOSModule):
             if direction == TradeSide.LONG
             else 10.0 - ofi_score if direction == TradeSide.SHORT else 5.0
         )
-        if direction is not None and adverse_flow_without_progress(
-            trades, direction.value
-        ):
+        if direction is not None and liquidity_bundle["adverse_flow_without_progress"]:
             await self._record_funnel(
                 symbol=symbol,
                 side=direction.value,
@@ -2131,12 +2687,12 @@ class OpportunityScanner(AITOSModule):
                 details={"market_source": market_source},
             )
 
-        liquidity_quality = liquidity_quality_score(order_book)
-        depth_imbalance = depth_imbalance_score(order_book)
-        liquidity_wall = liquidity_wall_score(order_book)
-        sweep_potential = sweep_potential_score(order_book)
-        absorption = absorption_proxy_score(order_book, trades)
-        liquidity_score = liquidity_intelligence_score(order_book, trades)
+        liquidity_quality = liquidity_bundle["liquidity_quality"]
+        depth_imbalance = liquidity_bundle["depth_imbalance"]
+        liquidity_wall = liquidity_bundle["liquidity_wall"]
+        sweep_potential = liquidity_bundle["sweep_potential"]
+        absorption = liquidity_bundle["absorption"]
+        liquidity_score = liquidity_bundle["liquidity_score"]
         orderflow_delta = flow_features.delta if flow_features else 0.0
         orderflow_cvd = flow_features.cvd if flow_features else 0.0
         orderflow_buy_ratio = flow_features.buy_ratio if flow_features else 0.5
@@ -3246,7 +3802,7 @@ class OpportunityScanner(AITOSModule):
     def target_opportunities(self) -> int:
         return self._top_n
 
-    def _record_terminal_scan_rejection(
+    async def _record_terminal_scan_rejection(
         self,
         *,
         symbol: str,
@@ -3279,29 +3835,73 @@ class OpportunityScanner(AITOSModule):
             trace_id=_ACTIVE_SCAN_TRACE_ID.get() or None,
             market_snapshot_version=market_snapshot_version,
         )
-        self.record_candidate_rejection(candidate, reason)
+        # Rejection attribution touches several synchronous SQLite stores. It
+        # must not hold the symbol-analysis path open while those stores contend
+        # for locks. Retain and drain accepted background writes at shutdown.
+        pending = getattr(self, "_terminal_rejection_tasks", None)
+        if pending is None:
+            pending = set()
+            self._terminal_rejection_tasks = pending
+        maximum = max(1, int(getattr(self, "_terminal_rejection_max_pending", 256)))
+        if len(pending) >= maximum:
+            await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        task = asyncio.create_task(
+            asyncio.to_thread(self.record_candidate_rejection, candidate, reason),
+            name=f"scanner-terminal-rejection-{symbol.upper()}",
+        )
+        pending.add(task)
 
-    def record_candidate_rejection(self, candidate: ScanCandidate, reason: str) -> None:
+        def _finish_rejection_write(completed: asyncio.Task[None]) -> None:
+            pending.discard(completed)
+            try:
+                completed.result()
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                logger.exception(
+                    "terminal scanner rejection persistence failed",
+                    extra={"aitos_extra": {"symbol": symbol, "reason": reason}},
+                )
+
+        task.add_done_callback(_finish_rejection_write)
+
+    def record_candidate_rejection(
+        self,
+        candidate: ScanCandidate,
+        reason: str,
+        *,
+        diagnostics: dict[str, Any] | None = None,
+    ) -> None:
         self._financial_ml.reject_candidate(candidate.candidate_id, reason)
-        rejection_id = self._candidate_outcomes.record_rejection(candidate, reason)
+        if diagnostics is None:
+            rejection_id = self._candidate_outcomes.record_rejection(candidate, reason)
+        else:
+            rejection_id = self._candidate_outcomes.record_rejection(
+                candidate, reason, diagnostics=diagnostics
+            )
         attribution_id = candidate.candidate_id or rejection_id
         if rejection_id:
-            try:
-                self._decision_outcome_ledger.record_decision(
-                    f"{rejection_id}:REJECTION",
-                    entity_id=attribution_id,
-                    symbol=candidate.symbol,
-                    side=candidate.direction.value,
-                    decision_type="REJECTION",
-                    accepted=False,
-                    reason=reason,
-                    payload={
+            decision_records = [
+                {
+                    "decision_id": f"{rejection_id}:REJECTION",
+                    "entity_id": attribution_id,
+                    "symbol": candidate.symbol,
+                    "side": candidate.direction.value,
+                    "decision_type": "REJECTION",
+                    "accepted": False,
+                    "reason": reason,
+                    "payload": {
                         "rejection_id": rejection_id,
                         "trace_id": candidate.trace_id,
                         "composite_score": candidate.composite_score,
                         "regime": candidate.regime,
                         "candidate_id": candidate.candidate_id,
                         "market_snapshot_version": candidate.market_snapshot_version,
+                        **(
+                            {"gate_diagnostics": dict(diagnostics)}
+                            if diagnostics
+                            else {}
+                        ),
                         **(
                             {
                                 "world_intelligence_shadow": dict(
@@ -3312,30 +3912,41 @@ class OpportunityScanner(AITOSModule):
                             else {}
                         ),
                     },
-                    candidate_id=candidate.candidate_id,
-                )
-                # Keep the fixed-horizon rejection markout as a separate
-                # outcome entity from Financial-ML barrier labels. Both share
-                # candidate_id, but their labels have different horizons and
-                # must never overwrite one another.
-                self._decision_outcome_ledger.record_decision(
-                    f"{rejection_id}:MARKOUT:900",
-                    entity_id=f"{attribution_id}:MARKOUT:900",
-                    symbol=candidate.symbol,
-                    side=candidate.direction.value,
-                    decision_type="REJECTION",
-                    accepted=False,
-                    reason=reason,
-                    payload={
+                    "candidate_id": candidate.candidate_id,
+                },
+                {
+                    "decision_id": f"{rejection_id}:MARKOUT:900",
+                    "entity_id": f"{attribution_id}:MARKOUT:900",
+                    "symbol": candidate.symbol,
+                    "side": candidate.direction.value,
+                    "decision_type": "REJECTION",
+                    "accepted": False,
+                    "reason": reason,
+                    "payload": {
                         "rejection_id": rejection_id,
                         "candidate_id": candidate.candidate_id,
                         "trace_id": candidate.trace_id,
                         "label_horizon_seconds": 900,
                         "label_kind": "COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
                     },
-                    candidate_id=candidate.candidate_id,
-                    outcome_provenance="COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
+                    "candidate_id": candidate.candidate_id,
+                    "outcome_provenance": "COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
+                },
+            ]
+            try:
+                record_many = getattr(
+                    self._decision_outcome_ledger, "record_decisions", None
                 )
+                if callable(record_many):
+                    record_many(decision_records)
+                else:
+                    # Compatibility for injected legacy ledger adapters.
+                    for record in decision_records:
+                        decision = dict(record)
+                        decision_id = str(decision.pop("decision_id"))
+                        self._decision_outcome_ledger.record_decision(
+                            decision_id, **decision
+                        )
             except Exception:
                 logger.exception(
                     "candidate rejection attribution persistence failed",
@@ -3395,36 +4006,89 @@ class OpportunityScanner(AITOSModule):
     def _reconcile_candidate_markouts(self) -> int:
         """Resolve rejected-candidate decisions from the final 15-minute markout."""
         resolved = 0
-        for markout in self._candidate_outcomes.completed_markouts(horizon_seconds=900):
+        seen = getattr(self, "_reconciled_markout_ids", None)
+        if seen is None:
+            from collections import OrderedDict
+
+            seen = OrderedDict()
+            self._reconciled_markout_ids = seen
+        cursor = getattr(self, "_reconciled_markout_cursor", None)
+        for markout in self._candidate_outcomes.completed_markouts(
+            horizon_seconds=900, after_rowid=cursor
+        ):
+            cursor_id = markout.get("cursor_id")
             attribution_id = str(markout.get("attribution_id") or "")
             if not attribution_id:
+                if cursor_id is not None:
+                    self._reconciled_markout_cursor = int(cursor_id)
                 continue
             markout_entity_id = f"{attribution_id}:MARKOUT:900"
-            existing = self._decision_outcome_ledger.list_decisions(
-                entity_id=markout_entity_id
+            # completed_markouts() returns the full 900s window on every pass;
+            # re-querying the decision ledger for already-reconciled IDs
+            # dominated scanner worker CPU. Outcomes are durable, so a
+            # successfully handled ID never needs another ledger lookup.
+            if markout_entity_id in seen:
+                if cursor_id is not None:
+                    self._reconciled_markout_cursor = int(cursor_id)
+                continue
+            outcome_states = self._decision_outcome_ledger.entity_outcome_states(
+                (markout_entity_id, attribution_id)
             )
-            if any(row.get("outcome_value") is not None for row in existing):
+            _markout_total, markout_resolved = outcome_states.get(
+                markout_entity_id, (0, 0)
+            )
+            if markout_resolved > 0:
+                seen[markout_entity_id] = None
+                seen.move_to_end(markout_entity_id)
+                while len(seen) > 10_000:
+                    seen.popitem(last=False)
+                if cursor_id is not None:
+                    self._reconciled_markout_cursor = int(cursor_id)
                 continue
             observed_at = datetime.fromtimestamp(
                 float(markout["observed_at"]), tz=timezone.utc
             ).isoformat()
+            counterfactual_outcome = {
+                "counterfactual": True,
+                "provenance": "COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
+                "horizon_seconds": 900,
+                "markout_price": float(markout["price"]),
+                "mae_pct": float(markout["mae_pct"]),
+                "mfe_pct": float(markout["mfe_pct"]),
+                "rejection_reason": str(markout["reason"]),
+            }
+            counterfactual_value = float(markout["signed_return_pct"]) / 100.0
+            resolved_candidate_id = str(markout.get("candidate_id") or attribution_id)
             try:
                 resolved += self._decision_outcome_ledger.resolve_entity(
                     markout_entity_id,
-                    outcome_value=float(markout["signed_return_pct"]) / 100.0,
+                    outcome_value=counterfactual_value,
                     outcome_at=observed_at,
-                    outcome={
-                        "counterfactual": True,
-                        "provenance": "COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
-                        "horizon_seconds": 900,
-                        "markout_price": float(markout["price"]),
-                        "mae_pct": float(markout["mae_pct"]),
-                        "mfe_pct": float(markout["mfe_pct"]),
-                        "rejection_reason": str(markout["reason"]),
-                    },
-                    candidate_id=str(markout.get("candidate_id") or attribution_id),
+                    outcome=counterfactual_outcome,
+                    candidate_id=resolved_candidate_id,
                     outcome_provenance="COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
                 )
+                # Intermediate funnel GATE and REJECTION decisions share the
+                # candidate's entity_id. Apply the same 900s counterfactual
+                # markout so they are counterfactually evaluated rather than
+                # left permanently unresolved, but never overwrite an entity
+                # already resolved by a Financial-ML barrier label.
+                gate_total, gate_resolved = outcome_states.get(attribution_id, (0, 0))
+                if gate_total > 0 and gate_resolved == 0:
+                    self._decision_outcome_ledger.resolve_entity(
+                        attribution_id,
+                        outcome_value=counterfactual_value,
+                        outcome_at=observed_at,
+                        outcome=counterfactual_outcome,
+                        candidate_id=resolved_candidate_id,
+                        outcome_provenance="COUNTERFACTUAL_REJECTED_CANDIDATE_MARKOUT",
+                    )
+                seen[markout_entity_id] = None
+                seen.move_to_end(markout_entity_id)
+                while len(seen) > 10_000:
+                    seen.popitem(last=False)
+                if cursor_id is not None:
+                    self._reconciled_markout_cursor = int(cursor_id)
             except Exception:
                 logger.exception(
                     "rejected-candidate outcome reconciliation failed",
@@ -3536,6 +4200,7 @@ class OpportunityScanner(AITOSModule):
                             "stage": "scanner_start",
                             "stage_started_at": scan_started,
                             "last_completed_stage": None,
+                            "stage_durations_ms": {},
                         }
                         stage_token = _ACTIVE_SCAN_STAGE_CONTEXT.set(stage_context)
                         try:
@@ -3544,8 +4209,15 @@ class OpportunityScanner(AITOSModule):
                                 timeout=cfg.timeout_seconds,
                             )
                             self._scan_completed_count += 1
-                            self._scan_symbol_latency_samples_ms.append(
-                                (time.perf_counter() - scan_started) * 1000.0
+                            latency_ms = (time.perf_counter() - scan_started) * 1000.0
+                            self._scan_symbol_latency_samples_ms.append(latency_ms)
+                            self._scan_symbol_diagnostics.append(
+                                {
+                                    "symbol": symbol,
+                                    "status": "completed",
+                                    "latency_ms": round(latency_ms, 3),
+                                    "candidate": result is not None,
+                                }
                             )
                             return result
                         except Exception as exc:
@@ -3584,6 +4256,22 @@ class OpportunityScanner(AITOSModule):
                                     "last_completed_stage"
                                 ),
                             }
+                            self._scan_symbol_diagnostics.append(
+                                {
+                                    "symbol": symbol,
+                                    "status": (
+                                        "timeout" if is_timeout else "exception"
+                                    ),
+                                    "latency_ms": round(elapsed_ms, 3),
+                                    "timeout_stage": failure_details["timeout_stage"],
+                                    "timeout_stage_elapsed_ms": failure_details[
+                                        "timeout_stage_elapsed_ms"
+                                    ],
+                                    "last_completed_stage": failure_details[
+                                        "last_completed_stage"
+                                    ],
+                                }
+                            )
                             for rejected_side in ("LONG", "SHORT"):
                                 await self._record_funnel(
                                     symbol=symbol,
@@ -3608,6 +4296,56 @@ class OpportunityScanner(AITOSModule):
                             )
                             return None
                         finally:
+                            final_stage = stage_context.get("stage")
+                            final_stage_started_at = stage_context.get(
+                                "stage_started_at"
+                            )
+                            if final_stage and final_stage_started_at is not None:
+                                durations = stage_context.setdefault(
+                                    "stage_durations_ms", {}
+                                )
+                                durations[final_stage] = durations.get(
+                                    final_stage, 0.0
+                                ) + max(
+                                    0.0,
+                                    (
+                                        time.perf_counter()
+                                        - float(final_stage_started_at)
+                                    )
+                                    * 1000.0,
+                                )
+                            for stage_name, stage_latency_ms in stage_context.get(
+                                "stage_durations_ms", {}
+                            ).items():
+                                samples = (
+                                    self._scan_stage_latency_samples_ms.setdefault(
+                                        stage_name, deque(maxlen=256)
+                                    )
+                                )
+                                samples.append(max(0.0, float(stage_latency_ms)))
+                            final_thread_started = stage_context.get(
+                                "stage_thread_started_at"
+                            )
+                            if final_stage and final_thread_started is not None:
+                                thread_durations = stage_context.setdefault(
+                                    "stage_thread_cpu_ms", {}
+                                )
+                                thread_durations[final_stage] = thread_durations.get(
+                                    final_stage, 0.0
+                                ) + max(
+                                    0.0,
+                                    (time.thread_time() - float(final_thread_started))
+                                    * 1000.0,
+                                )
+                            for stage_name, cpu_latency_ms in stage_context.get(
+                                "stage_thread_cpu_ms", {}
+                            ).items():
+                                samples = (
+                                    self._scan_stage_thread_cpu_samples_ms.setdefault(
+                                        stage_name, deque(maxlen=256)
+                                    )
+                                )
+                                samples.append(max(0.0, float(cpu_latency_ms)))
                             _ACTIVE_SCAN_STAGE_CONTEXT.reset(stage_token)
 
                 gate = getattr(self, "_aitos_adaptive_concurrency_gate", None)
@@ -3692,57 +4430,71 @@ class OpportunityScanner(AITOSModule):
         # construction always installs the pipeline in __init__.
         financial_ml = getattr(self, "_financial_ml", None)
         scored: list[ScanCandidate] = []
-        for candidate in candidates:
-            if financial_ml is None:
-                scored.append(candidate)
-                continue
-            prediction = financial_ml.predict(
-                candidate.candidate_id, candidate.financial_ml_features
-            )
-            candidate = replace_candidate(
-                candidate,
-                meta_raw_probability=prediction.raw_probability,
-                meta_probability=prediction.calibrated_probability,
-                meta_accepted=(
-                    prediction.accepted
-                    if prediction.calibrated_probability is not None
-                    else None
-                ),
-                meta_reason=prediction.reason,
-            )
-            scored.append(candidate)
-            if prediction.calibrated_probability is not None:
-                await self._record_funnel(
-                    symbol=candidate.symbol,
-                    side=candidate.direction.value,
-                    stage="financial_ml_meta_gate",
-                    accepted=prediction.accepted,
-                    reason=prediction.reason,
-                    details={
-                        "candidate_id": candidate.candidate_id,
-                        "raw_probability": prediction.raw_probability,
-                        "calibrated_probability": prediction.calibrated_probability,
-                        "mode": prediction.mode,
-                        "enforced": financial_ml.should_block(prediction),
-                    },
+        predictions_by_id: dict[str, Any] = {}
+        if financial_ml is None:
+            scored.extend(candidates)
+        else:
+            prediction_inputs = [
+                (candidate.candidate_id, candidate.financial_ml_features)
+                for candidate in candidates
+            ]
+            predict_many = getattr(financial_ml, "predict_many", None)
+            if callable(predict_many):
+                predictions = await asyncio.to_thread(predict_many, prediction_inputs)
+            else:
+                predictions = []
+                for candidate in candidates:
+                    predictions.append(
+                        await asyncio.to_thread(
+                            financial_ml.predict,
+                            candidate.candidate_id,
+                            candidate.financial_ml_features,
+                        )
+                    )
+            if len(predictions) != len(candidates):
+                raise RuntimeError("financial-ML prediction batch length mismatch")
+            for candidate, prediction in zip(candidates, predictions):
+                predictions_by_id[candidate.candidate_id] = prediction
+                candidate = replace_candidate(
+                    candidate,
+                    meta_raw_probability=prediction.raw_probability,
+                    meta_probability=prediction.calibrated_probability,
+                    meta_accepted=(
+                        prediction.accepted
+                        if prediction.calibrated_probability is not None
+                        else None
+                    ),
+                    meta_reason=prediction.reason,
                 )
+                scored.append(candidate)
+                if prediction.calibrated_probability is not None:
+                    await self._record_funnel(
+                        symbol=candidate.symbol,
+                        side=candidate.direction.value,
+                        stage="financial_ml_meta_gate",
+                        accepted=prediction.accepted,
+                        reason=prediction.reason,
+                        details={
+                            "candidate_id": candidate.candidate_id,
+                            "raw_probability": prediction.raw_probability,
+                            "calibrated_probability": prediction.calibrated_probability,
+                            "mode": prediction.mode,
+                            "enforced": financial_ml.should_block(prediction),
+                        },
+                    )
         eligible = [
             candidate
             for candidate in scored
             if candidate.composite_score >= self._min_score_threshold
             and not (
                 financial_ml is not None
-                and financial_ml.enforce
-                and financial_ml.should_block(
-                    financial_ml.predict(
-                        candidate.candidate_id, candidate.financial_ml_features
-                    )
-                )
+                and getattr(financial_ml, "enforce", False)
+                and financial_ml.should_block(predictions_by_id[candidate.candidate_id])
             )
         ]
-        eligible_symbols = {candidate.symbol for candidate in eligible}
+        eligible_candidate_ids = {candidate.candidate_id for candidate in eligible}
         for candidate in scored:
-            accepted = candidate.symbol in eligible_symbols
+            accepted = candidate.candidate_id in eligible_candidate_ids
             await self._record_funnel(
                 symbol=candidate.symbol,
                 side=candidate.direction.value,
@@ -3755,7 +4507,7 @@ class OpportunityScanner(AITOSModule):
                         "financial_ml_meta_rejected"
                         if candidate.composite_score >= self._min_score_threshold
                         and financial_ml is not None
-                        and financial_ml.enforce
+                        and getattr(financial_ml, "enforce", False)
                         else "composite_score_below_threshold"
                     )
                 ),
@@ -3768,9 +4520,9 @@ class OpportunityScanner(AITOSModule):
                 },
             )
         ranked = self._ranking_hysteresis.rank(eligible, n)
-        ranked_symbols = {candidate.symbol for candidate in ranked}
+        ranked_candidate_ids = {candidate.candidate_id for candidate in ranked}
         for candidate in eligible:
-            accepted = candidate.symbol in ranked_symbols
+            accepted = candidate.candidate_id in ranked_candidate_ids
             if not accepted and financial_ml is not None:
                 await asyncio.to_thread(
                     financial_ml.reject_candidate,
@@ -3798,8 +4550,8 @@ class OpportunityScanner(AITOSModule):
         for candidate in scored:
             if (
                 financial_ml is not None
-                and candidate.symbol not in ranked_symbols
-                and candidate not in eligible
+                and candidate.candidate_id not in ranked_candidate_ids
+                and candidate.candidate_id not in eligible_candidate_ids
             ):
                 await asyncio.to_thread(
                     financial_ml.reject_candidate,

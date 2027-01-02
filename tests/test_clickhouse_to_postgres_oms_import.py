@@ -9,6 +9,7 @@ import pytest
 from scripts.import_clickhouse_state_to_postgres_oms import (
     _manifest_row,
     _scoped_payload_hash,
+    _select_clickhouse_source,
     run,
 )
 from scripts.migrate_scoped_clickhouse_state import (
@@ -16,6 +17,17 @@ from scripts.migrate_scoped_clickhouse_state import (
     RUNTIME_SOURCE,
     source_fingerprint,
 )
+
+
+def test_clickhouse_fixed_string_decodes_bytes_and_strips_padding():
+    from scripts.import_clickhouse_state_to_postgres_oms import (
+        _clickhouse_fixed_string,
+    )
+
+    value = "a" * 64
+    assert _clickhouse_fixed_string(value) == value
+    assert _clickhouse_fixed_string(value.encode("ascii")) == value
+    assert _clickhouse_fixed_string(value.encode("ascii") + bytes([0])) == value
 
 
 def test_runtime_manifest_preserves_raw_payload_and_identity():
@@ -300,12 +312,22 @@ def test_streaming_dry_run_reads_already_scope_keyed_cutover_tables(
                         (CLOSED_SOURCE + "_legacy_pre_scope_v1", "trade_id"),
                     ]
                 )
+            if "system.tables" in query:
+                return SimpleNamespace(
+                    result_rows=[
+                        (RUNTIME_SOURCE, "MergeTree"),
+                        (RUNTIME_SOURCE + "_legacy_pre_scope_v1", "MergeTree"),
+                        (CLOSED_SOURCE, "MergeTree"),
+                        (CLOSED_SOURCE + "_legacy_pre_scope_v1", "MergeTree"),
+                    ]
+                )
             if "SELECT count()" in query:
                 return SimpleNamespace(result_rows=[(1,)])
             raise AssertionError(f"unexpected ClickHouse query: {query}")
 
         @contextmanager
         def query_row_block_stream(self, query):
+            assert " FINAL" not in query
             if f"FROM {RUNTIME_SOURCE}" in query:
                 yield iter(
                     [
@@ -317,9 +339,11 @@ def test_streaming_dry_run_reads_already_scope_keyed_cutover_tables(
                                 "position_opened",
                                 runtime,
                                 runtime_stamp,
-                                runtime_fp,
+                                runtime_fp.encode("ascii"),
                                 0,
-                                _scoped_payload_hash(runtime_item["payload"], scope),
+                                _scoped_payload_hash(
+                                    runtime_item["payload"], scope
+                                ).encode("ascii"),
                             )
                         ]
                     ]
@@ -333,9 +357,11 @@ def test_streaming_dry_run_reads_already_scope_keyed_cutover_tables(
                                 "scoped-closed",
                                 closed,
                                 closed_stamp,
-                                closed_fp,
+                                closed_fp.encode("ascii"),
                                 0,
-                                _scoped_payload_hash(closed_item["payload"], scope),
+                                _scoped_payload_hash(
+                                    closed_item["payload"], scope
+                                ).encode("ascii"),
                             )
                         ]
                     ]
@@ -414,3 +440,138 @@ def test_unattributed_source_rows_are_quarantined_and_block_import(
     row = json.loads(quarantine.read_text(encoding="utf-8").strip())
     assert row["reason"].startswith("ValueError:")
     assert row["raw_payload"] == raw
+
+
+def test_scope_keyed_source_uses_and_verifies_import_backup():
+    fields = (
+        "account_scope",
+        "trade_id",
+        "symbol",
+        "state",
+        "legacy_payload_json",
+        "updated_at",
+        "source_fingerprint",
+        "source_occurrence",
+        "payload_sha256",
+    )
+    rows = [(RUNTIME_SOURCE, field) for field in fields] + [
+        (f"{RUNTIME_SOURCE}_import_backup_v1", field) for field in fields
+    ]
+
+    class FakeClient:
+        queries = []
+
+        def query(self, query):
+            self.queries.append(query)
+            if "system.columns" in query:
+                return SimpleNamespace(result_rows=rows)
+            if "system.tables" in query:
+                return SimpleNamespace(
+                    result_rows=[
+                        (RUNTIME_SOURCE, "MergeTree"),
+                        (f"{RUNTIME_SOURCE}_import_backup_v1", "MergeTree"),
+                    ]
+                )
+            if "cityHash64" in query:
+                assert " FINAL" not in query
+                return SimpleNamespace(result_rows=[(4, 987654321)])
+            return SimpleNamespace(result_rows=[(86,)])
+
+    assert _select_clickhouse_source(FakeClient(), RUNTIME_SOURCE) == (
+        RUNTIME_SOURCE,
+        True,
+        "",
+    )
+
+
+def test_scope_keyed_replacing_merge_tree_backup_verification_uses_final():
+    fields = (
+        "account_scope",
+        "trade_id",
+        "symbol",
+        "state",
+        "legacy_payload_json",
+        "updated_at",
+        "source_fingerprint",
+        "source_occurrence",
+        "payload_sha256",
+    )
+    rows = [(RUNTIME_SOURCE, field) for field in fields] + [
+        (f"{RUNTIME_SOURCE}_import_backup_v1", field) for field in fields
+    ]
+    queries = []
+
+    class FakeClient:
+        def query(self, query):
+            queries.append(query)
+            if "system.columns" in query:
+                return SimpleNamespace(result_rows=rows)
+            if "system.tables" in query:
+                return SimpleNamespace(
+                    result_rows=[
+                        (RUNTIME_SOURCE, "ReplacingMergeTree"),
+                        (f"{RUNTIME_SOURCE}_import_backup_v1", "ReplacingMergeTree"),
+                    ]
+                )
+            if "cityHash64" in query:
+                return SimpleNamespace(result_rows=[(4, 987654321)])
+            return SimpleNamespace(result_rows=[(86,)])
+
+    assert _select_clickhouse_source(FakeClient(), RUNTIME_SOURCE) == (
+        RUNTIME_SOURCE,
+        True,
+        " FINAL",
+    )
+    hash_queries = [query for query in queries if "cityHash64" in query]
+    assert len(hash_queries) == 2
+    assert all(" FINAL" in query for query in hash_queries)
+
+
+def test_scope_keyed_source_without_retained_backup_fails_closed():
+    class FakeClient:
+        def query(self, query):
+            if "system.columns" in query:
+                return SimpleNamespace(result_rows=[(RUNTIME_SOURCE, "account_scope")])
+            raise AssertionError("no data query should run without a backup")
+
+    with pytest.raises(RuntimeError, match="no retained source backup"):
+        _select_clickhouse_source(FakeClient(), RUNTIME_SOURCE)
+
+
+def test_scope_keyed_source_rejects_import_backup_fingerprint_mismatch():
+    fields = (
+        "account_scope",
+        "trade_id",
+        "symbol",
+        "state",
+        "legacy_payload_json",
+        "updated_at",
+        "source_fingerprint",
+        "source_occurrence",
+        "payload_sha256",
+    )
+    rows = [(RUNTIME_SOURCE, field) for field in fields] + [
+        (f"{RUNTIME_SOURCE}_import_backup_v1", field) for field in fields
+    ]
+
+    class FakeClient:
+        def query(self, query):
+            if "system.columns" in query:
+                return SimpleNamespace(result_rows=rows)
+            if "system.tables" in query:
+                return SimpleNamespace(
+                    result_rows=[
+                        (RUNTIME_SOURCE, "MergeTree"),
+                        (f"{RUNTIME_SOURCE}_import_backup_v1", "MergeTree"),
+                    ]
+                )
+            if "cityHash64" in query:
+                if query.endswith(f"FROM {RUNTIME_SOURCE}"):
+                    assert " FINAL" not in query
+                    return SimpleNamespace(result_rows=[(4, 987654321)])
+                assert " FINAL" not in query
+                return SimpleNamespace(result_rows=[(4, 123456789)])
+            return SimpleNamespace(result_rows=[(86,)])
+
+    with pytest.raises(RuntimeError, match="fingerprint mismatch"):
+        _select_clickhouse_source(FakeClient(), RUNTIME_SOURCE)

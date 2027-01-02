@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from redis.asyncio import Redis
+from redis.exceptions import AuthenticationError
 
 from aitos.resilience import RetryExhaustedError, retry_with_backoff
 
@@ -11,23 +14,32 @@ async def connect_redis_with_retry(settings, *, logger) -> Redis:
     """Connect to Redis with the standard retry policy used by paper and live."""
 
     async def _attempt() -> Redis:
-        client = Redis.from_url(
-            settings.redis.url,
-            max_connections=settings.redis.max_connections,
-            socket_connect_timeout=getattr(
+        client_kwargs = {
+            "max_connections": settings.redis.max_connections,
+            "socket_connect_timeout": getattr(
                 settings.redis, "socket_connect_timeout_seconds", 5.0
             ),
-            socket_timeout=getattr(settings.redis, "socket_timeout_seconds", 10.0),
-        )
+            "socket_timeout": getattr(settings.redis, "socket_timeout_seconds", 10.0),
+        }
+        password = getattr(settings.redis, "password", None)
+        if password:
+            client_kwargs["password"] = password
+        client = Redis.from_url(settings.redis.url, **client_kwargs)
         try:
             await client.ping()
-        except BaseException:
+        except BaseException as exc:
             try:
                 await client.aclose()
             except Exception as cleanup_error:
                 logger.warning(
                     "Redis attempt cleanup failed (%s)", type(cleanup_error).__name__
                 )
+            if isinstance(exc, AuthenticationError):
+                logger.error(
+                    "Redis authentication failed; verify REDIS_PASSWORD on the "
+                    "runtime service and the Redis server"
+                )
+                raise SystemExit(1) from exc
             raise
         return client
 
@@ -44,10 +56,21 @@ async def connect_redis_with_retry(settings, *, logger) -> Redis:
         raise SystemExit(1) from exc
 
 
+def _load_neo4j_async_graph_database():
+    """Import the optional Neo4j driver away from the trading event loop."""
+    from neo4j import AsyncGraphDatabase
+
+    return AsyncGraphDatabase
+
+
 async def try_connect_neo4j(settings, *, logger):
     """Connect to optional Neo4j storage without blocking core trading startup."""
 
-    from neo4j import AsyncGraphDatabase
+    try:
+        AsyncGraphDatabase = await asyncio.to_thread(_load_neo4j_async_graph_database)
+    except ImportError as exc:
+        logger.warning("Neo4j driver unavailable: %s", exc)
+        return None
 
     driver = AsyncGraphDatabase.driver(
         settings.neo4j.uri,

@@ -19,6 +19,7 @@ import json
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -32,6 +33,7 @@ logger = get_logger("aitos.health_server")
 HEALTH_REFRESH_INTERVAL_SECONDS = 5.0
 HEALTH_CHECK_TIMEOUT_SECONDS = 2.0
 HEALTH_SNAPSHOT_MAX_AGE_SECONDS = 15.0
+METRICS_CACHE_TTL_SECONDS = 2.0
 
 
 class HealthServer:
@@ -77,6 +79,13 @@ class HealthServer:
             self._health_refresh_requested.set()
         self._rate_limiter_snapshot: dict[str, Any] = {}
         self._health_refresh_task: asyncio.Task | None = None
+        # Warn on module degradation transitions (or once a minute while it
+        # persists) instead of re-logging full details every sample.
+        self._module_status_seen: dict[str, tuple[str, float]] = {}
+        # Prometheus scrapes repeat the same expensive percentile sorts.
+        # Serve a short-lived copy instead of rebuilding on every request.
+        self._metrics_cache: dict[bool, tuple[float, str]] = {}
+        self._event_loop_lag_samples_ms: deque[float] = deque(maxlen=2048)
 
     def set_rate_limiter(self, rate_limiter) -> None:
         """Attach the exchange rate limiter for health/metrics reporting."""
@@ -173,6 +182,8 @@ class HealthServer:
         app.router.add_get("/live", self._handle_liveness)
         app.router.add_get("/health", self._handle_health)
         app.router.add_get("/ready", self._handle_health)
+        app.router.add_get("/health/live", self._handle_liveness)
+        app.router.add_get("/health/ready", self._handle_health)
         app.router.add_get("/metrics", self._handle_metrics)
         app.router.add_get("/data-flow", self._handle_data_flow)
         app.router.add_get("/data-flow/{symbol}", self._handle_data_flow_symbol)
@@ -209,9 +220,9 @@ class HealthServer:
                     payload = {"status": "alive"}
                     body = json.dumps(payload).encode("utf-8")
                     content_type = "application/json"
-                elif path in {"/health", "/ready"}:
+                elif path in {"/health", "/ready", "/health/ready"}:
                     status, payload = owner._health_probe_payload(
-                        strict_readiness=path == "/ready",
+                        strict_readiness=path in {"/ready", "/health/ready"},
                         compact_market_data="compact=market-data" in query,
                     )
                     body = json.dumps(payload, default=str).encode("utf-8")
@@ -530,14 +541,56 @@ class HealthServer:
         self._health_refresh_task = asyncio.create_task(
             self._health_refresh_loop(), name="aitos-health-refresh"
         )
+        self._event_loop_lag_task = asyncio.create_task(
+            self._event_loop_lag_loop(), name="aitos-event-loop-lag-sampler"
+        )
         await asyncio.sleep(0)
 
     async def _on_app_cleanup(self, app: web.Application) -> None:
-        task = self._health_refresh_task
-        self._health_refresh_task = None
-        if task is not None:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        for attr in ("_health_refresh_task", "_event_loop_lag_task"):
+            task = getattr(self, attr, None)
+            setattr(self, attr, None)
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def _event_loop_lag_loop(self) -> None:
+        """Sample main-loop scheduling delay at 50ms intervals (bounded memory)."""
+        loop = asyncio.get_running_loop()
+        interval = 0.05
+        deadline = loop.time() + interval
+        while True:
+            await asyncio.sleep(max(0.0, deadline - loop.time()))
+            now = loop.time()
+            self._event_loop_lag_samples_ms.append(max(0.0, (now - deadline) * 1000.0))
+            deadline = now + interval
+
+    def _event_loop_lag_summary(self) -> dict[str, float | int | None]:
+        samples = sorted(self._event_loop_lag_samples_ms)
+        if not samples:
+            return {
+                "count": 0,
+                "p50_ms": None,
+                "p95_ms": None,
+                "p99_ms": None,
+                "max_ms": None,
+            }
+
+        def percentile(fraction: float) -> float:
+            return round(
+                samples[
+                    min(len(samples) - 1, int((len(samples) - 1) * fraction + 0.5))
+                ],
+                3,
+            )
+
+        return {
+            "count": len(samples),
+            "p50_ms": percentile(0.50),
+            "p95_ms": percentile(0.95),
+            "p99_ms": percentile(0.99),
+            "max_ms": round(samples[-1], 3),
+        }
 
     async def _health_refresh_loop(self) -> None:
         while True:
@@ -574,22 +627,43 @@ class HealthServer:
                 "last_event_time": health.last_event_time,
                 "details": health.details,
             }
-            logger.log(
-                (
-                    logging.WARNING
-                    if health.status in {ModuleStatus.UNHEALTHY, ModuleStatus.DEGRADED}
-                    else logging.INFO
-                ),
-                "module health sampled",
-                extra={
-                    "aitos_extra": {
-                        "module": health.module_id,
-                        "status": health.status.value,
-                        "latency_ms": health.latency_ms,
-                        "details": health.details,
-                    }
-                },
+            # Health is sampled every few seconds for every module. Logging
+            # the full details payload at INFO serialized large scanner/event
+            # state to stdout on the trading loop; routine samples stay at
+            # DEBUG and WARNING fires on a degradation transition, then at
+            # most once a minute while the degradation persists.
+            status_value = health.status.value
+            now_monotonic = time.monotonic()
+            previous = self._module_status_seen.get(module_id)
+            self._module_status_seen[module_id] = (status_value, now_monotonic)
+            should_warn = health.status != ModuleStatus.HEALTHY and (
+                previous is None
+                or previous[0] != status_value
+                or now_monotonic - previous[1] >= 60.0
             )
+            if should_warn:
+                logger.warning(
+                    "module health sampled",
+                    extra={
+                        "aitos_extra": {
+                            "module": health.module_id,
+                            "status": status_value,
+                            "latency_ms": health.latency_ms,
+                            "details": health.details,
+                        }
+                    },
+                )
+            else:
+                logger.debug(
+                    "module health sampled",
+                    extra={
+                        "aitos_extra": {
+                            "module": health.module_id,
+                            "status": status_value,
+                            "latency_ms": health.latency_ms,
+                        }
+                    },
+                )
             return item
         except asyncio.CancelledError:
             raise
@@ -740,6 +814,93 @@ class HealthServer:
             "snapshot_age_seconds": round(age, 3) if age != float("inf") else None,
             "snapshot_stale": stale,
             "startup_ready": startup_ready,
+            "readiness_summary": self._readiness_summary(
+                all_results, startup_ready=startup_ready
+            ),
+        }
+
+    def _readiness_summary(
+        self, results: list[dict[str, Any]], *, startup_ready: bool
+    ) -> dict[str, Any]:
+        """Compact, dependency-aware operational view for probes and dashboards."""
+        by_id = {
+            str(item.get("module_id")): item
+            for item in results
+            if isinstance(item, dict)
+        }
+        details_of = lambda name: by_id.get(name, {}).get("details") or {}
+
+        def gate_stats(stage: str) -> dict[str, Any] | None:
+            funnel = details_of("opportunity-scanner").get("directional_funnel") or {}
+            return (funnel.get("stages") or {}).get(stage)
+
+        event_bus = details_of("event-bus")
+        canonical = details_of("data-ingestion-service").get(
+            "canonical_market_data", {}
+        )
+        scanner = details_of("opportunity-scanner")
+        lifecycle = details_of("trade-lifecycle")
+        consumer = event_bus.get("consumer") or {}
+        event_loop = (event_bus.get("market_data_e2e") or {}).get("event_loop") or {}
+        transport = canonical.get("transport") or {}
+        health = canonical.get("health") or {}
+        scan_runtime = scanner.get("scan_runtime") or {}
+        return {
+            "startup_ready": bool(startup_ready),
+            "unhealthy_modules": [
+                item["module_id"]
+                for item in results
+                if item.get("status") == ModuleStatus.UNHEALTHY.value
+            ],
+            "degraded_modules": [
+                item["module_id"]
+                for item in results
+                if item.get("status") == ModuleStatus.DEGRADED.value
+            ],
+            "dependencies": {
+                "postgres": by_id.get("decision-journal-repository", {}).get("status"),
+                "redis": (
+                    "healthy"
+                    if (event_bus.get("redis_persistence") or {}).get("error") is False
+                    else "degraded"
+                ),
+                "clickhouse": by_id.get("market-os-persistence", {}).get("status"),
+                "neo4j": by_id.get("knowledge-graph-writer", {}).get("status"),
+            },
+            "event_loop_max_lag_ms": event_loop.get("max_lag_ms"),
+            "event_loop_lag_ms": self._event_loop_lag_summary(),
+            "redis_consumer_read_p95_ms": (consumer.get("read_latency") or {}).get(
+                "p95"
+            ),
+            "redis_publish_total_p95_ms": (
+                (event_bus.get("publisher") or {}).get("total_latency") or {}
+            ).get("p95"),
+            "websocket_connected": bool(transport.get("connected")),
+            "websocket_degraded": bool(health.get("degraded")),
+            "websocket_stale_event_ratio_60s": health.get("stale_event_ratio_60s"),
+            "live_book_symbols": scanner.get("live_book_symbols") or [],
+            "fresh_live_book_symbols": scanner.get("fresh_live_book_symbols") or [],
+            "stale_live_book_symbols": scanner.get("stale_live_book_symbols") or [],
+            "missing_live_book_symbols_count": scanner.get(
+                "missing_live_book_symbols_count"
+            ),
+            "scanner_symbol_p95_ms": (scan_runtime.get("symbol_execution") or {}).get(
+                "p95_ms"
+            ),
+            "scanner_timeouts": scan_runtime.get("timeouts"),
+            "capital_gate": gate_stats("capital_gate"),
+            "risk_gate": gate_stats("risk_gate"),
+            "execution_queue": {
+                "funnel_queue_depth": (
+                    (scanner.get("background_work") or {})
+                    .get("funnel_persistence", {})
+                    .get("queue_depth")
+                ),
+                "unresolved_execution": lifecycle.get("unresolved_execution"),
+                "execution_faults": lifecycle.get("execution_faults"),
+                "open_trades": lifecycle.get("open_trades"),
+                "closed_trades": lifecycle.get("closed_trades"),
+            },
         }
 
     async def _handle_liveness(self, _request: web.Request) -> web.Response:
@@ -748,10 +909,10 @@ class HealthServer:
 
     async def _handle_health(self, request: web.Request) -> web.Response:
         status_code, payload = self._health_probe_payload(
-            strict_readiness=request.path == "/ready",
+            strict_readiness=request.path in {"/ready", "/health/ready"},
             compact_market_data=request.query.get("compact") == "market-data",
         )
-        logger.info(
+        logger.debug(
             "cached health snapshot served",
             extra={
                 "aitos_extra": {
@@ -820,12 +981,28 @@ class HealthServer:
                 f"aitos_health_snapshot_stale {1 if age > HEALTH_SNAPSHOT_MAX_AGE_SECONDS else 0}",
             ]
         )
+        lag = self._event_loop_lag_summary()
+        lines.extend(
+            [
+                "# HELP aitos_event_loop_lag_p95_ms Main asyncio loop p95 scheduling lag",
+                "# TYPE aitos_event_loop_lag_p95_ms gauge",
+                f"aitos_event_loop_lag_p95_ms {lag['p95_ms'] if lag['p95_ms'] is not None else -1}",
+                "# HELP aitos_event_loop_lag_max_ms Main asyncio loop max scheduling lag",
+                "# TYPE aitos_event_loop_lag_max_ms gauge",
+                f"aitos_event_loop_lag_max_ms {lag['max_ms'] if lag['max_ms'] is not None else -1}",
+            ]
+        )
         if include_data_flow:
             self._append_data_flow_metrics(lines)
         return "\n".join(lines) + "\n"
 
     async def _handle_metrics(self, request: web.Request) -> web.Response:
-        return web.Response(
-            text=self._metrics_text(include_data_flow=True),
-            content_type="text/plain",
-        )
+        now = time.monotonic()
+        with self._snapshot_lock:
+            cached = self._metrics_cache.get(True)
+            if cached is not None and now - cached[0] < METRICS_CACHE_TTL_SECONDS:
+                return web.Response(text=cached[1], content_type="text/plain")
+        text = self._metrics_text(include_data_flow=True)
+        with self._snapshot_lock:
+            self._metrics_cache[True] = (now, text)
+        return web.Response(text=text, content_type="text/plain")

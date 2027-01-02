@@ -47,6 +47,8 @@ def _certificates(directory: Path):
         "/CN=AITOS-Test-CA",
         "-days",
         "365",
+        "-addext",
+        "keyUsage=critical,keyCertSign,cRLSign",
     )
     for role, serial, san, usage in (
         ("server", "0xAABB", "DNS:localhost", "serverAuth"),

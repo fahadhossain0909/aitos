@@ -37,6 +37,10 @@ def make_transport(**overrides):
         "last_market_event_at": None,
         "last_first_frame_at": None,
         "close_count": 0,
+        "lifecycle_rotation_count": 0,
+        "recv_timeout_count": 0,
+        "ping_timeout_count": 0,
+        "last_disconnect_class": None,
     }
     transport.update(overrides)
     return transport
@@ -406,6 +410,12 @@ async def test_lifecycle_rotation_only_on_planned_lifetime_expiry(monkeypatch):
     await wait_state(adapter, "lifecycle_rotation", timeout=5.0)
 
     assert adapter._ws_transport["state"] == "lifecycle_rotation"
+    # State flips immediately before the generator completes its accounting
+    # block; wait for the observable counter instead of racing that increment.
+    for _ in range(20):
+        if adapter._ws_transport.get("lifecycle_rotation_count", 0) == 1:
+            break
+        await asyncio.sleep(0)
     assert adapter._ws_transport["lifecycle_rotation_count"] == 1
 
     task.cancel()
@@ -669,6 +679,9 @@ async def test_transport_subscription_mode_is_managed_dynamic():
 
     task = asyncio.create_task(gen.asend(None))
     await wait_state(adapter, "reconnecting", timeout=5.0)
+    async with asyncio.timeout(1.0):
+        while adapter._ws_transport.get("recv_timeout_count", 0) < 1:
+            await asyncio.sleep(0.01)
 
     assert adapter._ws_transport["subscription_mode"] == "managed_dynamic"
     assert adapter._ws_transport["recv_timeout_count"] == 1

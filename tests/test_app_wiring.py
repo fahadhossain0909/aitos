@@ -15,6 +15,7 @@ import pytest
 from aitos.app import (
     LivePortfolioTracker,
     PaperPortfolioTracker,
+    _record_kernel_gate_decision,
     build_system,
     initialize_all,
     run_scan_and_trade_cycle,
@@ -22,6 +23,7 @@ from aitos.app import (
 )
 from aitos.execution.order_executor import SimulatedOrderExecutor
 from aitos.intelligence import capital_runtime
+from aitos.intelligence.scanner import ScanCandidate
 from aitos.markets.contracts import AssetClass, Instrument
 from aitos.markets.engine import CrossMarketIntelligenceEngine
 from aitos.markets.instrument_master import InstrumentMaster
@@ -36,6 +38,76 @@ def isolate_app_wiring_capital_ledger(tmp_path, monkeypatch):
         capital_runtime,
         "get_model_data_dir",
         lambda: tmp_path,
+    )
+
+
+@pytest.mark.asyncio
+async def test_kernel_gate_funnel_records_accepted_short_candidate():
+    from types import SimpleNamespace
+
+    events = []
+
+    class Scanner:
+        async def _record_funnel(self, **event):
+            events.append(event)
+
+    candidate = SimpleNamespace(
+        symbol="ETHUSDT",
+        direction=TradeSide.SHORT,
+        composite_score=91.0,
+        trace_id="kernel-gate-short-accepted",
+    )
+    decision = SimpleNamespace(direction="short", confidence=0.91)
+
+    direction_matches, confidence_passes, details = await _record_kernel_gate_decision(
+        Scanner(), candidate, decision, 0.6
+    )
+
+    assert direction_matches is True
+    assert confidence_passes is True
+    assert details["candidate_direction"] == "short"
+    assert events == [
+        {
+            "symbol": "ETHUSDT",
+            "side": "SHORT",
+            "stage": "kernel_gate",
+            "accepted": True,
+            "reason": "kernel_direction_and_confidence_accepted",
+            "details": details,
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_kernel_gate_funnel_records_direction_and_confidence_rejection():
+    from types import SimpleNamespace
+
+    events = []
+
+    class Scanner:
+        async def _record_funnel(self, **event):
+            events.append(event)
+
+    candidate = SimpleNamespace(
+        symbol="ETHUSDT",
+        direction=TradeSide.SHORT,
+        composite_score=68.0,
+        trace_id="kernel-gate-short-rejected",
+    )
+    decision = SimpleNamespace(direction="neutral", confidence=0.55)
+
+    direction_matches, confidence_passes, details = await _record_kernel_gate_decision(
+        Scanner(), candidate, decision, 0.6
+    )
+
+    assert direction_matches is False
+    assert confidence_passes is False
+    assert details["kernel_direction"] == "neutral"
+    assert events[0]["stage"] == "kernel_gate"
+    assert events[0]["accepted"] is False
+    assert (
+        events[0]["reason"]
+        == "kernel_direction_mismatch,kernel_confidence_below_minimum"
     )
 
 
@@ -612,6 +684,7 @@ async def test_opt_in_market_shadow_consumer_follows_app_lifecycle(event_bus):
 
     assert components.market_shadow_consumer is consumer
     assert components.data_ingestion.market_data_bus is not None
+    assert components.data_ingestion._publish_all_ticker_symbols is True
     assert consumer.snapshot().started is False
 
     await initialize_all(components)
@@ -796,7 +869,81 @@ async def test_build_system_wires_adaptive_concurrency_gate(event_bus, monkeypat
     assert background_gate.max_concurrency == max(
         1, int(components.scanner._tuning.hardware.max_background_tasks)
     )
+    from aitos.intelligence.scanner_cpu import resolve_cpu_allocation
+
+    allocation = resolve_cpu_allocation()
     assert (await background_gate.snapshot()).limit == min(
-        background_gate.max_concurrency, 1
+        background_gate.max_concurrency, allocation.background_workers
     )
     assert components.scanner._aitos_adaptive_compute_runtime is adaptive_runtime
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_scan_and_trade_cycle_accepts_a_high_confidence_short_candidate(
+    event_bus, monkeypatch
+):
+    components = await build_system(
+        event_bus=event_bus,
+        exchange=FakeScannerExchange(),
+        order_executor=SimulatedOrderExecutor(),
+        symbols=["ETHUSDT"],
+        min_score_threshold=0.0,
+    )
+    tracker = PaperPortfolioTracker(starting_equity_usd=10_000.0)
+    component_names = (
+        "trend_strength",
+        "liquidity_quality",
+        "order_flow_bias",
+        "auction_context",
+        "volatility",
+        "market_regime",
+        "lead_lag",
+        "funding_rate",
+        "open_interest_trend",
+        "rl_confidence",
+        "footprint_interaction",
+        "graph_historical_support",
+    )
+    candidate = ScanCandidate(
+        symbol="ETHUSDT",
+        direction=TradeSide.SHORT,
+        composite_score=95.0,
+        component_scores={name: 10.0 for name in component_names},
+        component_availability={name: True for name in component_names},
+        entry_price=100.0,
+        regime="trending",
+        atr=1.0,
+        rationale=["high-confidence short candidate"],
+        trace_id="short-candidate-app-wiring",
+    )
+
+    async def candidate_batches():
+        yield [candidate]
+
+    monkeypatch.setattr(components.scanner, "iter_candidate_batches", candidate_batches)
+    kernel_gate_events = []
+    original_record_funnel = components.scanner._record_funnel
+
+    async def capture_funnel_event(**event):
+        if event.get("stage") == "kernel_gate":
+            kernel_gate_events.append(dict(event))
+        await original_record_funnel(**event)
+
+    monkeypatch.setattr(components.scanner, "_record_funnel", capture_funnel_event)
+    try:
+        await initialize_all(components)
+        submitted = await asyncio.wait_for(
+            run_scan_and_trade_cycle(components, tracker), timeout=30.0
+        )
+        assert submitted == 1
+        open_trades = components.trade_lifecycle.get_open_trades()
+        assert len(open_trades) == 1
+        assert open_trades[0].symbol == "ETHUSDT"
+        assert open_trades[0].side == TradeSide.SHORT
+        assert any(
+            event.get("side") == TradeSide.SHORT.value and event.get("accepted") is True
+            for event in kernel_gate_events
+        )
+    finally:
+        await asyncio.wait_for(shutdown_all(components), timeout=15.0)

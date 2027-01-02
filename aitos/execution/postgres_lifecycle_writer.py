@@ -8,8 +8,11 @@ failure therefore cannot roll back or supersede canonical OMS history.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from typing import Any
 
 from aitos.execution.postgres_oms import PostgresCanonicalOMS, WriterFence
@@ -41,7 +44,37 @@ class PostgresLifecycleStateWriter:
         self._financial_lock = asyncio.Lock()
         self._revisions: dict[str, int] = {}
         self._last_event_ids: dict[str, str] = {}
+        self._last_snapshot_hashes: dict[str, str] = {}
+        self._last_snapshot_revisions: dict[str, int] = {}
+        self._last_snapshot_updated_at: dict[str, datetime] = {}
+        self._seen_source_event_ids: dict[str, set[str]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+
+    @staticmethod
+    def _snapshot_hash(snapshot: dict[str, Any]) -> str:
+        encoded = json.dumps(
+            snapshot,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    @staticmethod
+    def _snapshot_timestamp(snapshot: dict[str, Any]) -> datetime | None:
+        value = snapshot.get("updated_at")
+        if isinstance(value, datetime):
+            parsed = value
+        elif isinstance(value, str):
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+        else:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
 
     def set_financial_snapshot_provider(
         self,
@@ -66,32 +99,94 @@ class PostgresLifecycleStateWriter:
         if trade_id not in self._revisions:
             events = await self.oms.read_events(self.fence.account_scope, trade_id)
             self._revisions[trade_id] = events[-1].revision if events else 0
+            seen: set[str] = set()
+            for item in events:
+                payload = getattr(item, "payload", None)
+                if isinstance(payload, dict):
+                    source_event_id = payload.get("source_event_id")
+                    if isinstance(source_event_id, str) and source_event_id:
+                        seen.add(source_event_id)
+            self._seen_source_event_ids[trade_id] = seen
             if events:
                 self._last_event_ids[trade_id] = events[-1].event_id
+                latest = events[-1]
+                payload = getattr(latest, "payload", None)
+                if (
+                    isinstance(payload, dict)
+                    and payload.get("event_type") == "TRADE_SNAPSHOT"
+                    and isinstance(payload.get("trade"), dict)
+                ):
+                    snapshot = payload["trade"]
+                    self._last_snapshot_hashes[trade_id] = self._snapshot_hash(snapshot)
+                    self._last_snapshot_revisions[trade_id] = latest.revision
+                    timestamp = self._snapshot_timestamp(snapshot)
+                    if timestamp is not None:
+                        self._last_snapshot_updated_at[trade_id] = timestamp
         return self._revisions[trade_id]
 
-    async def __call__(self, trade: Any) -> None:
+    async def persist_event(
+        self,
+        trade: Any,
+        *,
+        source_event_id: str | None = None,
+    ) -> None:
+        await self(trade, source_event_id=source_event_id)
+
+    async def __call__(
+        self,
+        trade: Any,
+        *,
+        source_event_id: str | None = None,
+    ) -> None:
         trade_id = str(getattr(trade, "trade_id", "")).strip()
         to_dict = getattr(trade, "to_dict", None)
         if not trade_id or not callable(to_dict):
             raise ValueError(
                 "TradeLifecycle writer requires a persisted Trade aggregate"
             )
+        snapshot = to_dict()
+        if not isinstance(snapshot, dict):
+            raise TypeError("TradeLifecycle snapshot must be a dictionary")
+        snapshot_hash = self._snapshot_hash(snapshot)
+        source_id = str(source_event_id).strip() if source_event_id else None
         lock = self._locks.setdefault(trade_id, asyncio.Lock())
         async with lock:
             revision = await self._revision(trade_id)
+            seen = self._seen_source_event_ids.setdefault(trade_id, set())
+            if source_id and source_id in seen:
+                return
+            if (
+                self._last_snapshot_revisions.get(trade_id) == revision
+                and self._last_snapshot_hashes.get(trade_id) == snapshot_hash
+            ):
+                if source_id:
+                    seen.add(source_id)
+                return
+            incoming_timestamp = self._snapshot_timestamp(snapshot)
+            latest_timestamp = self._last_snapshot_updated_at.get(trade_id)
+            if (
+                incoming_timestamp is not None
+                and latest_timestamp is not None
+                and incoming_timestamp < latest_timestamp
+            ):
+                if source_id:
+                    seen.add(source_id)
+                return
             next_revision = revision + 1
             event_id = f"trade:{trade_id}:revision:{next_revision}"
+            payload = {
+                "event_type": "TRADE_SNAPSHOT",
+                "trade_id": trade_id,
+                "trade": snapshot,
+            }
+            if source_id:
+                payload["source_event_id"] = source_id
             event = await self.oms.append(
                 self.fence,
                 aggregate_id=trade_id,
                 event_id=event_id,
                 expected_revision=revision,
-                payload={
-                    "event_type": "TRADE_SNAPSHOT",
-                    "trade_id": trade_id,
-                    "trade": to_dict(),
-                },
+                payload=payload,
                 causation_id=str(
                     getattr(trade, "causation_id", f"lifecycle:{trade_id}")
                 ),
@@ -104,6 +199,12 @@ class PostgresLifecycleStateWriter:
                 )
             self._revisions[trade_id] = next_revision
             self._last_event_ids[trade_id] = event.event_id
+            self._last_snapshot_hashes[trade_id] = snapshot_hash
+            self._last_snapshot_revisions[trade_id] = event.revision
+            if incoming_timestamp is not None:
+                self._last_snapshot_updated_at[trade_id] = incoming_timestamp
+            if source_id:
+                seen.add(source_id)
             # This is a projection only. If it fails, the committed canonical
             # event remains pending in the transactional outbox for replay.
             await self.projection_writer(trade)

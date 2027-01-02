@@ -10,6 +10,7 @@ from aitos.exchange.base import ExchangeAdapter
 # High-liquidity, widely established contracts form the stable baseline.
 # Other contracts must earn inclusion through exchange metadata and 24h activity.
 CORE_USDT_PERPETUALS = DEFAULT_CORE_FUTURES_SYMBOLS
+MAX_SYMBOLS_PER_API_KEY = 50
 
 
 def _contract_is_eligible(
@@ -52,14 +53,22 @@ async def resolve_live_universe(
     min_trade_count: int = 10_000,
     min_contract_age_days: int = 30,
     dynamic_limit: int = 35,
-    universe_limit: int = 100,
+    universe_limit: int = MAX_SYMBOLS_PER_API_KEY,
+    discovery_limit: int = 5000,
+    include_all_eligible: bool = False,
 ) -> list[str]:
-    """Return core contracts plus a small, liquid, metadata-eligible dynamic set.
+    """Return eligible contracts for discovery or a bounded subscription set.
 
-    When ticker statistics are available, non-core listings must pass both
-    quote-volume and trade-count floors. A ticker endpoint failure fails closed
-    for non-core symbols instead of falling back to alphabetical selection.
+    ``include_all_eligible`` supplies the metadata-eligible discovery universe
+    (up to ``discovery_limit``). It does not subscribe to every symbol. Runtime
+    market-data subscriptions remain bounded by ``universe_limit`` (50/API key).
+    When disabled, the legacy liquidity-filtered subscription selection applies.
     """
+    # Binance API-key symbol tracking is a hard ceiling, not a tuning hint.
+    # Clamp here as defence in depth even if a stale profile or caller requests
+    # a larger discovery universe.
+    universe_limit = min(MAX_SYMBOLS_PER_API_KEY, max(1, int(universe_limit)))
+    dynamic_limit = min(universe_limit, max(0, int(dynamic_limit)))
     filters = await exchange.fetch_exchange_info()
     eligible = {
         str(symbol).upper(): metadata
@@ -72,6 +81,20 @@ async def resolve_live_universe(
         )
     }
     core_candidates = [s for s in core_symbols if s in eligible]
+    if include_all_eligible:
+        # Keep the complete metadata-eligible contract set available to the
+        # staged ranker. This is a discovery universe, not a subscription list:
+        # live trades, klines and books are still promoted in bounded tiers.
+        core_set = set(core_candidates)
+        selected = core_candidates + sorted(eligible.keys() - core_set)
+        selected = list(dict.fromkeys(selected))[
+            : max(1, min(5000, int(discovery_limit)))
+        ]
+        if not selected:
+            raise RuntimeError(
+                "exchange returned no eligible, trusted USDT perpetual symbols"
+            )
+        return selected
     core = list(core_candidates)
     ticker_method = getattr(exchange, "fetch_24h_tickers", None)
     dynamic: list[tuple[str, float]] = []
@@ -107,7 +130,7 @@ async def resolve_live_universe(
             core, dynamic = core_candidates, []
     dynamic.sort(key=lambda item: (-item[1], item[0]))
     selected = core + [s for s, _ in dynamic[: max(0, dynamic_limit)]]
-    selected = list(dict.fromkeys(selected))[: max(1, universe_limit)]
+    selected = list(dict.fromkeys(selected))[:universe_limit]
     if not selected:
         raise RuntimeError(
             "exchange returned no eligible, trusted USDT perpetual symbols"

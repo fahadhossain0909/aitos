@@ -1,6 +1,8 @@
+import asyncio
 from datetime import date, datetime, timezone
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 from aitos.data.incremental import (
     DownloadItem,
@@ -90,3 +92,69 @@ def test_existing_partition_skips_raw_download(tmp_path: Path):
     result = DatasetIngestionPipeline(downloader, parquet_root, {}).run([item])
     assert result.downloaded == ()
     assert result.written == ()
+
+
+def test_live_kline_and_orderbook_subscriptions_keep_anchor_separate_from_candidates():
+    from aitos.data.ingestion import (
+        LIVE_KLINE_SYMBOLS,
+        LIVE_TRADE_SYMBOLS,
+        DataIngestionService,
+    )
+
+    class Runtime:
+        def __init__(self):
+            self.trade_symbols = []
+            self.kline_symbols = []
+            self.orderbook_symbols = []
+
+        async def update_trade_symbols(self, symbols):
+            self.trade_symbols = list(symbols)
+            return True
+
+        async def update_kline_symbols(self, symbols):
+            self.kline_symbols = list(symbols)
+            return True
+
+        async def update_orderbook_symbols(self, symbols):
+            self.orderbook_symbols = list(symbols)
+            return True
+
+    async def run():
+        runtime = Runtime()
+        candidates = [f"S{i}USDT" for i in range(50)]
+        service = SimpleNamespace(
+            _symbols=["BTCUSDT", *candidates],
+            _canonical_runtime=runtime,
+            _live_trade_symbols=[],
+            _live_kline_symbols=[],
+        )
+        changed = await DataIngestionService.update_live_trade_symbols(
+            service, candidates
+        )
+        assert changed is True
+        assert len(runtime.trade_symbols) == LIVE_TRADE_SYMBOLS == 50
+        assert runtime.trade_symbols[0] == "BTCUSDT"
+        assert "S49USDT" not in runtime.trade_symbols
+
+        changed = await DataIngestionService.update_live_kline_symbols(
+            service,
+            ["ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "ADAUSDT"],
+        )
+        assert changed is True
+        assert runtime.kline_symbols == [
+            "BTCUSDT",
+            "ETHUSDT",
+            "SOLUSDT",
+            "XRPUSDT",
+            "BNBUSDT",
+            "ADAUSDT",
+        ]
+        assert len(runtime.kline_symbols) == LIVE_KLINE_SYMBOLS == 6
+
+        changed = await DataIngestionService.update_live_deep_orderbooks(
+            service, ["FXSUSDT", "XRPUSDT"]
+        )
+        assert changed is True
+        assert runtime.orderbook_symbols == ["BTCUSDT", "FXSUSDT", "XRPUSDT"]
+
+    asyncio.run(run())

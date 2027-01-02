@@ -447,3 +447,93 @@ def test_live_trade_event_ids_make_event_bar_ingestion_idempotent(tmp_path):
     }
     assert pipeline.snapshot()["event_bars"] == 3
     pipeline.close()
+
+
+def test_out_of_order_market_event_is_preserved_without_poisoning_consumer(tmp_path):
+    pipeline = FinancialMLPipeline(
+        tmp_path / "financial-ml.sqlite3",
+        volume_bar_threshold=0.5,
+        dollar_bar_threshold=5.0,
+        imbalance_bar_threshold=0.5,
+    )
+    first = MarketEvent(
+        "2026-01-01T00:00:00+00:00", 10.0, 1.0, 1.0, event_id="BTCUSDT:100"
+    )
+    newest = MarketEvent(
+        "2026-01-01T00:00:02+00:00", 10.2, 1.0, 1.0, event_id="BTCUSDT:102"
+    )
+    late = MarketEvent(
+        "2026-01-01T00:00:01+00:00", 10.1, 1.0, 1.0, event_id="BTCUSDT:101"
+    )
+
+    pipeline.ingest_market_event("BTCUSDT", first)
+    pipeline.ingest_market_event("BTCUSDT", newest)
+    assert pipeline.ingest_market_event("BTCUSDT", late) == {
+        "volume": 0,
+        "dollar": 0,
+        "imbalance": 0,
+    }
+    assert pipeline.ingest_market_event("BTCUSDT", late) == {
+        "volume": 0,
+        "dollar": 0,
+        "imbalance": 0,
+    }
+
+    snapshot = pipeline.snapshot()
+    assert snapshot["late_market_events"] == 1
+    assert snapshot["processed_market_events"] == 3
+    late_row = pipeline._conn.execute(
+        "SELECT event_json FROM financial_ml_late_market_events "
+        "WHERE symbol='BTCUSDT' AND event_id='BTCUSDT:101'"
+    ).fetchone()
+    assert late_row is not None
+    assert '"price":10.1' in late_row["event_json"]
+    pipeline.close()
+
+
+def test_batch_ingestion_commits_ordered_events_and_markouts_atomically(tmp_path):
+    pipeline = FinancialMLPipeline(
+        tmp_path / "financial-ml-batch.sqlite3",
+        volume_bar_threshold=100,
+        dollar_bar_threshold=1_000,
+        imbalance_bar_threshold=100,
+    )
+    older = MarketEvent(
+        "2026-01-01T00:00:00+00:00", 10.0, 1.0, 1.0, event_id="BTCUSDT:200"
+    )
+    newer = MarketEvent(
+        "2026-01-01T00:00:01+00:00", 10.1, 1.0, 1.0, event_id="BTCUSDT:201"
+    )
+
+    results = pipeline.ingest_market_events(
+        [
+            ("BTCUSDT", newer, 10.1, "2026-01-01T00:00:01+00:00"),
+            ("BTCUSDT", older, 10.0, "2026-01-01T00:00:00+00:00"),
+        ]
+    )
+
+    assert len(results) == 2
+    assert pipeline.snapshot()["processed_market_events"] == 2
+    state = pipeline._conn.execute(
+        "SELECT end_at,event_count,close FROM financial_ml_event_bar_state "
+        "WHERE symbol='BTCUSDT' AND bar_type='volume'"
+    ).fetchone()
+    assert state["end_at"] == newer.timestamp
+    assert state["event_count"] == 2
+    assert state["close"] == pytest.approx(10.1)
+    pipeline.close()
+
+
+def test_predict_many_matches_single_prediction_without_approved_model(tmp_path):
+    pipeline = FinancialMLPipeline(tmp_path / "financial-ml-batch.sqlite3")
+    features = _features(0.5)
+
+    predictions = pipeline.predict_many(
+        [("candidate-a", features), ("candidate-b", features)]
+    )
+
+    assert len(predictions) == 2
+    assert predictions[0] == pipeline.predict("candidate-a", features)
+    assert predictions[1] == pipeline.predict("candidate-b", features)
+    assert all(item.reason == "no_oos_approved_model" for item in predictions)
+    pipeline.close()

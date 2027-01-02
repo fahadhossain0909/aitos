@@ -8,11 +8,16 @@ from __future__ import annotations
 
 from typing import Any
 
+_REGISTRY: Any = None
+
 
 def _reg():
-    from aitos.forensics.data_flow_registry import get_data_flow_registry
+    global _REGISTRY
+    if _REGISTRY is None:
+        from aitos.forensics.data_flow_registry import get_data_flow_registry
 
-    return get_data_flow_registry()
+        _REGISTRY = get_data_flow_registry()
+    return _REGISTRY
 
 
 def record_input(

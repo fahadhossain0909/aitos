@@ -36,12 +36,9 @@ def test_staging_soak_embedded_python_is_syntactically_valid():
     script = (ROOT / "scripts" / "staging_soak_observation.sh").read_text(
         encoding="utf-8"
     )
-    command = (
-        'if ! AITOS_HEALTH_HTTP_STATUS="$SOAK_HEALTH_HTTP" '
-        'AITOS_HEALTH_BODY="$SOAK_HEALTH_BODY" '
-        'REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c \''
-    )
-    source = script.split(command, 1)[1].split("\n    '; then", 1)[0]
+    marker = "python3 -c '"
+    assert marker in script
+    source = script.split(marker, 1)[1].split("\n    '; then", 1)[0]
     ast.parse(textwrap.dedent(source))
 
 
@@ -53,6 +50,31 @@ def test_staging_soak_preserves_http_503_health_evidence():
     assert 'health_http_status != "200"' in script
     assert 'data.get("status") != "healthy"' in script
     assert "SOAK_HEALTH_BODY" in script
+
+
+def test_paper_run_clean_soak_script_is_valid_and_records_latency_evidence():
+    import subprocess
+
+    script = ROOT / "scripts" / "paper_run_clean_soak.sh"
+    result = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    source = script.read_text(encoding="utf-8")
+    acceptance = (ROOT / "scripts" / "latency_stability_acceptance.py").read_text(
+        encoding="utf-8"
+    )
+    assert "latency_stability_acceptance.py" in source
+    assert "--smoke-seconds" in source
+    assert "--soak-seconds" in source
+    for token in (
+        "event_loop_p95_ms",
+        "consumer_semaphore_wait_p95_ms",
+        "scanner_timeouts",
+        "persistence_pending_batches",
+        "persistence_pending_rows",
+        "redis_aof_last_write_status",
+        "RestartCount",
+    ):
+        assert token in acceptance
 
 
 def test_audit_shell_helpers_pass_bash_syntax_check():
@@ -68,6 +90,9 @@ def test_audit_shell_helpers_pass_bash_syntax_check():
         "scripts/clickhouse_runtime_forensics.sh",
         "scripts/staging_soak_readiness.sh",
         "scripts/staging_soak_observation.sh",
+        "scripts/strategy_trade_lifecycle_audit.sh",
+        "scripts/backup_vps_authoritative_data.sh",
+        "scripts/restore_drill_vps.sh",
     ):
         subprocess.run([bash, "-n", str(ROOT / relative)], check=True)
 
@@ -121,3 +146,107 @@ def test_clickhouse_forensics_casts_string_compatible_counters_before_aggregatio
         "sumIf(toUInt64OrZero(toString(size_in_bytes)), event_type = 'MergeParts')"
         in script
     )
+
+
+def test_strategy_trade_audit_marks_empty_trade_history_and_redis_auth_failures():
+    script = (ROOT / "scripts" / "strategy_trade_lifecycle_audit.sh").read_text(
+        encoding="utf-8"
+    )
+
+    assert "PROFITABILITY EVIDENCE: INSUFFICIENT" in script
+    assert "Decision evidence quality" in script
+    assert "rest_fallback" in script
+    assert "zero_ofi_confidence" in script
+    assert "negative_statistical_ev" in script
+    assert "order_execution_ledger" in script
+    assert "paper_closed_trade_ledger" in script
+    assert "Redis authentication failures:" in script
+    assert "HELLO must be called with the client already authenticated" in script
+    assert "oom_killed={{.State.OOMKilled}}" in script
+
+
+def test_authoritative_backup_fails_closed_and_targets_running_oms_postgres():
+    script = (ROOT / "scripts" / "backup_vps_authoritative_data.sh").read_text(
+        encoding="utf-8"
+    )
+    assert "AITOS_POSTGRES_CONTAINER:-aitos-paper-run-postgres" in script
+    assert "POSTGRES_USER:-aitos_oms" in script
+    assert "POSTGRES_DB:-aitos_oms" in script
+    assert 'require_container "$PG_CONTAINER"' in script
+    assert "BACKED_UP_COMPONENTS+=(postgres)" in script
+    assert "expected all four authoritative components" in script
+    assert "pg_restore -l /dump/aitos.dump" in script
+    assert 'REDISCLI_AUTH="$REDIS_PASSWORD"' in script
+    assert "redis-cli --no-auth-warning -a" not in script
+
+
+def test_restore_drill_requires_and_actually_restores_postgres_backup():
+    script = (ROOT / "scripts" / "restore_drill_vps.sh").read_text(encoding="utf-8")
+    assert "required backup artifact missing or empty" in script
+    assert "postgres/aitos.dump" in script
+    assert "pg_restore -U drill -d aitos_oms" in script
+    assert "PG_TABLES=" in script
+    assert '[ "${PG_TABLES}" -gt 0 ]' in script
+
+
+def test_redis_password_is_not_passed_in_redis_process_arguments():
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    redis_service = compose.split("\n  redis:\n", 1)[1].split(
+        "\n  redis-dlq-retention:", 1
+    )[0]
+    assert 'entrypoint: ["/bin/sh", "-ec"]' in redis_service
+    assert "exec redis-server /tmp/redis.conf" in redis_service
+    assert "printf 'requirepass %s\\n'" in redis_service
+    assert "- --requirepass" not in redis_service
+    assert "redis-cli --no-auth-warning -a" not in redis_service
+    assert "chmod 600 /tmp/redis.conf" in redis_service
+    assert "printenv REDIS_PASSWORD" in redis_service
+    assert "CLICKHOUSE_PASSWORD" in compose
+    assert "printenv POSTGRES_USER" in compose
+    assert "printenv POSTGRES_DB" in compose
+
+
+def test_clickhouse_backup_and_healthcheck_use_password_environment_not_argv():
+    backup = (ROOT / "scripts" / "backup_vps_authoritative_data.sh").read_text(
+        encoding="utf-8"
+    )
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert '--password "$ch_pass"' not in backup
+    assert "clickhouse-client" in backup
+    assert '--user "$ch_user"' in backup
+    clickhouse_health = next(
+        line
+        for line in compose.splitlines()
+        if line.startswith("    healthcheck:") and "clickhouse-client" in line
+    )
+    assert "--password" not in clickhouse_health
+
+
+def test_compose_policy_accepts_protected_redis_config_file():
+    from runpy import run_path
+
+    policy = run_path(str(ROOT / "scripts" / "validate_compose_policy.py"))
+    config = {
+        "services": {
+            "redis": {
+                "entrypoint": ["/bin/sh", "-ec"],
+                "command": [
+                    "set -eu\n"
+                    "printf '%s\\n' 'appendonly yes'\n"
+                    "printf '%s\\n' 'appendfsync everysec'\n"
+                    "printf '%s\\n' 'maxmemory-policy noeviction'\n"
+                    "printf 'maxmemory %s\\n' \"2gb\"\n"
+                    "printf 'requirepass %s\\n' \"$(printenv REDIS_PASSWORD)\"\n"
+                    "chmod 600 /tmp/redis.conf\n"
+                    "exec redis-server /tmp/redis.conf"
+                ],
+                "environment": {"REDIS_PASSWORD": "ci-only-not-used"},
+            },
+            "aitos-storage-maintenance": {
+                "environment": {"DATA_DISK_MIN_FREE_GB": "2.5"}
+            },
+            "aitos-paper": {"environment": {"REDIS_PASSWORD": "ci-only-not-used"}},
+        }
+    }
+
+    assert policy["validate"](config) == []

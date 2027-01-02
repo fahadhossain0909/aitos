@@ -16,7 +16,7 @@
         "candidate_pool_limit": 10,
         "candidate_batch_size": 2,
         "max_candidate_analyses_per_cycle": 10,
-        "ranking_hysteresis_points": 1.0
+        "ranking_hysteresis_points": 1
       },
       "event_bus": {
         "consumer_concurrency": 2,
@@ -63,23 +63,23 @@
       "scanner": {
         "top_n": 5,
         "universe_mode": "all_eligible",
-        "universe_limit": 100,
-        "refresh_interval_seconds": 60
+        "universe_limit": 50,
+        "refresh_interval_seconds": 30
       },
       "analysis": {
-        "expensive_analysis_limit": 5,
+        "expensive_analysis_limit": 10,
         "expensive_analysis_concurrency": 2,
         "lightweight_concurrency": 8,
-        "timeout_seconds": 5,
+        "timeout_seconds": 12,
         "candidate_pool_limit": 20,
         "candidate_batch_size": 5,
         "max_candidate_analyses_per_cycle": 20,
-        "ranking_hysteresis_points": 1.0
+        "ranking_hysteresis_points": 1
       },
       "event_bus": {
         "consumer_concurrency": 16,
         "connection_pool_size": 256,
-        "consumer_batch_size": 100
+        "consumer_batch_size": 192
       },
       "positions": {
         "max_open_positions": 3,
@@ -92,7 +92,7 @@
         "config_reload_enabled": false
       },
       "hardware": {
-        "cpu_worker_budget": 4,
+        "cpu_worker_budget": 5,
         "memory_budget_mb": 8192,
         "memory_reserve_pct": 20,
         "max_background_tasks": 4
@@ -121,7 +121,7 @@
       "scanner": {
         "top_n": 5,
         "universe_mode": "all_eligible",
-        "universe_limit": 200,
+        "universe_limit": 50,
         "refresh_interval_seconds": 30
       },
       "analysis": {
@@ -132,7 +132,7 @@
         "candidate_pool_limit": 40,
         "candidate_batch_size": 10,
         "max_candidate_analyses_per_cycle": 40,
-        "ranking_hysteresis_points": 1.0
+        "ranking_hysteresis_points": 1
       },
       "event_bus": {
         "consumer_concurrency": 16,

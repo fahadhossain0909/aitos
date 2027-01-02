@@ -420,6 +420,62 @@ def plan_symbol_capacity(
     )
 
 
+@dataclass(frozen=True)
+class CPUThrottlingSnapshot:
+    """Cgroup CPU throttling counters (zero periods means no data available)."""
+
+    nr_periods: int
+    nr_throttled: int
+    throttled_usec: int
+
+    def __post_init__(self) -> None:
+        if any(
+            isinstance(value, bool) or not isinstance(value, int) or value < 0
+            for value in (self.nr_periods, self.nr_throttled, self.throttled_usec)
+        ):
+            raise ValueError("throttling counters must be non-negative integers")
+
+    @property
+    def throttled_fraction(self) -> float:
+        if self.nr_periods <= 0:
+            return 0.0
+        return min(1.0, self.nr_throttled / self.nr_periods)
+
+    @property
+    def throttled_seconds(self) -> float:
+        return self.throttled_usec / 1_000_000.0
+
+
+def detect_cpu_throttling(
+    *,
+    proc_root: str | Path = "/proc",
+    cgroup_root: str | Path = "/sys/fs/cgroup",
+) -> CPUThrottlingSnapshot:
+    """Read cgroup CPU throttling counters for the current process.
+
+    Throttling distinguishes "the host is busy" from "this container is being
+    capped", which changes whether more workers can help. Safely degrades to
+    zeroes when the counters are unavailable.
+    """
+    proc = Path(proc_root)
+    cgroup = _resolve_process_cgroup_root(proc, Path(cgroup_root))
+    for relative in ("cpu.stat", "cpu/cpu.stat"):
+        raw = _read_text(cgroup / relative)
+        if not raw:
+            continue
+        values: dict[str, int] = {}
+        for line in raw.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1].isdigit():
+                values[parts[0]] = int(parts[1])
+        return CPUThrottlingSnapshot(
+            nr_periods=values.get("nr_periods", 0),
+            nr_throttled=values.get("nr_throttled", 0),
+            throttled_usec=values.get("throttled_usec", 0),
+        )
+    return CPUThrottlingSnapshot(0, 0, 0)
+
+
 def classify_pressure(
     *,
     cpu_utilization_pct: float,

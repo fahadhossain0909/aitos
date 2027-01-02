@@ -11,7 +11,7 @@
 --   aitos/intelligence/amt/persistence.py amt_sessions
 --   aitos/capital/persistence.py          prop_* tables
 
-CREATE DATABASE IF NOT EXISTS aitos;
+CREATE DATABASE IF NOT EXISTS aitos ENGINE = Atomic;
 
 CREATE TABLE IF NOT EXISTS aitos.market_ohlcv (
     time DateTime64(3, 'UTC'), symbol String, timeframe String,
@@ -119,10 +119,37 @@ CREATE TABLE IF NOT EXISTS aitos.learning_experiences (
 ) ENGINE = MergeTree() PARTITION BY toYYYYMM(timestamp)
 ORDER BY (symbol, timestamp, experience_id);
 
+-- Scope-keyed durable trading state (matches scripts/migrate_scoped_clickhouse_state.py
+-- `_ddl`). Fresh installs create the scoped schema directly; existing legacy
+-- volumes must be migrated and cut over explicitly because initialization
+-- scripts only run on an empty ClickHouse data directory.
 CREATE TABLE IF NOT EXISTS aitos.trade_runtime_state (
-    trade_id String, symbol LowCardinality(String), state LowCardinality(String),
-    payload_json String, updated_at DateTime64(3, 'UTC')
-) ENGINE = ReplacingMergeTree(updated_at) ORDER BY trade_id;
+    account_scope String,
+    trade_id String,
+    symbol LowCardinality(String),
+    state LowCardinality(String),
+    payload_json String,
+    legacy_payload_json String,
+    updated_at DateTime64(3, 'UTC'),
+    source_fingerprint FixedString(64),
+    source_occurrence UInt64,
+    payload_sha256 FixedString(64)
+) ENGINE = MergeTree
+PARTITION BY toYYYYMM(updated_at)
+ORDER BY (account_scope, trade_id, updated_at, source_fingerprint, source_occurrence);
+
+CREATE TABLE IF NOT EXISTS aitos.paper_closed_trade_ledger (
+    account_scope String,
+    trade_id String,
+    payload_json String,
+    legacy_payload_json String,
+    updated_at DateTime64(3, 'UTC'),
+    source_fingerprint FixedString(64),
+    source_occurrence UInt64,
+    payload_sha256 FixedString(64)
+) ENGINE = MergeTree
+PARTITION BY toYYYYMM(updated_at)
+ORDER BY (account_scope, trade_id, updated_at, source_fingerprint, source_occurrence);
 
 CREATE TABLE IF NOT EXISTS aitos.portfolio_drawdown_state (
     asset LowCardinality(String), time DateTime64(3, 'UTC'), equity_usd Float64,

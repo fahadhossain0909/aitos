@@ -173,10 +173,21 @@ async def _watchdog(event_bus: Any) -> None:
                 "cgroup_cpu": _cgroup_cpu(),
             }
             if lag_ms >= 100:
-                _logger().warning(
-                    "event-loop scheduling lag",
-                    extra={"aitos_extra": event_bus._contention_last},
-                )
+                gate = getattr(event_bus, "_contention_lag_log_gate", None)
+                if gate is None:
+                    from aitos.logging_setup import IntervalLogGate
+
+                    gate = IntervalLogGate(5.0)
+                    event_bus._contention_lag_log_gate = gate
+                allowed, suppressed = gate.allow()
+                if allowed:
+                    payload = dict(event_bus._contention_last)
+                    if suppressed:
+                        payload["suppressed_since_last"] = suppressed
+                    _logger().warning(
+                        "event-loop scheduling lag",
+                        extra={"aitos_extra": payload},
+                    )
     finally:
         if trace_timer_owned:
             try:

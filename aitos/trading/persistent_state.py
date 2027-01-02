@@ -1545,7 +1545,8 @@ class TradeStatePersistence:
                 single_active_group=True,
             )
         )
-        self._lifecycle._execution_state_writer = self.persist_execution_state
+        if not callable(getattr(self._lifecycle, "_execution_state_writer", None)):
+            self._lifecycle._execution_state_writer = self.persist_execution_state
         self._lifecycle._execution_position_verifier = self.verify_execution_positions
         logger.info(
             "trade state persistence subscribed",
@@ -1602,10 +1603,25 @@ class TradeStatePersistence:
         self._subscriptions.clear()
         logger.info("trade state persistence shut down")
 
+    async def _persist_through_execution_writer(self, trade: Trade, event: Any) -> bool:
+        writer = getattr(self._lifecycle, "_execution_state_writer", None)
+        if not callable(writer):
+            return False
+        persist_event = getattr(writer, "persist_event", None)
+        if callable(persist_event):
+            await persist_event(
+                trade,
+                source_event_id=getattr(event, "event_id", None),
+            )
+        else:
+            await writer(trade)
+        return True
+
     async def _save_event(self, event: Any) -> None:
         try:
-            payload = dict(event.payload)
-            trade = _trade_from_dict(payload)
+            trade = _trade_from_dict(dict(event.payload))
+            if await self._persist_through_execution_writer(trade, event):
+                return
             if trade.state == TradeLifecycleState.POSITION_CLOSED:
                 archive = getattr(self._store, "save_closed_trade", None)
                 if callable(archive):
@@ -1642,8 +1658,9 @@ class TradeStatePersistence:
             return
         try:
             # The close event carries the complete immutable trade snapshot.
-            payload = dict(event.payload)
-            closed_trade = _trade_from_dict(payload)
+            closed_trade = _trade_from_dict(dict(event.payload))
+            if await self._persist_through_execution_writer(closed_trade, event):
+                return
             archive = getattr(self._store, "save_closed_trade", None)
             if callable(archive):
                 await archive(closed_trade)
@@ -1797,7 +1814,32 @@ class IdempotentOrderExecutor(OrderExecutor):
                         self._completed[key] = result
 
             task.add_done_callback(settle)
-        return await asyncio.shield(task)
+        # Use a per-caller proxy future rather than asyncio.shield. A shield
+        # future can be orphaned if caller cancellation races with inner-task
+        # failure; the owned task remains observed by the settle callback above.
+        waiter: asyncio.Future[OrderResult] = asyncio.get_running_loop().create_future()
+
+        def relay_submission_result(
+            finished: asyncio.Future[OrderResult],
+        ) -> None:
+            if waiter.done():
+                return
+            if finished.cancelled():
+                waiter.cancel()
+                return
+            exception = finished.exception()
+            if exception is not None:
+                waiter.set_exception(exception)
+            else:
+                waiter.set_result(finished.result())
+
+        task.add_done_callback(relay_submission_result)
+        try:
+            return await waiter
+        except asyncio.CancelledError:
+            if not waiter.done():
+                waiter.cancel()
+            raise
 
     async def _submit_with_recovery(
         self, key: str, request: OrderRequest
@@ -1914,6 +1956,9 @@ class IdempotentOrderExecutor(OrderExecutor):
     async def reconcile_pending_orders(self) -> dict[str, Any]:
         """Reconcile crash-window intents and detect fills without trade snapshots."""
         if self._state_store is None:
+            reconcile = getattr(self._inner, "reconcile_pending_orders", None)
+            if callable(reconcile):
+                return await reconcile()
             return {"pending": 0, "filled_unlinked": [], "terminal_unfilled": []}
         unlinked = list(await self._state_store.load_unlinked_acknowledged_orders())
         pending = await self._state_store.load_pending_order_intents()

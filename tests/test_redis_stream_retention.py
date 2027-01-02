@@ -41,6 +41,20 @@ async def test_high_volume_market_streams_are_bounded() -> None:
 
 
 @pytest.mark.asyncio
+async def test_global_trade_stream_retains_enough_events_for_bounded_research_replay() -> (
+    None
+):
+    redis = RecordingRedis()
+    bus = EventBus(redis)
+    await bus.initialize({})
+
+    await bus.publish(Event(topic="market.trade", payload={"symbol": "BTCUSDT"}))
+
+    assert RecordingRedis.xadd.await_args.kwargs["maxlen"] == 200_000
+    assert RecordingRedis.xadd.await_args.kwargs["approximate"] is True
+
+
+@pytest.mark.asyncio
 async def test_protected_streams_remain_unbounded() -> None:
     redis = RecordingRedis()
     bus = EventBus(redis)
@@ -76,3 +90,20 @@ def test_normalized_intelligence_stream_retention_can_be_overridden(
 ) -> None:
     monkeypatch.setenv("REDIS_STREAM_MAXLEN_INTELLIGENCE_EVENTS_NORMALIZED", "5000")
     assert _stream_maxlen("intelligence.events.normalized") == 5000
+
+
+def test_kline_market_streams_are_bounded_and_overridable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Kline streams are transient market transport buffers, not the canonical
+    # historical store; unbounded growth under maxmemory=noeviction can stall
+    # every XADD (including ACK-relevant writes) once Redis fills.
+    assert _stream_maxlen("market.kline") == 25_000
+    assert _stream_maxlen("market.kline.BTCUSDT.1m") == 25_000
+    monkeypatch.setenv("REDIS_STREAM_MAXLEN_MARKET_KLINE", "8000")
+    assert _stream_maxlen("market.kline") == 8000
+
+
+def test_global_market_streams_retain_recovery_headroom():
+    assert _stream_maxlen("market.ticker") == 20_000
+    assert _stream_maxlen("market.book.snapshot") == 10_000

@@ -35,3 +35,40 @@ async def test_live_subscription_can_reset_existing_group_cursor():
     redis.xgroup_setid.assert_awaited_once_with(
         "stream:market.trade", "market-scanner", id="$"
     )
+
+
+@pytest.mark.asyncio
+async def test_live_only_subscription_with_pending_recovery_resets_unread_cursor():
+    redis = AsyncMock()
+    redis.ping.return_value = True
+    bus = EventBus(redis)
+    await bus.initialize({})
+    ensure_group = AsyncMock()
+    prune_consumers = AsyncMock()
+
+    async def consume_loop(**_kwargs):
+        return None
+
+    bus._ensure_group = ensure_group
+    bus._prune_idle_consumer_records = prune_consumers
+    bus._consume_loop = consume_loop
+
+    async def handler(_event):
+        return None
+
+    subscription = await bus.subscribe(
+        "market.trade",
+        handler,
+        group="scanner-financial-ml-v1",
+        start_id="$",
+        recover_pending=True,
+    )
+    await subscription._task
+
+    ensure_group.assert_awaited_once_with(
+        "stream:market.trade",
+        "scanner-financial-ml-v1",
+        start_id="$",
+        reset_existing=True,
+    )
+    prune_consumers.assert_awaited_once()

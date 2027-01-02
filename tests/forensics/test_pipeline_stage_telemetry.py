@@ -99,3 +99,108 @@ def test_operational_entrypoints_install_pipeline_telemetry_before_runtime_start
         call_at = source.index("    install()", install_at)
         runtime_at = source.index("await _run_", call_at)
         assert install_at < call_at < runtime_at
+
+
+@pytest.mark.asyncio
+async def test_zero_transaction_timestamp_falls_back_to_valid_exchange_time():
+    class ZeroTransactionTimeWebSocket:
+        async def recv(self):
+            event_ms = int(time.time() * 1000) - 25
+            return json.dumps(
+                {
+                    "stream": "btcusdt@markPrice@1s",
+                    "data": {"s": "BTCUSDT", "T": 0, "E": event_ms},
+                }
+            )
+
+    adapter = FakeAdapter()
+    proxy = _WSReceiveProxy(ZeroTransactionTimeWebSocket(), adapter)
+
+    await proxy.recv()
+
+    sample = adapter._e2e_ws_recent[-1]
+    assert sample["exchange_event_ms"] > 0
+    assert 0 <= sample["source_age_ms"] < 1000
+
+
+@pytest.mark.asyncio
+async def test_future_exchange_timestamp_is_reported_as_clock_skew_not_zero_age():
+    class FutureTimestampWebSocket:
+        async def recv(self):
+            event_ms = int(time.time() * 1000) + 500
+            return json.dumps(
+                {
+                    "stream": "btcusdt@aggTrade",
+                    "data": {"s": "BTCUSDT", "T": event_ms, "E": event_ms},
+                }
+            )
+
+    adapter = FakeAdapter()
+    proxy = _WSReceiveProxy(FutureTimestampWebSocket(), adapter)
+
+    await proxy.recv()
+
+    sample = adapter._e2e_ws_recent[-1]
+    assert sample["source_age_ms"] is None
+    assert sample["source_clock_skew_ms"] >= 400
+    assert len(getattr(adapter, "_e2e_source_age_samples_ms", ())) == 0
+
+
+@pytest.mark.asyncio
+async def test_mark_price_uses_event_time_not_next_funding_time():
+    event_ms = int(time.time() * 1000) - 25
+    funding_ms = event_ms + 4 * 60 * 60 * 1000
+
+    class MarkPriceWebSocket:
+        async def recv(self):
+            return json.dumps(
+                {
+                    "stream": "btcusdt@markPrice@1s",
+                    "data": {
+                        "e": "markPriceUpdate",
+                        "E": event_ms,
+                        "T": funding_ms,
+                        "s": "BTCUSDT",
+                    },
+                }
+            )
+
+    adapter = FakeAdapter()
+    proxy = _WSReceiveProxy(MarkPriceWebSocket(), adapter)
+
+    await proxy.recv()
+
+    sample = adapter._e2e_ws_recent[-1]
+    assert sample["exchange_event_ms"] == event_ms
+    assert 0 <= sample["source_age_ms"] < 1000
+    assert sample["source_clock_skew_ms"] is None
+
+
+@pytest.mark.asyncio
+async def test_kline_uses_event_time_not_candle_close_time():
+    event_ms = int(time.time() * 1000) - 25
+    close_ms = event_ms + 60_000
+
+    class KlineWebSocket:
+        async def recv(self):
+            return json.dumps(
+                {
+                    "stream": "btcusdt@kline_1m",
+                    "data": {
+                        "e": "kline",
+                        "E": event_ms,
+                        "s": "BTCUSDT",
+                        "k": {"t": event_ms - 60_000, "T": close_ms},
+                    },
+                }
+            )
+
+    adapter = FakeAdapter()
+    proxy = _WSReceiveProxy(KlineWebSocket(), adapter)
+
+    await proxy.recv()
+
+    sample = adapter._e2e_ws_recent[-1]
+    assert sample["exchange_event_ms"] == event_ms
+    assert 0 <= sample["source_age_ms"] < 1000
+    assert sample["source_clock_skew_ms"] is None

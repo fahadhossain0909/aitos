@@ -1,0 +1,585 @@
+# HELP aitos_module_healthy Whether a module reports healthy (1) or not (0)
+# TYPE aitos_module_healthy gauge
+aitos_module_healthy{module="event-bus"} 1
+# TYPE aitos_event_bus_published_events gauge
+aitos_event_bus_published_events 1284918
+# TYPE aitos_event_bus_consumed_events gauge
+aitos_event_bus_consumed_events 603616
+# TYPE aitos_event_bus_acked_events gauge
+aitos_event_bus_acked_events 603597
+# TYPE aitos_event_bus_handler_failures gauge
+aitos_event_bus_handler_failures 3
+# TYPE aitos_event_bus_retry_events gauge
+aitos_event_bus_retry_events 3
+# TYPE aitos_event_bus_dlq_events gauge
+aitos_event_bus_dlq_events 0
+# TYPE aitos_event_bus_group_create_busy gauge
+aitos_event_bus_group_create_busy 79
+# TYPE aitos_event_bus_health_ping_timeout_seconds gauge
+aitos_event_bus_health_ping_timeout_seconds 1.5
+# TYPE aitos_event_bus_trimmed_unread_detected gauge
+aitos_event_bus_trimmed_unread_detected 0
+aitos_module_healthy{module="ai-kernel"} 1
+# TYPE aitos_ai_kernel_fusion_min_confidence gauge
+aitos_ai_kernel_fusion_min_confidence 0.6
+aitos_module_healthy{module="risk-engine"} 1
+# TYPE aitos_risk_engine_last_score gauge
+aitos_risk_engine_last_score 11.44
+aitos_module_healthy{module="decision-journal-repository"} 1
+# TYPE aitos_decision_journal_repository_probe_timeout_seconds gauge
+aitos_decision_journal_repository_probe_timeout_seconds 1.5
+aitos_module_healthy{module="journal-system"} 1
+# TYPE aitos_journal_system_entries_recorded gauge
+aitos_journal_system_entries_recorded 0
+# TYPE aitos_journal_system_explanations_cached gauge
+aitos_journal_system_explanations_cached 0
+# TYPE aitos_journal_system_decisions_tracked gauge
+aitos_journal_system_decisions_tracked 10
+# TYPE aitos_journal_system_decision_outcomes_linked gauge
+aitos_journal_system_decision_outcomes_linked 0
+aitos_module_healthy{module="decision-performance-evaluator"} 1
+aitos_module_healthy{module="policy-monitor-service"} 1
+# TYPE aitos_policy_monitor_service_window_size gauge
+aitos_policy_monitor_service_window_size 0
+aitos_module_healthy{module="rl-feedback-loop"} 1
+# TYPE aitos_rl_feedback_loop_updates_applied gauge
+aitos_rl_feedback_loop_updates_applied 0
+# TYPE aitos_rl_feedback_loop_avg_reward gauge
+aitos_rl_feedback_loop_avg_reward -0.1844
+# TYPE aitos_rl_feedback_loop_recent_rmultiple gauge
+aitos_rl_feedback_loop_recent_rmultiple -0.1844
+aitos_module_healthy{module="ml-explainer-feedback-loop"} 1
+# TYPE aitos_ml_explainer_feedback_loop_updates_applied gauge
+aitos_ml_explainer_feedback_loop_updates_applied 0
+# TYPE aitos_ml_explainer_feedback_loop_samples_seen gauge
+aitos_ml_explainer_feedback_loop_samples_seen 1
+aitos_module_healthy{module="attention-feedback-loop"} 1
+# TYPE aitos_attention_feedback_loop_updates_applied gauge
+aitos_attention_feedback_loop_updates_applied 0
+# TYPE aitos_attention_feedback_loop_samples_seen gauge
+aitos_attention_feedback_loop_samples_seen 1
+aitos_module_healthy{module="a-stat-feedback-loop"} 1
+# TYPE aitos_a_stat_feedback_loop_updates_applied gauge
+aitos_a_stat_feedback_loop_updates_applied 0
+# TYPE aitos_a_stat_feedback_loop_updates_restored gauge
+aitos_a_stat_feedback_loop_updates_restored 2
+# TYPE aitos_a_stat_feedback_loop_durable_outcomes gauge
+aitos_a_stat_feedback_loop_durable_outcomes 2
+# TYPE aitos_a_stat_feedback_loop_calibration_window gauge
+aitos_a_stat_feedback_loop_calibration_window 256
+aitos_module_healthy{module="knowledge-graph-writer"} 1
+# TYPE aitos_knowledge_graph_writer_writes_applied gauge
+aitos_knowledge_graph_writer_writes_applied 1400
+# TYPE aitos_knowledge_graph_writer_errors gauge
+aitos_knowledge_graph_writer_errors 0
+aitos_module_healthy{module="opportunity-scanner"} 1
+# TYPE aitos_opportunity_scanner_last_candidate_count gauge
+aitos_opportunity_scanner_last_candidate_count 0
+# TYPE aitos_opportunity_scanner_symbols_tracked gauge
+aitos_opportunity_scanner_symbols_tracked 49
+# TYPE aitos_opportunity_scanner_footprint_tick_sizes_loaded gauge
+aitos_opportunity_scanner_footprint_tick_sizes_loaded 49
+# TYPE aitos_opportunity_scanner_amt_symbols gauge
+aitos_opportunity_scanner_amt_symbols 2
+# TYPE aitos_opportunity_scanner_live_state_symbols gauge
+aitos_opportunity_scanner_live_state_symbols 49
+aitos_module_healthy{module="data-ingestion-service"} 1
+# TYPE aitos_data_ingestion_service_ticks_processed gauge
+aitos_data_ingestion_service_ticks_processed 0
+# TYPE aitos_data_ingestion_service_liquidity_events gauge
+aitos_data_ingestion_service_liquidity_events 0
+# TYPE aitos_data_ingestion_service_orderflow_events gauge
+aitos_data_ingestion_service_orderflow_events 0
+# TYPE aitos_data_ingestion_service_errors gauge
+aitos_data_ingestion_service_errors 0
+# TYPE aitos_data_ingestion_service_tasks_alive gauge
+aitos_data_ingestion_service_tasks_alive 0
+# TYPE aitos_data_ingestion_service_trade_events_received gauge
+aitos_data_ingestion_service_trade_events_received 679252
+# TYPE aitos_data_ingestion_service_trade_parse_errors gauge
+aitos_data_ingestion_service_trade_parse_errors 0
+# TYPE aitos_data_ingestion_service_trade_stream_errors gauge
+aitos_data_ingestion_service_trade_stream_errors 0
+# TYPE aitos_data_ingestion_service_trade_downstream_errors gauge
+aitos_data_ingestion_service_trade_downstream_errors 62
+# TYPE aitos_data_ingestion_service_trade_stream_restarts gauge
+aitos_data_ingestion_service_trade_stream_restarts 0
+# TYPE aitos_data_ingestion_service_trade_stream_idle_timeouts gauge
+aitos_data_ingestion_service_trade_stream_idle_timeouts 0
+# TYPE aitos_data_ingestion_service_trade_stream_messages_received gauge
+aitos_data_ingestion_service_trade_stream_messages_received 680112
+# TYPE aitos_data_ingestion_service_trade_stream_queue_waits gauge
+aitos_data_ingestion_service_trade_stream_queue_waits 0
+# TYPE aitos_data_ingestion_service_trade_stream_max_queue_depth gauge
+aitos_data_ingestion_service_trade_stream_max_queue_depth 0
+# TYPE aitos_data_ingestion_service_trade_stream_dropped gauge
+aitos_data_ingestion_service_trade_stream_dropped 54
+# TYPE aitos_data_ingestion_service_trade_stream_queue_capacity gauge
+aitos_data_ingestion_service_trade_stream_queue_capacity 10000
+# TYPE aitos_data_ingestion_service_trade_stream_batch_size gauge
+aitos_data_ingestion_service_trade_stream_batch_size 64
+# TYPE aitos_data_ingestion_service_trade_sink_concurrency gauge
+aitos_data_ingestion_service_trade_sink_concurrency 16
+# TYPE aitos_data_ingestion_service_trade_persistence_queue_size gauge
+aitos_data_ingestion_service_trade_persistence_queue_size 0
+# TYPE aitos_data_ingestion_service_trade_persistence_queue_capacity gauge
+aitos_data_ingestion_service_trade_persistence_queue_capacity 50000
+# TYPE aitos_data_ingestion_service_trade_persistence_dropped gauge
+aitos_data_ingestion_service_trade_persistence_dropped 0
+# TYPE aitos_data_ingestion_service_trade_freshness_drops gauge
+aitos_data_ingestion_service_trade_freshness_drops 54
+# TYPE aitos_data_ingestion_service_live_orderbook_levels gauge
+aitos_data_ingestion_service_live_orderbook_levels 100
+# TYPE aitos_data_ingestion_service_live_orderbook_fallback_levels gauge
+aitos_data_ingestion_service_live_orderbook_fallback_levels 100
+# TYPE aitos_data_ingestion_service_transport_fallback_count gauge
+aitos_data_ingestion_service_transport_fallback_count 0
+# TYPE aitos_data_ingestion_service_transport_recovery_count gauge
+aitos_data_ingestion_service_transport_recovery_count 0
+# TYPE aitos_data_ingestion_service_transport_rest_recovery_attempts gauge
+aitos_data_ingestion_service_transport_rest_recovery_attempts 0
+# TYPE aitos_data_ingestion_service_transport_rest_recovery_errors gauge
+aitos_data_ingestion_service_transport_rest_recovery_errors 0
+# TYPE aitos_data_ingestion_service_transport_ws_batches gauge
+aitos_data_ingestion_service_transport_ws_batches 0
+# TYPE aitos_data_ingestion_service_transport_rest_batches gauge
+aitos_data_ingestion_service_transport_rest_batches 0
+# TYPE aitos_data_ingestion_service_transport_rest_trades_recovered gauge
+aitos_data_ingestion_service_transport_rest_trades_recovered 0
+# TYPE aitos_data_ingestion_service_transport_rest_stale_trades_filtered gauge
+aitos_data_ingestion_service_transport_rest_stale_trades_filtered 0
+# TYPE aitos_data_ingestion_service_transport_rest_future_timestamps_filtered gauge
+aitos_data_ingestion_service_transport_rest_future_timestamps_filtered 0
+# TYPE aitos_data_ingestion_service_transport_rest_max_future_skew_sec gauge
+aitos_data_ingestion_service_transport_rest_max_future_skew_sec 2.0
+# TYPE aitos_data_ingestion_service_transport_rest_last_batch_count gauge
+aitos_data_ingestion_service_transport_rest_last_batch_count 0
+# TYPE aitos_data_ingestion_service_transport_rest_last_accepted_count gauge
+aitos_data_ingestion_service_transport_rest_last_accepted_count 0
+# TYPE aitos_data_ingestion_service_transport_rest_max_source_age_sec gauge
+aitos_data_ingestion_service_transport_rest_max_source_age_sec 15.0
+# TYPE aitos_data_ingestion_service_transport_fallback_active_seconds gauge
+aitos_data_ingestion_service_transport_fallback_active_seconds 0.0
+# TYPE aitos_data_ingestion_service_transport_fallback_total_seconds gauge
+aitos_data_ingestion_service_transport_fallback_total_seconds 0.0
+# TYPE aitos_data_ingestion_service_transport_ws_redis_events gauge
+aitos_data_ingestion_service_transport_ws_redis_events 0
+# TYPE aitos_data_ingestion_service_transport_rest_redis_events gauge
+aitos_data_ingestion_service_transport_rest_redis_events 0
+# TYPE aitos_data_ingestion_service_transport_ws_redis_errors gauge
+aitos_data_ingestion_service_transport_ws_redis_errors 0
+# TYPE aitos_data_ingestion_service_transport_rest_redis_errors gauge
+aitos_data_ingestion_service_transport_rest_redis_errors 0
+# TYPE aitos_data_ingestion_service_transport_ws_direct_events gauge
+aitos_data_ingestion_service_transport_ws_direct_events 0
+# TYPE aitos_data_ingestion_service_transport_rest_direct_events gauge
+aitos_data_ingestion_service_transport_rest_direct_events 0
+# TYPE aitos_data_ingestion_service_transport_ws_direct_errors gauge
+aitos_data_ingestion_service_transport_ws_direct_errors 0
+# TYPE aitos_data_ingestion_service_transport_rest_direct_errors gauge
+aitos_data_ingestion_service_transport_rest_direct_errors 0
+aitos_module_healthy{module="trade-lifecycle"} 1
+# TYPE aitos_trade_lifecycle_open_trades gauge
+aitos_trade_lifecycle_open_trades 0
+# TYPE aitos_trade_lifecycle_closed_trades gauge
+aitos_trade_lifecycle_closed_trades 2
+# TYPE aitos_trade_lifecycle_execution_faults gauge
+aitos_trade_lifecycle_execution_faults 0
+# TYPE aitos_trade_lifecycle_live_submissions gauge
+aitos_trade_lifecycle_live_submissions 0
+aitos_module_healthy{module="symbol-correlation-updater"} 1
+# TYPE aitos_symbol_correlation_updater_pairs_updated_last_run gauge
+aitos_symbol_correlation_updater_pairs_updated_last_run 1176
+# TYPE aitos_symbol_correlation_updater_errors gauge
+aitos_symbol_correlation_updater_errors 0
+aitos_module_healthy{module="market-agent"} 1
+# TYPE aitos_market_agent_consensus_weight gauge
+aitos_market_agent_consensus_weight 1.0
+aitos_module_healthy{module="risk-agent"} 1
+# TYPE aitos_risk_agent_consensus_weight gauge
+aitos_risk_agent_consensus_weight 1.5
+aitos_module_healthy{module="portfolio-agent"} 1
+# TYPE aitos_portfolio_agent_consensus_weight gauge
+aitos_portfolio_agent_consensus_weight 1.0
+aitos_module_healthy{module="learning-agent"} 1
+# TYPE aitos_learning_agent_consensus_weight gauge
+aitos_learning_agent_consensus_weight 0.8
+aitos_module_healthy{module="market-os-persistence"} 1
+# TYPE aitos_market_os_persistence_events_persisted gauge
+aitos_market_os_persistence_events_persisted 224
+# TYPE aitos_market_os_persistence_errors gauge
+aitos_market_os_persistence_errors 0
+# TYPE aitos_market_os_persistence_failed_rows_total gauge
+aitos_market_os_persistence_failed_rows_total 0
+# TYPE aitos_market_os_persistence_pending_rows gauge
+aitos_market_os_persistence_pending_rows 0
+# TYPE aitos_market_os_persistence_max_pending_rows_per_table gauge
+aitos_market_os_persistence_max_pending_rows_per_table 2000
+# TYPE aitos_market_os_persistence_pending_batches gauge
+aitos_market_os_persistence_pending_batches 0
+# TYPE aitos_market_os_persistence_retry_attempts gauge
+aitos_market_os_persistence_retry_attempts 0
+# TYPE aitos_market_os_persistence_last_failed_rows gauge
+aitos_market_os_persistence_last_failed_rows 0
+# TYPE aitos_market_os_persistence_analytics_topics gauge
+aitos_market_os_persistence_analytics_topics 10
+aitos_module_healthy{module="learning-experience-recorder-paper"} 1
+# TYPE aitos_learning_experience_recorder_paper_records_written gauge
+aitos_learning_experience_recorder_paper_records_written 10
+# TYPE aitos_learning_experience_recorder_paper_decision_events_received gauge
+aitos_learning_experience_recorder_paper_decision_events_received 10
+# TYPE aitos_learning_experience_recorder_paper_outcome_events_received gauge
+aitos_learning_experience_recorder_paper_outcome_events_received 0
+# HELP aitos_health_snapshot_age_seconds Age of the cached module health snapshot
+# TYPE aitos_health_snapshot_age_seconds gauge
+aitos_health_snapshot_age_seconds 1.895928068086505
+# HELP aitos_health_snapshot_stale Whether the health snapshot is stale
+# TYPE aitos_health_snapshot_stale gauge
+aitos_health_snapshot_stale 0
+# HELP aitos_data_flow_registry_bucket_count Total in-memory stage-symbol buckets
+# TYPE aitos_data_flow_registry_bucket_count gauge
+aitos_data_flow_registry_bucket_count 838
+# HELP aitos_data_flow_registry_symbol_bucket_count In-memory buckets keyed by a concrete symbol
+# TYPE aitos_data_flow_registry_symbol_bucket_count gauge
+aitos_data_flow_registry_symbol_bucket_count 806
+# HELP aitos_data_flow_registry_aggregate_bucket_count Aggregate in-memory stage buckets
+# TYPE aitos_data_flow_registry_aggregate_bucket_count gauge
+aitos_data_flow_registry_aggregate_bucket_count 32
+# HELP aitos_data_flow_registry_symbol_count Unique symbols represented in the in-memory registry
+# TYPE aitos_data_flow_registry_symbol_count gauge
+aitos_data_flow_registry_symbol_count 147
+# HELP aitos_data_flow_registry_stage_bucket_count In-memory stage-symbol buckets by pipeline stage
+# TYPE aitos_data_flow_registry_stage_bucket_count gauge
+aitos_data_flow_registry_stage_bucket_count{stage="gateway_queue"} 148
+aitos_data_flow_registry_stage_bucket_count{stage="gateway_event_queue_wait"} 148
+aitos_data_flow_registry_stage_bucket_count{stage="gateway_batch_fill"} 1
+aitos_data_flow_registry_stage_bucket_count{stage="redis_publish"} 148
+aitos_data_flow_registry_stage_bucket_count{stage="normalize"} 148
+aitos_data_flow_registry_stage_bucket_count{stage="live_state"} 50
+aitos_data_flow_registry_stage_bucket_count{stage="live_state_trade_handler"} 50
+aitos_data_flow_registry_stage_bucket_count{stage="market_data_local_dispatch"} 50
+aitos_data_flow_registry_stage_bucket_count{stage="live_state_order_book_handler"} 3
+aitos_data_flow_registry_stage_bucket_count{stage="redis_consumer_semaphore_wait"} 1
+aitos_data_flow_registry_stage_bucket_count{stage="redis_consumer"} 50
+aitos_data_flow_registry_stage_bucket_count{stage="redis_consumer_handler"} 1
+aitos_data_flow_registry_stage_bucket_count{stage="redis_consumer_ack"} 1
+aitos_data_flow_registry_stage_bucket_count{stage="persistence"} 3
+aitos_data_flow_registry_stage_bucket_count{stage="redis_consumer_group_serial_wait"} 1
+aitos_data_flow_registry_stage_bucket_count{stage="scanner"} 3
+aitos_data_flow_registry_stage_bucket_count{stage="scanner_rest_klines"} 3
+aitos_data_flow_registry_stage_bucket_count{stage="scanner_kline_context"} 3
+aitos_data_flow_registry_stage_bucket_count{stage="scanner_source_time_alignment"} 3
+aitos_data_flow_registry_stage_bucket_count{stage="scanner_rest_trades"} 3
+aitos_data_flow_registry_stage_bucket_count{stage="scanner_rest_order_book"} 3
+aitos_data_flow_registry_stage_bucket_count{stage="scanner_open_interest_context"} 3
+aitos_data_flow_registry_stage_bucket_count{stage="scanner_funding_context"} 3
+aitos_data_flow_registry_stage_bucket_count{stage="scanner_cpu_worker_compute"} 1
+aitos_data_flow_registry_stage_bucket_count{stage="scanner_cpu_executor_roundtrip"} 1
+aitos_data_flow_registry_stage_bucket_count{stage="scanner_cpu_executor_overhead"} 1
+aitos_data_flow_registry_stage_bucket_count{stage="scanner_cpu_slot_wait"} 1
+aitos_data_flow_registry_stage_bucket_count{stage="feature"} 3
+aitos_data_flow_registry_stage_bucket_count{stage="transport"} 1
+aitos_data_flow_registry_stage_bucket_count{stage="receive"} 1
+aitos_data_flow_registry_stage_bucket_count{stage="decode"} 1
+aitos_data_flow_registry_stage_bucket_count{stage="trade_lifecycle"} 1
+# HELP aitos_data_flow_input_rate Stage input events per second
+# TYPE aitos_data_flow_input_rate gauge
+# HELP aitos_data_flow_output_rate Stage output events per second
+# TYPE aitos_data_flow_output_rate gauge
+# HELP aitos_data_flow_latency_p99_ms Stage processing latency p99
+# TYPE aitos_data_flow_latency_p99_ms gauge
+# HELP aitos_data_flow_latency_p50_ms Stage processing latency p50
+# TYPE aitos_data_flow_latency_p50_ms gauge
+# HELP aitos_data_flow_latency_p95_ms Stage processing latency p95
+# TYPE aitos_data_flow_latency_p95_ms gauge
+# HELP aitos_data_flow_latency_sample_count Number of observed latency samples
+# TYPE aitos_data_flow_latency_sample_count gauge
+# HELP aitos_data_flow_oldest_event_age_ms Oldest queued event age
+# TYPE aitos_data_flow_oldest_event_age_ms gauge
+# HELP aitos_data_flow_source_age_ms Latest source event age
+# TYPE aitos_data_flow_source_age_ms gauge
+# HELP aitos_data_flow_drop_count Dropped events
+# TYPE aitos_data_flow_drop_count gauge
+# HELP aitos_data_flow_error_count Processing errors
+# TYPE aitos_data_flow_error_count gauge
+# HELP aitos_data_flow_queue_depth Stage queue depth
+# TYPE aitos_data_flow_queue_depth gauge
+# HELP aitos_data_flow_pressure Whether stage is under pressure (1/0)
+# TYPE aitos_data_flow_pressure gauge
+aitos_data_flow_input_rate{stage="transport"} 0.0
+aitos_data_flow_output_rate{stage="transport"} 0.0
+aitos_data_flow_latency_sample_count{stage="transport"} 0
+aitos_data_flow_queue_depth{stage="transport"} 0
+aitos_data_flow_oldest_event_age_ms{stage="transport"} 0
+aitos_data_flow_source_age_ms{stage="transport"} 0
+aitos_data_flow_drop_count{stage="transport"} 0
+aitos_data_flow_error_count{stage="transport"} 0
+aitos_data_flow_pressure{stage="transport"} 0
+aitos_data_flow_input_rate{stage="receive"} 0.0
+aitos_data_flow_output_rate{stage="receive"} 0.0
+aitos_data_flow_latency_sample_count{stage="receive"} 0
+aitos_data_flow_queue_depth{stage="receive"} 0
+aitos_data_flow_oldest_event_age_ms{stage="receive"} 0
+aitos_data_flow_source_age_ms{stage="receive"} 0
+aitos_data_flow_drop_count{stage="receive"} 0
+aitos_data_flow_error_count{stage="receive"} 0
+aitos_data_flow_pressure{stage="receive"} 0
+aitos_data_flow_input_rate{stage="decode"} 0.0
+aitos_data_flow_output_rate{stage="decode"} 0.0
+aitos_data_flow_latency_sample_count{stage="decode"} 0
+aitos_data_flow_queue_depth{stage="decode"} 0
+aitos_data_flow_oldest_event_age_ms{stage="decode"} 0
+aitos_data_flow_source_age_ms{stage="decode"} 0
+aitos_data_flow_drop_count{stage="decode"} 0
+aitos_data_flow_error_count{stage="decode"} 0
+aitos_data_flow_pressure{stage="decode"} 0
+aitos_data_flow_input_rate{stage="normalize"} 25.6
+aitos_data_flow_output_rate{stage="normalize"} 25.6
+aitos_data_flow_latency_sample_count{stage="normalize"} 0
+aitos_data_flow_queue_depth{stage="normalize"} 0
+aitos_data_flow_oldest_event_age_ms{stage="normalize"} 0
+aitos_data_flow_source_age_ms{stage="normalize"} 0
+aitos_data_flow_drop_count{stage="normalize"} 0
+aitos_data_flow_error_count{stage="normalize"} 746
+aitos_data_flow_pressure{stage="normalize"} 0
+aitos_data_flow_input_rate{stage="gateway_queue"} 25.6
+aitos_data_flow_output_rate{stage="gateway_queue"} 25.6
+aitos_data_flow_latency_sample_count{stage="gateway_queue"} 0
+aitos_data_flow_queue_depth{stage="gateway_queue"} 3025
+aitos_data_flow_oldest_event_age_ms{stage="gateway_queue"} 0
+aitos_data_flow_source_age_ms{stage="gateway_queue"} 0
+aitos_data_flow_drop_count{stage="gateway_queue"} 860
+aitos_data_flow_error_count{stage="gateway_queue"} 0
+aitos_data_flow_pressure{stage="gateway_queue"} 0
+aitos_data_flow_input_rate{stage="redis_publish"} 25.6
+aitos_data_flow_output_rate{stage="redis_publish"} 25.6
+aitos_data_flow_latency_sample_count{stage="redis_publish"} 2048
+aitos_data_flow_latency_p99_ms{stage="redis_publish"} 274.77602614089847
+aitos_data_flow_queue_depth{stage="redis_publish"} 0
+aitos_data_flow_latency_p50_ms{stage="redis_publish"} 101.7645737156272
+aitos_data_flow_latency_p95_ms{stage="redis_publish"} 212.8476737998426
+aitos_data_flow_oldest_event_age_ms{stage="redis_publish"} 0
+aitos_data_flow_source_age_ms{stage="redis_publish"} 0
+aitos_data_flow_drop_count{stage="redis_publish"} 61
+aitos_data_flow_error_count{stage="redis_publish"} 62
+aitos_data_flow_pressure{stage="redis_publish"} 0
+aitos_data_flow_input_rate{stage="redis_consumer"} 25.6
+aitos_data_flow_output_rate{stage="redis_consumer"} 25.6
+aitos_data_flow_latency_sample_count{stage="redis_consumer"} 2048
+aitos_data_flow_latency_p99_ms{stage="redis_consumer"} 2507.0926557760604
+aitos_data_flow_queue_depth{stage="redis_consumer"} 0
+aitos_data_flow_latency_p50_ms{stage="redis_consumer"} 0.1421789638698101
+aitos_data_flow_latency_p95_ms{stage="redis_consumer"} 841.1797511856985
+aitos_data_flow_oldest_event_age_ms{stage="redis_consumer"} 0
+aitos_data_flow_source_age_ms{stage="redis_consumer"} 0
+aitos_data_flow_drop_count{stage="redis_consumer"} 0
+aitos_data_flow_error_count{stage="redis_consumer"} 3
+aitos_data_flow_pressure{stage="redis_consumer"} 0
+aitos_data_flow_input_rate{stage="live_state"} 25.6
+aitos_data_flow_output_rate{stage="live_state"} 25.6
+aitos_data_flow_latency_sample_count{stage="live_state"} 0
+aitos_data_flow_queue_depth{stage="live_state"} 0
+aitos_data_flow_oldest_event_age_ms{stage="live_state"} 0
+aitos_data_flow_source_age_ms{stage="live_state"} 0
+aitos_data_flow_drop_count{stage="live_state"} 0
+aitos_data_flow_error_count{stage="live_state"} 0
+aitos_data_flow_pressure{stage="live_state"} 0
+aitos_data_flow_input_rate{stage="feature"} 0.0
+aitos_data_flow_output_rate{stage="feature"} 0.0
+aitos_data_flow_latency_sample_count{stage="feature"} 0
+aitos_data_flow_queue_depth{stage="feature"} 0
+aitos_data_flow_oldest_event_age_ms{stage="feature"} 0
+aitos_data_flow_source_age_ms{stage="feature"} 0
+aitos_data_flow_drop_count{stage="feature"} 0
+aitos_data_flow_error_count{stage="feature"} 0
+aitos_data_flow_pressure{stage="feature"} 0
+aitos_data_flow_input_rate{stage="scanner"} 0.0
+aitos_data_flow_output_rate{stage="scanner"} 0.0
+aitos_data_flow_latency_sample_count{stage="scanner"} 397
+aitos_data_flow_latency_p99_ms{stage="scanner"} 4756.892678104342
+aitos_data_flow_queue_depth{stage="scanner"} 0
+aitos_data_flow_latency_p50_ms{stage="scanner"} 1461.0817031934857
+aitos_data_flow_latency_p95_ms{stage="scanner"} 3919.306297041474
+aitos_data_flow_oldest_event_age_ms{stage="scanner"} 0
+aitos_data_flow_source_age_ms{stage="scanner"} 0
+aitos_data_flow_drop_count{stage="scanner"} 0
+aitos_data_flow_error_count{stage="scanner"} 0
+aitos_data_flow_pressure{stage="scanner"} 0
+aitos_data_flow_input_rate{stage="trade_lifecycle"} 0.0
+aitos_data_flow_output_rate{stage="trade_lifecycle"} 0.0
+aitos_data_flow_latency_sample_count{stage="trade_lifecycle"} 0
+aitos_data_flow_queue_depth{stage="trade_lifecycle"} 0
+aitos_data_flow_oldest_event_age_ms{stage="trade_lifecycle"} 0
+aitos_data_flow_source_age_ms{stage="trade_lifecycle"} 0
+aitos_data_flow_drop_count{stage="trade_lifecycle"} 0
+aitos_data_flow_error_count{stage="trade_lifecycle"} 0
+aitos_data_flow_pressure{stage="trade_lifecycle"} 0
+aitos_data_flow_input_rate{stage="persistence"} 2.7
+aitos_data_flow_output_rate{stage="persistence"} 2.8
+aitos_data_flow_latency_sample_count{stage="persistence"} 2048
+aitos_data_flow_latency_p99_ms{stage="persistence"} 878.382250261492
+aitos_data_flow_queue_depth{stage="persistence"} 0
+aitos_data_flow_latency_p50_ms{stage="persistence"} 61.32874498143792
+aitos_data_flow_latency_p95_ms{stage="persistence"} 213.64246993325645
+aitos_data_flow_oldest_event_age_ms{stage="persistence"} 0
+aitos_data_flow_source_age_ms{stage="persistence"} 0
+aitos_data_flow_drop_count{stage="persistence"} 0
+aitos_data_flow_error_count{stage="persistence"} 3
+aitos_data_flow_pressure{stage="persistence"} 0
+# HELP aitos_data_flow_issue_count Classified data-quality issues
+# TYPE aitos_data_flow_issue_count gauge
+aitos_data_flow_issue_count{stage="normalize",issue="stale"} 746
+aitos_data_flow_issue_count{stage="gateway_queue",issue="stale"} 860
+aitos_data_flow_issue_count{stage="redis_publish",issue="publish_error"} 62
+aitos_data_flow_issue_count{stage="redis_publish",issue="stale"} 61
+aitos_data_flow_issue_count{stage="redis_consumer",issue="handler_error"} 3
+aitos_data_flow_issue_count{stage="persistence",issue="processing_error"} 3
+# HELP aitos_data_flow_symbol_source_age_ms Latest observed source age per symbol
+# TYPE aitos_data_flow_symbol_source_age_ms gauge
+aitos_data_flow_symbol_source_age_ms{symbol="1000PEPEUSDT"} 162.394
+aitos_data_flow_symbol_source_age_ms{symbol="4USDT"} 158.20899999999997
+aitos_data_flow_symbol_source_age_ms{symbol="AAVEUSDT"} 193.894
+aitos_data_flow_symbol_source_age_ms{symbol="ACHUSDT"} 310.41600000000005
+aitos_data_flow_symbol_source_age_ms{symbol="ADAUSDT"} 308.966
+aitos_data_flow_symbol_source_age_ms{symbol="AEVOUSDT"} 311.598
+aitos_data_flow_symbol_source_age_ms{symbol="AGTUSDT"} 241.93200000000002
+aitos_data_flow_symbol_source_age_ms{symbol="AIOTUSDT"} 314.57
+aitos_data_flow_symbol_source_age_ms{symbol="AIOUSDT"} 1222.5680000000002
+aitos_data_flow_symbol_source_age_ms{symbol="AKEUSDT"} 868.3100000000001
+aitos_data_flow_symbol_source_age_ms{symbol="ALGOUSDT"} 152.798
+aitos_data_flow_symbol_source_age_ms{symbol="APEUSDT"} 199.096
+aitos_data_flow_symbol_source_age_ms{symbol="APRUSDT"} 397.804
+aitos_data_flow_symbol_source_age_ms{symbol="ARBUSDC"} 339.851
+aitos_data_flow_symbol_source_age_ms{symbol="ARBUSDT"} 213.424
+aitos_data_flow_symbol_source_age_ms{symbol="ARCUSDT"} 703.452
+aitos_data_flow_symbol_source_age_ms{symbol="ASTRUSDT"} 168.753
+aitos_data_flow_symbol_source_age_ms{symbol="ATUSDT"} 328.385
+aitos_data_flow_symbol_source_age_ms{symbol="AVAXUSDT"} 309.873
+aitos_data_flow_symbol_source_age_ms{symbol="BANANAUSDT"} 311.832
+aitos_data_flow_symbol_source_age_ms{symbol="BANDUSDT"} 212.29999999999998
+aitos_data_flow_symbol_source_age_ms{symbol="BANKUSDT"} 314.402
+aitos_data_flow_symbol_source_age_ms{symbol="BANUSDT"} 312.591
+aitos_data_flow_symbol_source_age_ms{symbol="BARDUSDT"} 1085.968
+aitos_data_flow_symbol_source_age_ms{symbol="BASUSDT"} 165.00500000000002
+aitos_data_flow_symbol_source_age_ms{symbol="BCHUSDT"} 307.938
+aitos_data_flow_symbol_source_age_ms{symbol="BEATUSDT"} 176.673
+aitos_data_flow_symbol_source_age_ms{symbol="BLESSUSDT"} 995.687
+aitos_data_flow_symbol_source_age_ms{symbol="BNBUSDC"} 191.386
+aitos_data_flow_symbol_source_age_ms{symbol="BNBUSDT"} 309.14000000000004
+aitos_data_flow_symbol_source_age_ms{symbol="BOMEUSDT"} 174.52
+aitos_data_flow_symbol_source_age_ms{symbol="BTCDOMUSDT"} 310.034
+aitos_data_flow_symbol_source_age_ms{symbol="BTCUSDC"} 230.069
+aitos_data_flow_symbol_source_age_ms{symbol="BTCUSDT"} 307.41400000000004
+aitos_data_flow_symbol_source_age_ms{symbol="BTCUSD_PERP"} 1356.283
+aitos_data_flow_symbol_source_age_ms{symbol="BTRUSDT"} 151.472
+aitos_data_flow_symbol_source_age_ms{symbol="CATIUSDT"} 312.02000000000004
+aitos_data_flow_symbol_source_age_ms{symbol="CETUSUSDT"} 312.41799999999995
+aitos_data_flow_symbol_source_age_ms{symbol="CHRUSDT"} 325.846
+aitos_data_flow_symbol_source_age_ms{symbol="COINUSDT"} 199.70399999999998
+aitos_data_flow_symbol_source_age_ms{symbol="DASHUSDT"} 207.383
+aitos_data_flow_symbol_source_age_ms{symbol="DIAUSDT"} 312.221
+aitos_data_flow_symbol_source_age_ms{symbol="DOGEUSDC"} 340.183
+aitos_data_flow_symbol_source_age_ms{symbol="DOGEUSDT"} 309.349
+aitos_data_flow_symbol_source_age_ms{symbol="DOGSUSDT"} 213.021
+aitos_data_flow_symbol_source_age_ms{symbol="DOTUSDT"} 309.51800000000003
+aitos_data_flow_symbol_source_age_ms{symbol="DYDXUSDT"} 297.417
+aitos_data_flow_symbol_source_age_ms{symbol="EGLDUSDT"} 868.954
+aitos_data_flow_symbol_source_age_ms{symbol="ENAUSDT"} 2023.869
+aitos_data_flow_symbol_source_age_ms{symbol="ETHUSDC"} 192.076
+aitos_data_flow_symbol_source_age_ms{symbol="ETHUSDT"} 307.734
+aitos_data_flow_symbol_source_age_ms{symbol="ETHUSDT_270326"} 542.841
+aitos_data_flow_symbol_source_age_ms{symbol="ETHUSD_PERP"} 239.644
+aitos_data_flow_symbol_source_age_ms{symbol="ETHWUSDT"} 867.7289999999999
+aitos_data_flow_symbol_source_age_ms{symbol="FHEUSDT"} 314.038
+aitos_data_flow_symbol_source_age_ms{symbol="FIGHTUSDT"} 1255.347
+aitos_data_flow_symbol_source_age_ms{symbol="FILUSDT"} 201.261
+aitos_data_flow_symbol_source_age_ms{symbol="FOGOUSDT"} 172.892
+aitos_data_flow_symbol_source_age_ms{symbol="FRAXUSDT"} 397.567
+aitos_data_flow_symbol_source_age_ms{symbol="FXSUSDT"} 310.228
+aitos_data_flow_symbol_source_age_ms{symbol="GMXUSDT"} 211.22199999999998
+aitos_data_flow_symbol_source_age_ms{symbol="GRTUSDT"} 328.115
+aitos_data_flow_symbol_source_age_ms{symbol="GUAUSDT"} 676.198
+aitos_data_flow_symbol_source_age_ms{symbol="HAEDALUSDT"} 314.73699999999997
+aitos_data_flow_symbol_source_age_ms{symbol="HOMEUSDT"} 363.301
+aitos_data_flow_symbol_source_age_ms{symbol="HUSDT"} 702.914
+aitos_data_flow_symbol_source_age_ms{symbol="ICNTUSDT"} 535.245
+aitos_data_flow_symbol_source_age_ms{symbol="INITUSDT"} 314.236
+aitos_data_flow_symbol_source_age_ms{symbol="INJUSDT"} 170.66899999999998
+aitos_data_flow_symbol_source_age_ms{symbol="IOTXUSDT"} 198.852
+aitos_data_flow_symbol_source_age_ms{symbol="IOUSDT"} 324.016
+aitos_data_flow_symbol_source_age_ms{symbol="JOEUSDT"} 200.741
+aitos_data_flow_symbol_source_age_ms{symbol="JUPUSDT"} 200.94400000000002
+aitos_data_flow_symbol_source_age_ms{symbol="KAITOUSDT"} 483.786
+aitos_data_flow_symbol_source_age_ms{symbol="KASUSDT"} 331.581
+aitos_data_flow_symbol_source_age_ms{symbol="KAVAUSDT"} 327.893
+aitos_data_flow_symbol_source_age_ms{symbol="KMNOUSDT"} 313.826
+aitos_data_flow_symbol_source_age_ms{symbol="KOMAUSDT"} 158.662
+aitos_data_flow_symbol_source_age_ms{symbol="KSMUSDT"} 201.52
+aitos_data_flow_symbol_source_age_ms{symbol="LINKUSDT"} 308.786
+aitos_data_flow_symbol_source_age_ms{symbol="LTCUSDT"} 308.405
+aitos_data_flow_symbol_source_age_ms{symbol="MAGMAUSDT"} 428.07099999999997
+aitos_data_flow_symbol_source_age_ms{symbol="MANTAUSDT"} 214.081
+aitos_data_flow_symbol_source_age_ms{symbol="MOVEUSDT"} 260.318
+aitos_data_flow_symbol_source_age_ms{symbol="MOVRUSDT"} 200.823
+aitos_data_flow_symbol_source_age_ms{symbol="MYXUSDT"} 185.795
+aitos_data_flow_symbol_source_age_ms{symbol="NAORISUSDT"} 1287.329
+aitos_data_flow_symbol_source_age_ms{symbol="NEARUSDC"} 503.33099999999996
+aitos_data_flow_symbol_source_age_ms{symbol="NEOUSDT"} 211.822
+aitos_data_flow_symbol_source_age_ms{symbol="NIGHTUSDT"} 155.803
+aitos_data_flow_symbol_source_age_ms{symbol="NOTUSDT"} 202.015
+aitos_data_flow_symbol_source_age_ms{symbol="NVDAUSDT"} 177.093
+aitos_data_flow_symbol_source_age_ms{symbol="OGUSDT"} 201.77800000000002
+aitos_data_flow_symbol_source_age_ms{symbol="ONDOUSDT"} 143.41899999999998
+aitos_data_flow_symbol_source_age_ms{symbol="ONEUSDT"} 221.366
+aitos_data_flow_symbol_source_age_ms{symbol="ONTUSDT"} 220.78900000000002
+aitos_data_flow_symbol_source_age_ms{symbol="ONUSDT"} 431.753
+aitos_data_flow_symbol_source_age_ms{symbol="OPUSDT"} 325.592
+aitos_data_flow_symbol_source_age_ms{symbol="ORDIUSDT"} 213.615
+aitos_data_flow_symbol_source_age_ms{symbol="PAXGUSDT"} 748.961
+aitos_data_flow_symbol_source_age_ms{symbol="PENGUUSDT"} 168.94600000000003
+aitos_data_flow_symbol_source_age_ms{symbol="PHAUSDT"} 202.85
+aitos_data_flow_symbol_source_age_ms{symbol="PLAYUSDT"} 452.387
+aitos_data_flow_symbol_source_age_ms{symbol="PNUTUSDC"} 200.994
+aitos_data_flow_symbol_source_age_ms{symbol="PNUTUSDT"} 194.738
+aitos_data_flow_symbol_source_age_ms{symbol="POLUSDT"} 198.404
+aitos_data_flow_symbol_source_age_ms{symbol="POWERUSDT"} 398.356
+aitos_data_flow_symbol_source_age_ms{symbol="QNTUSDT"} 176.539
+aitos_data_flow_symbol_source_age_ms{symbol="RDNTUSDT"} 310.82599999999996
+aitos_data_flow_symbol_source_age_ms{symbol="REZUSDT"} 199.524
+aitos_data_flow_symbol_source_age_ms{symbol="RIVERUSDT"} 1088.452
+aitos_data_flow_symbol_source_age_ms{symbol="RVNUSDT"} 211.618
+aitos_data_flow_symbol_source_age_ms{symbol="SANDUSDT"} 324.512
+aitos_data_flow_symbol_source_age_ms{symbol="SIRENUSDT"} 1512.4679999999998
+aitos_data_flow_symbol_source_age_ms{symbol="SKYAIUSDT"} 933.7149999999999
+aitos_data_flow_symbol_source_age_ms{symbol="SLERFUSDT"} 312.78000000000003
+aitos_data_flow_symbol_source_age_ms{symbol="SOLUSDC"} 172.412
+aitos_data_flow_symbol_source_age_ms{symbol="SOLUSDT"} 309.68600000000004
+aitos_data_flow_symbol_source_age_ms{symbol="SOLUSD_PERP"} 191.736
+aitos_data_flow_symbol_source_age_ms{symbol="SOXLUSDT"} 191.652
+aitos_data_flow_symbol_source_age_ms{symbol="SPXUSDT"} 328.61899999999997
+aitos_data_flow_symbol_source_age_ms{symbol="STRKUSDT"} 311.409
+aitos_data_flow_symbol_source_age_ms{symbol="SUIUSDT"} 311.22499999999997
+aitos_data_flow_symbol_source_age_ms{symbol="SYNUSDT"} 159.692
+aitos_data_flow_symbol_source_age_ms{symbol="TAKEUSDT"} 159.07299999999998
+aitos_data_flow_symbol_source_age_ms{symbol="TAOUSDT"} 223.601
+aitos_data_flow_symbol_source_age_ms{symbol="TIAUSDT"} 210.645
+aitos_data_flow_symbol_source_age_ms{symbol="TRXUSDT"} 308.585
+aitos_data_flow_symbol_source_age_ms{symbol="TWTUSDT"} 200.45399999999998
+aitos_data_flow_symbol_source_age_ms{symbol="UNIUSDC"} 336.964
+aitos_data_flow_symbol_source_age_ms{symbol="UNIUSDT"} 199.34
+aitos_data_flow_symbol_source_age_ms{symbol="VETUSDT"} 327.48199999999997
+aitos_data_flow_symbol_source_age_ms{symbol="VVVUSDT"} 868.7510000000001
+aitos_data_flow_symbol_source_age_ms{symbol="WCTUSDT"} 329.19100000000003
+aitos_data_flow_symbol_source_age_ms{symbol="WLDUSDC"} 158.84300000000002
+aitos_data_flow_symbol_source_age_ms{symbol="WLDUSDT"} 867.301
+aitos_data_flow_symbol_source_age_ms{symbol="WOOUSDT"} 216.812
+aitos_data_flow_symbol_source_age_ms{symbol="XAUUSDT"} 177.784
+aitos_data_flow_symbol_source_age_ms{symbol="XLMUSDT"} 217.785
+aitos_data_flow_symbol_source_age_ms{symbol="XRPUSDT"} 308.114
+aitos_data_flow_symbol_source_age_ms{symbol="XVSUSDT"} 325.35900000000004
+aitos_data_flow_symbol_source_age_ms{symbol="YBUSDT"} 407.591
+aitos_data_flow_symbol_source_age_ms{symbol="YFIUSDT"} 198.684
+aitos_data_flow_symbol_source_age_ms{symbol="ZECUSDC"} 170.77700000000002
+aitos_data_flow_symbol_source_age_ms{symbol="ZECUSDT"} 1896.29
+aitos_data_flow_symbol_source_age_ms{symbol="ZILUSDT"} 868.553
+aitos_data_flow_symbol_source_age_ms{symbol="币安人生USDT"} 1325.339

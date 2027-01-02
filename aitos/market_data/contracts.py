@@ -102,12 +102,19 @@ class MarketEvent:
     correlation_id: str | None = None
     trace_id: str | None = None
     stage_timestamps: dict[str, float] = field(default_factory=dict)
+    delivery_context: dict[str, Any] | None = field(
+        default=None, compare=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "payload", freeze_value(self.payload))
         object.__setattr__(
             self, "stage_timestamps", freeze_value(self.stage_timestamps)
         )
+        if self.delivery_context is not None:
+            object.__setattr__(
+                self, "delivery_context", freeze_value(self.delivery_context)
+            )
         if self.event_revision < 1:
             raise ValueError("event_revision must be positive")
         if self.schema_version < 1:

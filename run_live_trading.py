@@ -16,7 +16,7 @@ from aitos.app import (
     shutdown_all,
 )
 from aitos.config.paths import get_model_data_dir
-from aitos.config.settings import get_settings
+from aitos.config.settings import get_settings, resolve_postgres_oms_dsn
 from aitos.data.market_os_persistence import MarketOSPersistence
 from aitos.exchange.binance import BinanceFuturesAdapter
 from aitos.exchange.cost_adjustments import BinanceIncomeReconciliationService
@@ -270,11 +270,10 @@ async def _run_live_trading(cleanup: AsyncExitStack) -> None:
         approval_authority=approval_authority,
     )
     cleanup.push_async_callback(raw_order_executor.close)
-    postgres_dsn = os.getenv("DATABASE_URL", "").strip()
-    if not postgres_dsn:
-        raise RuntimeError(
-            "live trading requires DATABASE_URL for the canonical PostgreSQL OMS"
-        )
+    try:
+        postgres_dsn = resolve_postgres_oms_dsn()
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
     import asyncpg
 
     postgres_pool = await asyncpg.create_pool(

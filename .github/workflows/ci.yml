@@ -305,12 +305,37 @@ jobs:
       - name: Prepare safe CI environment
         run: |
           cp .env.example .env
-          printf '\nREDIS_PASSWORD=ci-only-not-used\n' >> .env
+          printf '\nREDIS_PASSWORD=ci-only-not-used\nCLICKHOUSE_PASSWORD=ci-only-not-used\nNEO4J_PASSWORD=ci-only-not-used\nPOSTGRES_PASSWORD=ci-only-not-used\n' >> .env
           sed -i 's|^AITOS_RUNTIME_IMAGE=.*|AITOS_RUNTIME_IMAGE=ghcr.io/fahadhossain0909/aitos@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|' .env
       - name: Validate Docker Compose configuration
         run: |
           docker compose config --format json > /tmp/aitos-compose.json
           AITOS_REQUIRE_DIGEST_IMAGES=true python scripts/validate_compose_policy.py /tmp/aitos-compose.json
+      - name: Verify PostgreSQL Compose initialization and persistent redeploy
+        env:
+          POSTGRES_PASSWORD: ci-only-not-used
+        run: |
+          set -euo pipefail
+          sed -i "s|^POSTGRES_DATA_DIR=.*|POSTGRES_DATA_DIR=/tmp/aitos-ci-postgres-${GITHUB_RUN_ID}|" .env
+          docker compose --profile live up -d postgres
+          wait_for_postgres() {
+            local deadline=$((SECONDS + 120))
+            while [ "$SECONDS" -lt "$deadline" ]; do
+              state=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' aitos-postgres 2>/dev/null || true)
+              if [ "$state" = healthy ]; then
+                docker exec -e PGPASSWORD="$POSTGRES_PASSWORD" aitos-postgres \
+                  psql -h 127.0.0.1 -U aitos_oms -d aitos_oms -v ON_ERROR_STOP=1 -c 'SELECT 1'
+                return 0
+              fi
+              sleep 2
+            done
+            docker logs aitos-postgres
+            return 1
+          }
+          wait_for_postgres
+          docker compose --profile live restart postgres
+          wait_for_postgres
+          docker compose --profile live down --volumes --remove-orphans
       - name: Lowercase repository name
         id: repo
         run: echo "repo=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"

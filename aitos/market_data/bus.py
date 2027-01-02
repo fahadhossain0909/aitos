@@ -7,10 +7,12 @@ import logging
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
 from aitos.core.contracts import Event
+from aitos.core.immutable import freeze_scalar_mapping_sequence
 from aitos.eventbus.contracts import EventBusProtocol, SubscriptionProtocol
 
 from .channels import (
@@ -101,6 +103,33 @@ def market_event_to_wire(event: MarketEvent) -> dict[str, Any]:
 
 
 def market_event_from_wire(payload: dict[str, Any]) -> MarketEvent:
+    event_type = MarketEventType(payload["event_type"])
+    event_payload = dict(payload.get("payload") or {})
+    if event_type is MarketEventType.BOOK_SNAPSHOT:
+        # The wire decoder receives mutable JSON lists. Freeze the known
+        # scalar-only price/quantity rows in one validated pass before the
+        # general MarketEvent deep-freeze walks the rest of the payload.
+        for side in ("bids", "asks"):
+            levels = event_payload.get(side)
+            if type(levels) is list and levels:
+                try:
+                    event_payload[side] = freeze_scalar_mapping_sequence(levels)
+                except TypeError:
+                    # Preserve compatibility with legacy/alternate level shapes.
+                    pass
+        depth_event = event_payload.get("depth_event")
+        if type(depth_event) is dict:
+            reductions = depth_event.get("reductions")
+            if type(reductions) is list and reductions:
+                try:
+                    frozen_reductions = freeze_scalar_mapping_sequence(reductions)
+                except TypeError:
+                    pass
+                else:
+                    depth_event = dict(depth_event)
+                    depth_event["reductions"] = frozen_reductions
+                    event_payload["depth_event"] = depth_event
+
     event_time_raw = payload.get("event_time") or payload.get("source_ts")
     ingest_time_raw = payload.get("ingest_time") or payload.get("received_ts")
     if event_time_raw is None or ingest_time_raw is None:
@@ -110,7 +139,7 @@ def market_event_from_wire(payload: dict[str, Any]) -> MarketEvent:
     event_time = _datetime_from_wire(event_time_raw)
     ingest_time = _datetime_from_wire(ingest_time_raw)
     return MarketEvent(
-        event_type=MarketEventType(payload["event_type"]),
+        event_type=event_type,
         exchange=str(payload["exchange"]),
         venue=str(payload.get("venue") or payload["exchange"]),
         market=str(payload["market"]),
@@ -118,7 +147,7 @@ def market_event_from_wire(payload: dict[str, Any]) -> MarketEvent:
         symbol=str(payload["symbol"]),
         instrument_id=str(payload.get("instrument_id") or payload["symbol"]),
         event_time=event_time,
-        payload=dict(payload.get("payload") or {}),
+        payload=event_payload,
         source=MarketSource(payload["source"]),
         ingest_time=ingest_time,
         event_id=str(payload["event_id"]),
@@ -136,6 +165,7 @@ def market_event_from_wire(payload: dict[str, Any]) -> MarketEvent:
 MarketEventHandler = Callable[[MarketEvent], Awaitable[Any]]
 logger = logging.getLogger(__name__)
 LOCAL_DISPATCH_QUEUE_CAPACITY = 4096
+LOCAL_DISPATCH_WORKERS = 4
 LOCAL_DISPATCH_YIELD_BUDGET_SECONDS = 0.005
 
 
@@ -152,6 +182,11 @@ class MarketDataBus:
             asyncio.Queue(maxsize=LOCAL_DISPATCH_QUEUE_CAPACITY)
         )
         self._local_dispatch_task: asyncio.Task | None = None
+        self._local_dispatch_tasks: set[asyncio.Task] = set()
+        # Multiple workers drain one bounded queue. Per-symbol locks preserve
+        # the original FIFO order for trades/book updates while allowing
+        # independent symbols to progress concurrently.
+        self._local_dispatch_symbol_locks: dict[str, asyncio.Lock] = {}
         self._local_dispatch_enqueued = 0
         self._local_dispatch_completed = 0
         self._local_dispatch_skipped = 0
@@ -245,7 +280,15 @@ class MarketDataBus:
                 self._local_dispatch_queue_wait_ms.append(
                     max(0.0, started - queued_at) * 1000.0
                 )
-                await self._dispatch_local(event)
+                # asyncio.Lock wakes waiters FIFO. Since workers acquire the
+                # symbol lock immediately after dequeue, same-symbol events
+                # retain queue order even when different symbols run in parallel.
+                symbol = str(event.symbol or "").upper()
+                symbol_lock = self._local_dispatch_symbol_locks.setdefault(
+                    symbol, asyncio.Lock()
+                )
+                async with symbol_lock:
+                    await self._dispatch_local(event)
                 self._local_dispatch_completed += 1
             except asyncio.CancelledError:
                 raise
@@ -283,12 +326,16 @@ class MarketDataBus:
     def _queue_local_dispatch(self, event: MarketEvent) -> None:
         if self._local_dispatcher is None:
             return
-        task = self._local_dispatch_task
-        if task is None or task.done():
-            self._local_dispatch_task = asyncio.create_task(
-                self._run_local_dispatch_worker(),
-                name="aitos-market-data-local-dispatch",
-            )
+        active = {task for task in self._local_dispatch_tasks if not task.done()}
+        self._local_dispatch_tasks = active
+        if not active:
+            for worker_index in range(LOCAL_DISPATCH_WORKERS):
+                task = asyncio.create_task(
+                    self._run_local_dispatch_worker(),
+                    name=f"aitos-market-data-local-dispatch-{worker_index}",
+                )
+                self._local_dispatch_tasks.add(task)
+            self._local_dispatch_task = next(iter(self._local_dispatch_tasks))
         try:
             self._local_dispatch_queue.put_nowait((event, time.perf_counter()))
             self._local_dispatch_enqueued += 1
@@ -339,6 +386,10 @@ class MarketDataBus:
         return {
             "queue_depth": self._local_dispatch_queue.qsize(),
             "queue_capacity": self._local_dispatch_queue.maxsize,
+            "worker_count": len(
+                [task for task in self._local_dispatch_tasks if not task.done()]
+            ),
+            "symbol_ordering": "fifo_per_symbol",
             "enqueued": self._local_dispatch_enqueued,
             "completed": self._local_dispatch_completed,
             "skipped_fallback_to_redis": self._local_dispatch_skipped,
@@ -358,8 +409,10 @@ class MarketDataBus:
     async def shutdown_local_dispatcher(
         self, grace_period_seconds: float = 1.0
     ) -> None:
-        task = self._local_dispatch_task
-        if task is None:
+        tasks = {task for task in self._local_dispatch_tasks if not task.done()}
+        if not tasks:
+            self._local_dispatch_task = None
+            self._local_dispatch_tasks.clear()
             return
         try:
             await asyncio.wait_for(
@@ -371,10 +424,11 @@ class MarketDataBus:
                 "local market-data dispatch did not drain before shutdown; Redis replay remains authoritative",
                 extra={"aitos_extra": self.local_dispatch_snapshot()},
             )
-        if not task.done():
+        for task in tasks:
             task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         self._local_dispatch_task = None
+        self._local_dispatch_tasks.clear()
         # Undelivered fast-path items remain in Redis for normal consumer replay.
         while True:
             try:
@@ -648,6 +702,7 @@ class MarketDataBus:
         recover_pending: bool = False,
         concurrency_class: str = "default",
         single_active_group: bool = False,
+        serialize_handlers: bool | None = None,
     ) -> SubscriptionProtocol:
         if concurrency_class not in {"default", "critical"}:
             raise ValueError("concurrency_class must be 'default' or 'critical'")
@@ -655,14 +710,18 @@ class MarketDataBus:
             isinstance(max_in_flight, bool)
             or not isinstance(max_in_flight, int)
             or max_in_flight < 1
-            or max_in_flight > 32
+            or max_in_flight > 128
         ):
-            raise ValueError("max_in_flight must be between 1 and 32")
+            raise ValueError("max_in_flight must be between 1 and 128")
         channel = channel_for(event_type, market_type)
 
         async def _handle(event: Event) -> Any:
             started = time.perf_counter()
             market_event = market_event_from_wire(event.payload)
+            if event.delivery_context is not None:
+                market_event = replace(
+                    market_event, delivery_context=dict(event.delivery_context)
+                )
             symbol = str(market_event.symbol or "")
             try:
                 from aitos.forensics.data_flow_hooks import note_trace, record_input
@@ -729,4 +788,6 @@ class MarketDataBus:
             subscribe_kwargs["concurrency_class"] = concurrency_class
         if single_active_group:
             subscribe_kwargs["single_active_group"] = True
+        if serialize_handlers is not None:
+            subscribe_kwargs["serialize_handlers"] = serialize_handlers
         return await self._event_bus.subscribe(channel, _handle, **subscribe_kwargs)

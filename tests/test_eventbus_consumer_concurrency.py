@@ -103,6 +103,8 @@ def test_consumer_read_count_never_exceeds_stream_in_flight_budget() -> None:
     assert _bounded_read_count(100, 8) == 8
     assert _bounded_read_count(5, 8) == 5
     assert _bounded_read_count(100, 0) == 1
+    assert _bounded_read_count(256, 128) == 128
+    assert _bounded_read_count(256, 64) == 64
 
 
 @pytest.mark.asyncio
@@ -266,4 +268,118 @@ async def test_malformed_wire_event_uses_durable_failure_handler(fake_redis):
     )
     assert args[3]["payload"] == "{not-json"
     assert isinstance(args[4], Exception)
+    await bus.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_pending_reclaim_respects_remaining_global_batch_budget() -> None:
+    redis = AsyncMock()
+    redis.xautoclaim.return_value = ("0-0", [], [])
+    bus = EventBus(redis_client=redis)
+
+    await bus._reclaim_pending("stream:market.trade.BTCUSDT", "g", "c", max_entries=7)
+
+    assert redis.xautoclaim.await_args.kwargs["count"] == 7
+
+
+@pytest.mark.asyncio
+async def test_pending_reclaim_budget_is_clamped_to_safe_page_limit() -> None:
+    from aitos.eventbus.redis_bus import PENDING_RECLAIM_BATCH_SIZE
+
+    redis = AsyncMock()
+    redis.xautoclaim.return_value = ("0-0", [], [])
+    bus = EventBus(redis_client=redis)
+
+    await bus._reclaim_pending(
+        "stream:market.trade.BTCUSDT", "g", "c", max_entries=10_000
+    )
+
+    assert redis.xautoclaim.await_args.kwargs["count"] == PENDING_RECLAIM_BATCH_SIZE
+
+
+def test_shared_decode_cache_measures_copy_cost_and_isolates_handler_payloads():
+    bus = EventBus(redis_client=AsyncMock())
+    event = Event(
+        topic="market.trade.BTCUSDT",
+        payload={"symbol": "BTCUSDT", "nested": {"levels": [1, 2, 3]}},
+        source_module="decoded-cache-test",
+    )
+    fields = event.to_wire()
+
+    first = bus._decode_stream_event(
+        "stream:market.trade.BTCUSDT", "1700000000000-0", fields
+    )
+    first.payload["handler_annotation"] = "first"
+    second = bus._decode_stream_event(
+        "stream:market.trade.BTCUSDT", "1700000000000-0", fields
+    )
+
+    assert "handler_annotation" not in second.payload
+    assert second.payload["nested"]["levels"] == [1, 2, 3]
+    assert first.payload["nested"] is second.payload["nested"]
+    with pytest.raises(TypeError):
+        first.payload["nested"]["levels"].append(4)
+    assert bus._decoded_event_cache_hits == 1
+    assert bus._decoded_event_cache_misses == 1
+    assert len(bus._decoded_event_decode_samples_ms) == 1
+    assert len(bus._decoded_event_copy_samples_ms) == 2
+
+
+@pytest.mark.asyncio
+async def test_ordered_concurrency_loop_uses_shared_decode_cache():
+    install_eventbus_consumer_concurrency(EventBus)
+    bus = EventBus(redis_client=AsyncMock())
+    event = Event(
+        topic="market.trade.BTCUSDT",
+        payload={"symbol": "BTCUSDT", "nested": {"levels": [1, 2]}},
+        source_module="ordered-concurrency-cache-test",
+    )
+    fields = event.to_wire()
+    seen: list[Event] = []
+
+    async def handler(decoded: Event) -> None:
+        seen.append(decoded)
+
+    for group in ("group-a", "group-b"):
+        await bus._process_message(
+            "stream:market.trade.BTCUSDT", "1700000000001-0", fields, group, handler
+        )
+
+    assert len(seen) == 2
+    seen[0].payload["handler_annotation"] = "group-a"
+    assert "handler_annotation" not in seen[1].payload
+    assert seen[0].payload["nested"] is seen[1].payload["nested"]
+    with pytest.raises(TypeError):
+        seen[0].payload["nested"]["levels"].append(99)
+    assert seen[1].payload["nested"]["levels"] == [1, 2]
+    assert bus._decoded_event_cache_hits == 1
+    assert bus._decoded_event_cache_misses == 1
+
+
+@pytest.mark.asyncio
+async def test_process_message_preserves_exact_redis_delivery_identity(fake_redis):
+    install_eventbus_consumer_concurrency(EventBus)
+    bus = EventBus(redis_client=fake_redis)
+    source = Event(
+        topic="market.trade.DELIVERY-CONTEXT",
+        payload={"symbol": "BTCUSDT", "trade_id": 991},
+    )
+    received = []
+
+    async def handler(event: Event) -> None:
+        received.append(event)
+
+    await bus._process_message(
+        b"stream:market.trade.DELIVERY-CONTEXT",
+        b"1700000000000-7",
+        source.to_wire(),
+        b"market-persistence",
+        handler,
+    )
+
+    assert received[0].delivery_context == {
+        "stream_key": "stream:market.trade.DELIVERY-CONTEXT",
+        "consumer_group": "market-persistence",
+        "entry_id": "1700000000000-7",
+    }
     await bus.shutdown()

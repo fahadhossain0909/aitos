@@ -292,6 +292,10 @@ async def build_system(
         world_intelligence_provider=world_intelligence_provider,
     )
     adaptive_compute = create_adaptive_compute_runtime(tuning)
+    from aitos.intelligence.scanner_cpu import resolve_cpu_allocation
+
+    cpu_allocation = resolve_cpu_allocation()
+    scanner._aitos_cpu_allocation = cpu_allocation
     if adaptive_compute is not None:
         scanner._aitos_adaptive_compute_runtime = adaptive_compute
         scanner._aitos_symbol_telemetry_collector = SymbolTelemetryCollector(
@@ -306,7 +310,7 @@ async def build_system(
             max(1, int(tuning.analysis.lightweight_concurrency)),
             initial_limit=min(
                 max(1, int(tuning.analysis.lightweight_concurrency)),
-                adaptive_compute.budget.cpu_workers,
+                cpu_allocation.scanner_workers,
             ),
         )
         # Optional background work is independently admitted; it never shares
@@ -315,7 +319,7 @@ async def build_system(
             max(1, int(tuning.hardware.max_background_tasks)),
             initial_limit=min(
                 max(1, int(tuning.hardware.max_background_tasks)),
-                adaptive_compute.budget.background_task_limit,
+                cpu_allocation.background_workers,
             ),
         )
         scanner._aitos_protected_symbols = {scanner._reference_symbol}
@@ -327,6 +331,7 @@ async def build_system(
                     "memory_limit_mb": adaptive_compute.resources.memory_limit_mb,
                     "memory_budget_mb": adaptive_compute.budget.memory_budget_mb,
                     "cpu_workers": adaptive_compute.budget.cpu_workers,
+                    "cpu_allocation": cpu_allocation.health_snapshot(),
                     "cpu_capacity_units": adaptive_compute.budget.cpu_capacity_units,
                     "telemetry_window_seconds": 60,
                 }
@@ -381,6 +386,9 @@ async def build_system(
         repository=market_data_repository,
         live_trade_handler=scanner.accept_live_trade,
         live_orderbook_handler=scanner.accept_live_order_book,
+        # The optional cross-market shadow consumer is a live-only Redis
+        # subscriber; preserve the complete ticker universe only when enabled.
+        publish_all_ticker_symbols=market_shadow_consumer is not None,
     )
     # Share the bounded structural-liquidity snapshot with the position context.
     scanner._aitos_liquidity_state_store = data_ingestion.live_state
@@ -902,6 +910,50 @@ class LivePortfolioTracker:
         )
 
 
+async def _record_kernel_gate_decision(
+    scanner: Any,
+    candidate: Any,
+    kernel_decision: Any,
+    minimum_confidence: float,
+) -> tuple[bool, bool, dict[str, Any]]:
+    """Persist the kernel's directional decision in the scanner gate funnel."""
+    candidate_direction = candidate.direction.value.lower()
+    kernel_direction = str(kernel_decision.direction).lower()
+    kernel_confidence = float(kernel_decision.confidence)
+    direction_matches = kernel_direction == candidate_direction
+    confidence_passes = kernel_confidence >= float(minimum_confidence)
+    details = {
+        "candidate_direction": candidate_direction,
+        "kernel_direction": kernel_direction,
+        "direction_matches": direction_matches,
+        "kernel_confidence": kernel_confidence,
+        "kernel_min_confidence": float(minimum_confidence),
+        "confidence_passes": confidence_passes,
+        "candidate_composite_score": float(candidate.composite_score),
+        "trace_id": str(getattr(candidate, "trace_id", "") or ""),
+    }
+    reasons = []
+    if not direction_matches:
+        reasons.append("kernel_direction_mismatch")
+    if not confidence_passes:
+        reasons.append("kernel_confidence_below_minimum")
+    record_funnel = getattr(scanner, "_record_funnel", None)
+    if callable(record_funnel):
+        await record_funnel(
+            symbol=str(candidate.symbol),
+            side=candidate.direction.value,
+            stage="kernel_gate",
+            accepted=not reasons,
+            reason=(
+                "kernel_direction_and_confidence_accepted"
+                if not reasons
+                else ",".join(reasons)
+            ),
+            details=details,
+        )
+    return direction_matches, confidence_passes, details
+
+
 async def run_scan_and_trade_cycle(
     components: SystemComponents,
     portfolio_tracker: PortfolioTracker,
@@ -963,12 +1015,21 @@ async def run_scan_and_trade_cycle(
             kernel_decision = await components.scanner.decide_with_kernel(
                 candidate, components.kernel
             )
-            if (
-                kernel_decision.direction != candidate.direction.value.lower()
-                or kernel_decision.confidence < components.kernel.fusion_min_confidence
-            ):
+            (
+                direction_matches,
+                confidence_passes,
+                kernel_gate_details,
+            ) = await _record_kernel_gate_decision(
+                components.scanner,
+                candidate,
+                kernel_decision,
+                components.kernel.fusion_min_confidence,
+            )
+            if not direction_matches or not confidence_passes:
                 components.scanner.record_candidate_rejection(
-                    candidate, "kernel_rejection"
+                    candidate,
+                    "kernel_rejection",
+                    diagnostics=kernel_gate_details,
                 )
                 prevalidated[id(candidate)] = (None, None)
                 continue
@@ -1169,6 +1230,10 @@ async def run_scan_and_trade_cycle(
                         "score": candidate.composite_score,
                         "kernel_confidence": decision.confidence,
                         "trade_state": trade.state.value,
+                        "rejection_reason": trade.rejection_reason,
+                        "portfolio_risk_rejection": portfolio_rejection,
+                        "candidate_id": getattr(candidate, "candidate_id", None),
+                        "opportunity_id": opportunity.opportunity_id,
                         "accepted_opportunities": accepted_opportunities,
                         "target_opportunities": target_opportunities,
                     }

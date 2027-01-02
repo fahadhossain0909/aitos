@@ -149,33 +149,48 @@ async def _import_one(
     )
 
 
-def _select_clickhouse_source(client: Any, source: str) -> tuple[str, bool]:
-    """Prefer an already scope-keyed v2/active table and verify companion counts."""
+def _clickhouse_final_clause(engine: str) -> str:
+    """Return FINAL only for engines that support merge-on-read semantics."""
+    engine_name = engine.split("(", 1)[0].strip()
+    final_engines = (
+        "ReplacingMergeTree",
+        "SummingMergeTree",
+        "AggregatingMergeTree",
+        "CollapsingMergeTree",
+        "GraphiteMergeTree",
+    )
+    return " FINAL" if any(engine_name.endswith(name) for name in final_engines) else ""
+
+
+def _select_clickhouse_source(client: Any, source: str) -> tuple[str, bool, str]:
+    """Select the scoped source, verify its retained backup, and return its FINAL clause."""
     target = f"{source}_v2"
-    backup = f"{source}_legacy_pre_scope_v1"
+    import_backup = f"{source}_import_backup_v1"
+    legacy_backup = f"{source}_legacy_pre_scope_v1"
+    backup_candidates = (import_backup, legacy_backup)
+    table_names = (source, target, *backup_candidates)
+    quoted_names = ",".join(f"'{name}'" for name in table_names)
     rows = client.query(
         "SELECT table,name FROM system.columns "
         "WHERE database=currentDatabase() AND table IN "
-        f"('{source}','{target}','{backup}')"
+        f"({quoted_names})"
     ).result_rows
     columns: dict[str, set[str]] = defaultdict(set)
     for table_name, column_name in rows:
         columns[str(table_name)].add(str(column_name))
-    candidates = [name for name in (source, target, backup) if name in columns]
-    if not candidates:
+    backup = next((name for name in backup_candidates if name in columns), None)
+    if not any(name in columns for name in table_names):
         raise RuntimeError(f"ClickHouse source table {source} is missing")
 
     if "account_scope" in columns.get(source, set()):
-        if backup not in columns:
+        if backup is None:
             raise RuntimeError(
-                f"scope-keyed active table {source} has no retained pre-scope backup"
+                f"scope-keyed active table {source} has no retained source backup; "
+                f"create {import_backup} after stopping all writers"
             )
-        selected, scoped = source, True
-        companion = backup
+        selected, scoped, companion = source, True, backup
     elif "account_scope" in columns.get(target, set()):
-        companion = (
-            source if source in columns else backup if backup in columns else None
-        )
+        companion = source if source in columns else backup
         if companion is None:
             raise RuntimeError(
                 f"scope-keyed table {target} has no retained legacy source or backup"
@@ -183,15 +198,33 @@ def _select_clickhouse_source(client: Any, source: str) -> tuple[str, bool]:
         selected, scoped = target, True
     elif source in columns:
         selected, scoped, companion = source, False, None
-    elif "account_scope" in columns.get(backup, set()):
+    elif backup is not None and "account_scope" in columns.get(backup, set()):
         selected, scoped, companion = backup, True, None
     else:
         raise RuntimeError(f"ClickHouse source table {source} has an unknown schema")
 
+    final_clause = ""
+    if scoped:
+        scoped_table_names = [selected]
+        if companion is not None:
+            scoped_table_names.append(companion)
+        quoted_scoped_names = ",".join(f"'{name}'" for name in scoped_table_names)
+        engine_rows = client.query(
+            "SELECT name,engine FROM system.tables "
+            "WHERE database=currentDatabase() AND name IN "
+            f"({quoted_scoped_names})"
+        ).result_rows
+        engines = {str(name): str(engine) for name, engine in engine_rows}
+        if selected not in engines:
+            raise RuntimeError(
+                f"ClickHouse source engine metadata is missing for {source}"
+            )
+        final_clause = _clickhouse_final_clause(engines[selected])
+
     if companion is not None:
-        # Compare physical source occurrences, not ReplacingMergeTree FINAL
-        # rows. The scoped MergeTree intentionally preserves every legacy
-        # version that FINAL would otherwise collapse.
+        # Preserve every physical source occurrence, including rows that a
+        # ReplacingMergeTree FINAL read may collapse. Compare both physical
+        # row counts and canonical fingerprints for scoped source/backup pairs.
         selected_count = int(
             client.query(f"SELECT count() FROM {selected}").result_rows[0][0]
         )
@@ -203,7 +236,69 @@ def _select_clickhouse_source(client: Any, source: str) -> tuple[str, bool]:
                 f"ClickHouse source/retained table count mismatch for {source}: "
                 f"{selected_count} != {companion_count}"
             )
-    return selected, scoped
+        scoped_fields = (
+            (
+                "account_scope",
+                "trade_id",
+                "symbol",
+                "state",
+                "legacy_payload_json",
+                "updated_at",
+                "source_fingerprint",
+                "source_occurrence",
+                "payload_sha256",
+            )
+            if source == RUNTIME_SOURCE
+            else (
+                "account_scope",
+                "trade_id",
+                "legacy_payload_json",
+                "updated_at",
+                "source_fingerprint",
+                "source_occurrence",
+                "payload_sha256",
+            )
+        )
+        if all(
+            field in columns.get(selected, set())
+            and field in columns.get(companion, set())
+            for field in scoped_fields
+        ):
+            if companion not in engines:
+                raise RuntimeError(
+                    f"ClickHouse retained backup engine metadata is missing for {source}"
+                )
+            if engines[selected] != engines[companion]:
+                raise RuntimeError(
+                    f"ClickHouse source/backup engine mismatch for {source}: "
+                    f"{engines[selected]} != {engines[companion]}"
+                )
+            tuple_fields = ",".join(scoped_fields)
+            selected_hash = client.query(
+                f"SELECT count(),sum(cityHash64(tuple({tuple_fields}))) "
+                f"FROM {selected}{final_clause}"
+            ).result_rows[0]
+            companion_hash = client.query(
+                f"SELECT count(),sum(cityHash64(tuple({tuple_fields}))) "
+                f"FROM {companion}{final_clause}"
+            ).result_rows[0]
+            if tuple(selected_hash) != tuple(companion_hash):
+                raise RuntimeError(
+                    f"ClickHouse scoped source/backup fingerprint mismatch for {source}"
+                )
+    return selected, scoped, final_clause
+
+
+def _clickhouse_fixed_string(value: Any) -> str:
+    """Decode ClickHouse FixedString values returned as bytes by clickhouse-connect."""
+    if isinstance(value, bytes):
+        try:
+            text = value.decode("ascii")
+        except UnicodeDecodeError as exc:
+            raise ValueError("ClickHouse FixedString contains non-ASCII bytes") from exc
+    else:
+        text = str(value)
+    return text.rstrip("\x00")
 
 
 def _scoped_payload_hash(payload: dict[str, Any], account_scope: str) -> str:
@@ -337,13 +432,17 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                     for source in (RUNTIME_SOURCE, CLOSED_SOURCE)
                 }
                 queries = {}
-                for source, (table_name, scoped) in selected_sources.items():
+                for source, (
+                    table_name,
+                    scoped,
+                    final_clause,
+                ) in selected_sources.items():
                     if scoped and source == RUNTIME_SOURCE:
                         query = (
                             "SELECT account_scope,trade_id,symbol,state,"
                             "legacy_payload_json,updated_at,source_fingerprint,"
                             "source_occurrence,payload_sha256 "
-                            f"FROM {table_name} FINAL ORDER BY trade_id,updated_at,"
+                            f"FROM {table_name}{final_clause} ORDER BY trade_id,updated_at,"
                             "source_fingerprint,source_occurrence "
                             "SETTINGS max_result_rows=0,max_result_bytes=0,"
                             "result_overflow_mode='throw',read_overflow_mode='throw'"
@@ -353,7 +452,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                             "SELECT account_scope,trade_id,legacy_payload_json,"
                             "updated_at,source_fingerprint,source_occurrence,"
                             "payload_sha256 "
-                            f"FROM {table_name} FINAL ORDER BY trade_id,updated_at,"
+                            f"FROM {table_name}{final_clause} ORDER BY trade_id,updated_at,"
                             "source_fingerprint,source_occurrence "
                             "SETTINGS max_result_rows=0,max_result_bytes=0,"
                             "result_overflow_mode='throw',read_overflow_mode='throw'"
@@ -452,7 +551,9 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                                         )
                                         if scoped:
                                             occurrence = int(stored_occurrence)
-                                            if fingerprint != str(stored_fingerprint):
+                                            if fingerprint != _clickhouse_fixed_string(
+                                                stored_fingerprint
+                                            ):
                                                 raise RuntimeError(
                                                     "scoped ClickHouse source fingerprint mismatch"
                                                 )
@@ -467,8 +568,11 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
                                             expected_hash = _scoped_payload_hash(
                                                 item["payload"], scope
                                             )
-                                            if expected_hash != str(
-                                                stored_payload_hash
+                                            if (
+                                                expected_hash
+                                                != _clickhouse_fixed_string(
+                                                    stored_payload_hash
+                                                )
                                             ):
                                                 raise RuntimeError(
                                                     "scoped ClickHouse canonical payload hash mismatch"

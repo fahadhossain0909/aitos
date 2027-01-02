@@ -5,6 +5,10 @@ from aitos.compute.adaptive_runtime import (
     create_adaptive_compute_runtime,
 )
 from aitos.compute.concurrency import AdaptiveConcurrencyGate, ConcurrencySnapshot
+from aitos.compute.cpu_allocation import (
+    CPUAllocation,
+    allocate_cpu_capacity,
+)
 from aitos.compute.pressure_controller import (
     PressureDecision,
     PressurePolicy,
@@ -14,12 +18,14 @@ from aitos.compute.pressure_controller import (
 )
 from aitos.compute.resource_governor import (
     CapacityPlan,
+    CPUThrottlingSnapshot,
     PressureLevel,
     ResourceBudget,
     ResourceSnapshot,
     SymbolWorkload,
     build_resource_budget,
     classify_pressure,
+    detect_cpu_throttling,
     detect_resources,
     plan_symbol_capacity,
 )
@@ -45,6 +51,9 @@ __all__ = [
     "AdaptiveConcurrencyGate",
     "CapacityPlan",
     "ConcurrencySnapshot",
+    "CPUAllocation",
+    "CPUThrottlingSnapshot",
+    "allocate_cpu_capacity",
     "PressureDecision",
     "PressureLevel",
     "PressurePolicy",
@@ -66,6 +75,7 @@ __all__ = [
     "build_resource_budget",
     "classify_pressure",
     "create_adaptive_compute_runtime",
+    "detect_cpu_throttling",
     "detect_resources",
     "estimate_symbol_workload",
     "plan_symbol_capacity",

@@ -5,6 +5,7 @@ def valid_model():
     return {
         "services": {
             "redis": {
+                "environment": {"REDIS_PASSWORD": "ci-test-password"},
                 "command": [
                     "redis-server",
                     "--appendonly",
@@ -17,7 +18,7 @@ def valid_model():
                     "noeviction",
                     "--requirepass",
                     "ci-test-password",
-                ]
+                ],
             },
             "aitos-storage-maintenance": {
                 "image": "ghcr.io/example/aitos@sha256:" + "a" * 64,
@@ -25,6 +26,7 @@ def valid_model():
             },
             "aitos-paper": {
                 "image": "ghcr.io/example/aitos@sha256:" + "a" * 64,
+                "environment": {"REDIS_PASSWORD": "ci-test-password"},
                 "volumes": [{"type": "volume", "target": "/models"}],
             },
             "aitos-live": {
@@ -78,3 +80,34 @@ def test_compose_policy_requires_all_runtime_workers_to_share_paper_image():
     model["services"]["aitos-learning"]["image"] = "ghcr.io/example/aitos:mutable"
     errors = validate(model)
     assert any("aitos-learning" in error for error in errors)
+
+
+def test_compose_policy_requires_paper_redis_authentication():
+    model = valid_model()
+    model["services"]["aitos-paper"]["environment"].pop("REDIS_PASSWORD")
+    errors = validate(model)
+    assert any(
+        "Paper must receive a non-empty REDIS_PASSWORD" in error for error in errors
+    )
+
+
+def test_compose_policy_rejects_public_database_port_publication():
+    model = valid_model()
+    model["services"]["redis"]["ports"] = [{"published": "6379", "host_ip": "0.0.0.0"}]
+    model["services"]["postgres"] = {
+        "ports": [{"published": "15432", "host_ip": ""}],
+    }
+    errors = validate(model)
+    assert any("redis publishes database port 6379" in error for error in errors)
+    assert any("postgres publishes database port 15432" in error for error in errors)
+
+
+def test_compose_policy_accepts_loopback_database_port_publication():
+    model = valid_model()
+    model["services"]["redis"]["ports"] = [
+        {"published": "6379", "host_ip": "127.0.0.1"},
+    ]
+    model["services"]["clickhouse"] = {
+        "ports": [{"published": "8123", "host_ip": "::1"}],
+    }
+    assert validate(model) == []

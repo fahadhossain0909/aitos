@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from typing import Literal
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
@@ -43,8 +44,8 @@ class RedisSettings(BaseSettings):
 
     @property
     def url(self) -> str:
-        auth = f":{self.password}@" if self.password else ""
-        return f"redis://{auth}{self.host}:{self.port}/{self.db}"
+        """Credential-free Redis endpoint; authentication is passed separately."""
+        return f"redis://{self.host}:{self.port}/{self.db}"
 
 
 class ClickHouseSettings(BaseSettings):
@@ -172,6 +173,32 @@ class AITOSSettings(BaseSettings):
     binance: BinanceSettings = Field(default_factory=BinanceSettings)
     spot: SpotSettings = Field(default_factory=SpotSettings)
     tuning: TuningSettings = Field(default_factory=load_tuning_settings)
+
+
+def resolve_postgres_oms_dsn(environ: dict[str, str] | None = None) -> str:
+    """Resolve and validate the dedicated canonical OMS PostgreSQL DSN.
+
+    DATABASE_URL remains a compatibility fallback, but SQLite and other
+    non-PostgreSQL URLs must never be passed to asyncpg for live trading.
+    """
+    source = os.environ if environ is None else environ
+    explicit = str(source.get("AITOS_POSTGRES_OMS_DSN", "")).strip()
+    fallback = str(source.get("DATABASE_URL", "")).strip()
+    dsn = explicit or fallback
+    scheme = dsn.partition("://")[0].lower()
+    if scheme not in {"postgres", "postgresql"}:
+        raise ValueError(
+            "live trading requires AITOS_POSTGRES_OMS_DSN to be a PostgreSQL "
+            "DSN (postgres:// or postgresql://); SQLite DATABASE_URL is not "
+            "valid for the canonical OMS"
+        )
+    parsed = urlparse(dsn)
+    if not parsed.path.lstrip("/") or any(ch.isspace() for ch in dsn):
+        raise ValueError(
+            "live trading requires AITOS_POSTGRES_OMS_DSN to name a PostgreSQL "
+            "database and contain no whitespace"
+        )
+    return dsn
 
 
 def get_settings() -> AITOSSettings:

@@ -17,7 +17,7 @@ jobs:
     name: Check AITOS staging storage and runtime
     runs-on: ubuntu-latest
     environment: staging
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - name: Require staging monitoring to be enabled
         env:
@@ -58,18 +58,25 @@ jobs:
           host: ${{ secrets.DEPLOY_HOST }}
           username: ${{ secrets.DEPLOY_USER }}
           key_path: /tmp/deploy_key
-          command_timeout: 5m
+          command_timeout: 40m
           script: |
             set -Eeuo pipefail
             exec 9>"$HOME/.aitos-stability.lock"
             flock 9
-            cd /opt/aitos-staging
-
-            DATA_ROOT="$(sed -n 's/^AITOS_DATA_ROOT=//p' .env | tail -n1)"
-            DATA_UUID="$(sed -n 's/^AITOS_DATA_DISK_UUID=//p' .env | tail -n1)"
-            REDIS_PASSWORD="$(sed -n 's/^REDIS_PASSWORD=//p' .env | tail -n1)"
-            CLICKHOUSE_PASSWORD="$(sed -n 's/^CLICKHOUSE_PASSWORD=//p' .env | tail -n1)"
+            PAPER_CONTAINER="${AITOS_PAPER_CONTAINER:-aitos-paper-run}"
+            REDIS_CONTAINER="${AITOS_REDIS_CONTAINER:-aitos-paper-run-redis}"
+            CLICKHOUSE_CONTAINER="${AITOS_CLICKHOUSE_CONTAINER:-aitos-paper-run-clickhouse}"
+            NEO4J_CONTAINER="${AITOS_NEO4J_CONTAINER:-aitos-paper-run-neo4j}"
+            POSTGRES_CONTAINER="${AITOS_POSTGRES_CONTAINER:-aitos-paper-run-postgres}"
+            DATA_ROOT="${AITOS_DATA_ROOT:-/home/aitos/aitos-paper-run-clean/data}"
+            REPO_DIR="${AITOS_REPO_DIR:-$HOME/aitos-pr285-deploy}"
+            DATA_UUID="${AITOS_DATA_DISK_UUID:-}"
+            REDIS_PASSWORD="$(docker exec "$REDIS_CONTAINER" printenv REDIS_PASSWORD 2>/dev/null || true)"
+            CLICKHOUSE_USER="$(docker exec "$CLICKHOUSE_CONTAINER" printenv CLICKHOUSE_USER 2>/dev/null || true)"
+            CLICKHOUSE_USER="${CLICKHOUSE_USER:-default}"
+            CLICKHOUSE_PASSWORD="$(docker exec "$CLICKHOUSE_CONTAINER" printenv CLICKHOUSE_PASSWORD 2>/dev/null || true)"
             [ -n "$DATA_ROOT" ] && [ -d "$DATA_ROOT" ] || { echo '::error::Staging data root is missing.'; exit 1; }
+            [ -f "$REPO_DIR/scripts/paper_run_clean_soak.sh" ] || { echo "::error::Paper soak script is missing: $REPO_DIR/scripts/paper_run_clean_soak.sh"; exit 1; }
 
             echo '=== Staging storage mode and boot-disk reserve ==='
             root_uuid="$(findmnt -rn -o UUID --target / | head -n1)"
@@ -89,10 +96,10 @@ jobs:
             df -h "$DATA_ROOT"
 
             echo '=== Compose services ==='
-            docker compose ps --all
+            docker ps --format 'table {{.Names}}\t{{.Status}}'
 
             echo '=== Required container health ==='
-            for container in aitos-redis aitos-clickhouse aitos-neo4j aitos-paper aitos-learning aitos-storage-maintenance aitos-redis-dlq-retention aitos-redis-stream-archive; do
+            for container in "$REDIS_CONTAINER" "$CLICKHOUSE_CONTAINER" "$NEO4J_CONTAINER" "$POSTGRES_CONTAINER" "$PAPER_CONTAINER"; do
               state="$(docker inspect --format '{{.State.Status}}' "$container" 2>/dev/null || echo missing)"
               health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container" 2>/dev/null || echo missing)"
               restarts="$(docker inspect --format '{{.RestartCount}}' "$container" 2>/dev/null || echo 0)"
@@ -104,16 +111,53 @@ jobs:
             done
 
             echo '=== Redis / ClickHouse / Neo4j connectivity ==='
-            docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" aitos-redis redis-cli ping | grep -qx PONG
-            docker exec aitos-clickhouse clickhouse-client --user default --password "$CLICKHOUSE_PASSWORD" --query 'SELECT 1' | grep -qx 1
-            curl -fsS --max-time 10 http://127.0.0.1:7474/ >/dev/null
+            docker exec -e REDISCLI_AUTH="$REDIS_PASSWORD" "$REDIS_CONTAINER" redis-cli ping | grep -qx PONG
+            docker exec "$CLICKHOUSE_CONTAINER" clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --query 'SELECT 1' | grep -qx 1
+            docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$NEO4J_CONTAINER" | grep -Eq '^(healthy|running)
 
-            echo '=== Paper runtime APIs ==='
-            curl -fsS --max-time 10 http://127.0.0.1:8092/health
-            curl -fsS --max-time 10 http://127.0.0.1:8092/metrics >/dev/null
+            echo '=== Five-minute smoke followed by 30-minute latency stability soak ==='
+            AITOS_SOAK_SMOKE_SECONDS=300 \
+            AITOS_SOAK_DURATION_SECONDS=1800 \
+            AITOS_SOAK_INTERVAL_SECONDS=60 \
+            AITOS_SOAK_HEALTH_URL=http://127.0.0.1:18090/health \
+            AITOS_SOAK_CONTAINERS="$PAPER_CONTAINER $REDIS_CONTAINER $CLICKHOUSE_CONTAINER $NEO4J_CONTAINER $POSTGRES_CONTAINER" \
+            AITOS_SOAK_OUTPUT="/home/aitos/aitos-paper-run-clean/latency-soak-$(date -u +%Y%m%dT%H%M%SZ).jsonl" \
+            bash "$REPO_DIR/scripts/paper_run_clean_soak.sh"
 
             echo '=== Recent scanner activity (observational) ==='
-            docker logs --since 60m aitos-paper 2>&1 | grep -E 'live scanner freshness|paper signal diagnostics|scanner score breakdown|scanner ranking decision|trade candidate' | tail -n 80 || true
+            docker logs --since 60m "$PAPER_CONTAINER" 2>&1 | grep -E 'live scanner freshness|paper signal diagnostics|scanner score breakdown|scanner ranking decision|trade candidate' | tail -n 80 || true
+
+            echo '=== Host resources ==='
+            uptime
+            free -h
+            df -h /
+            echo '=== Per-container resource usage ==='
+            docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}'
+            docker system df
+            echo 'VPS staging stability check passed.'
+
+      - name: Cleanup SSH key
+        if: always()
+        run: rm -f /tmp/deploy_key
+
+            docker exec "$POSTGRES_CONTAINER" pg_isready | grep -q 'accepting connections'
+
+            echo '=== Paper runtime APIs ==='
+            curl -fsS --max-time 10 http://127.0.0.1:18090/health
+            curl -fsS --max-time 10 http://127.0.0.1:18090/metrics >/dev/null
+            curl -fsS --max-time 10 http://127.0.0.1:18092/live >/dev/null
+
+            echo '=== Five-minute smoke followed by 30-minute latency stability soak ==='
+            AITOS_SOAK_SMOKE_SECONDS=300 \
+            AITOS_SOAK_DURATION_SECONDS=1800 \
+            AITOS_SOAK_INTERVAL_SECONDS=60 \
+            AITOS_SOAK_HEALTH_URL=http://127.0.0.1:18090/health \
+            AITOS_SOAK_CONTAINERS="$PAPER_CONTAINER $REDIS_CONTAINER $CLICKHOUSE_CONTAINER $NEO4J_CONTAINER" \
+            AITOS_SOAK_OUTPUT="/home/aitos/aitos-paper-run-clean/latency-soak-$(date -u +%Y%m%dT%H%M%SZ).jsonl" \
+            bash "$REPO_DIR/scripts/paper_run_clean_soak.sh"
+
+            echo '=== Recent scanner activity (observational) ==='
+            docker logs --since 60m "$PAPER_CONTAINER" 2>&1 | grep -E 'live scanner freshness|paper signal diagnostics|scanner score breakdown|scanner ranking decision|trade candidate' | tail -n 80 || true
 
             echo '=== Host resources ==='
             uptime

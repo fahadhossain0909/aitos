@@ -2,6 +2,8 @@ set -Eeuo pipefail
 cd /opt/aitos-staging
 mkdir -p "$HOME/aitos-staging-audit"
 REPORT="$HOME/aitos-staging-audit/soak.txt"
+QUEUE_HISTORY_FILE="$HOME/aitos-staging-audit/queue-depth-history.tsv"
+: > "$QUEUE_HISTORY_FILE"
 STATE_FILE="$HOME/aitos-staging-audit/soak-state.env"
 test -s "$STATE_FILE" || { echo "Missing persisted soak baseline: $STATE_FILE"; exit 1; }
 declare -A BASELINE_RESTARTS
@@ -43,9 +45,22 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
     df -h / /mnt/aitos-staging-data
     echo "--- container resource usage ---"
     docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.BlockIO}}\t{{.NetIO}}'
+    PAPER_CPU_RAW="$(docker stats --no-stream --format '{{.CPUPerc}}' aitos-paper 2>/dev/null || true)"
+    PAPER_CPU_PCT="${PAPER_CPU_RAW%%%}"
+    MAX_PAPER_CPU_PCT="${AITOS_ACCEPTANCE_MAX_PAPER_CPU_PCT:-150}"
+    if ! awk -v value="$PAPER_CPU_PCT" 'BEGIN {exit !(value ~ /^[0-9]+([.][0-9]+)?$/)}'; then
+      echo "SOAK BLOCKER: paper container CPU sample is missing/invalid: $PAPER_CPU_RAW"
+      ACCEPTANCE_STATUS=1
+    elif awk -v value="$PAPER_CPU_PCT" -v limit="$MAX_PAPER_CPU_PCT" 'BEGIN {exit !(value > limit)}'; then
+      echo "SOAK BLOCKER: paper container CPU ${PAPER_CPU_PCT}% exceeds ${MAX_PAPER_CPU_PCT}%"
+      ACCEPTANCE_STATUS=1
+    else
+      echo "paper_container_cpu_pct=$PAPER_CPU_PCT max_allowed_pct=$MAX_PAPER_CPU_PCT"
+    fi
     echo "--- market-data, event-loop and persistence acceptance telemetry ---"
-    if ! AITOS_HEALTH_HTTP_STATUS="$SOAK_HEALTH_HTTP" AITOS_HEALTH_BODY="$SOAK_HEALTH_BODY" REDIS_PASSWORD="$REDIS_PASSWORD" python3 -c '
+    if ! AITOS_HEALTH_HTTP_STATUS="$SOAK_HEALTH_HTTP" AITOS_HEALTH_BODY="$SOAK_HEALTH_BODY" REDIS_PASSWORD="$REDIS_PASSWORD" AITOS_QUEUE_HISTORY_PATH="$QUEUE_HISTORY_FILE" AITOS_ACCEPTANCE_MAX_QUEUE_GROWTH_PER_CYCLE="${AITOS_ACCEPTANCE_MAX_QUEUE_GROWTH_PER_CYCLE:-100}" python3 -c '
     import json, os, subprocess, sys
+    from pathlib import Path
     data = json.load(open(os.environ["AITOS_HEALTH_BODY"], encoding="utf-8"))
     modules = {item.get("module_id"): item.get("details", {}) for item in data.get("modules", [])}
     ingestion = modules.get("data-ingestion-service", {})
@@ -62,6 +77,34 @@ while [ "$(date +%s)" -lt "$DEADLINE" ]; do
     publisher = event_details.get("publisher", {}).get("redis_execute_latency", {})
     batch_write = persistence.get("batch_write", {})
     checks = []
+    queue_depth = persistence.get("queue_depth")
+    queue_history_path = os.environ.get("AITOS_QUEUE_HISTORY_PATH")
+    if queue_history_path and isinstance(queue_depth, (int, float)):
+        history_path = Path(queue_history_path)
+        try:
+            previous = [
+                int(line.split("\t", 1)[1])
+                for line in history_path.read_text(encoding="utf-8").splitlines()
+                if "\t" in line
+            ][-2:]
+        except FileNotFoundError:
+            previous = []
+        history_path.parent.mkdir(parents=True, exist_ok=True)
+        with history_path.open("a", encoding="utf-8") as history_file:
+            history_file.write(f"{int(__import__('time').time())}\t{int(queue_depth)}\n")
+        samples = previous + [int(queue_depth)]
+        max_growth = int(os.environ.get("AITOS_ACCEPTANCE_MAX_QUEUE_GROWTH_PER_CYCLE", "100"))
+        if (
+            len(samples) == 3
+            and samples[0] < samples[1] < samples[2]
+            and samples[2] - samples[0] > max_growth
+        ):
+            checks.append(
+                "canonical persistence queue grew monotonically by "
+                f"{samples[2] - samples[0]} rows across three soak cycles"
+            )
+    elif queue_history_path:
+        checks.append("canonical persistence queue-depth sample is missing")
     health_http_status = os.environ.get("AITOS_HEALTH_HTTP_STATUS", "000")
     if health_http_status != "200":
         checks.append(f"health endpoint HTTP status is {health_http_status}, expected 200")

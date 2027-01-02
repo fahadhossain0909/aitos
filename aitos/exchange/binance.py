@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
-import json
 import os
 import time
 from collections.abc import AsyncIterator, Callable
@@ -15,6 +14,7 @@ from urllib.parse import urlencode
 
 import aiohttp
 
+from aitos.core.json_codec import loads as json_loads
 from aitos.exchange.base import ExchangeAdapter
 from aitos.exchange.connect_raw_dynamic import connect_raw_dynamic
 from aitos.exchange.managed_streams import ManagedOrderBookStream, ManagedStreamSet
@@ -730,7 +730,7 @@ class BinanceFuturesAdapter(ExchangeAdapter):
                                     },
                                 )
                                 first_message = False
-                            envelope = json.loads(raw_message)
+                            envelope = json_loads(raw_message)
                             if direct_stream is not None:
                                 payload, stream_name = envelope, direct_stream
                             else:
@@ -945,7 +945,10 @@ class BinanceFuturesAdapter(ExchangeAdapter):
         return ManagedStreamSet(self, "klines", streams, to_stream=to_stream)
 
     def stream_order_book_managed(
-        self, symbols: list[str], levels: int = 20
+        self,
+        symbols: list[str],
+        levels: int = 20,
+        snapshot_levels: int | None = None,
     ) -> ManagedOrderBookStream:
         """Long-lived orderbook subscription; update via ``update_symbols()``.
 
@@ -953,7 +956,9 @@ class BinanceFuturesAdapter(ExchangeAdapter):
         symbol-set updates — only newly-added symbols get REST-bootstrapped,
         instead of every symbol being re-bootstrapped on every change.
         """
-        return ManagedOrderBookStream(self, symbols, levels)
+        return ManagedOrderBookStream(
+            self, symbols, levels, snapshot_levels=snapshot_levels
+        )
 
     async def __aenter__(self) -> BinanceFuturesAdapter:
         await self.connect()

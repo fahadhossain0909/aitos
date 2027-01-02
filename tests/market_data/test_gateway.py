@@ -59,6 +59,29 @@ async def test_gateway_accepts_stale_rest_as_degraded_recovery() -> None:
     assert gateway.health.degraded is True
 
 
+@pytest.mark.parametrize(
+    "event_type",
+    [MarketEventType.OPEN_INTEREST, MarketEventType.INSTRUMENT],
+)
+@pytest.mark.asyncio
+async def test_gateway_accepts_expected_rest_polled_auxiliary_channels_without_degrading(
+    event_type: MarketEventType,
+) -> None:
+    gateway = MarketDataGateway(
+        "binance",
+        "usd_m_futures",
+        lambda _: None,
+        GatewayConfig(max_source_age_seconds=15),
+    )
+    gateway.begin_connect()
+    gateway.mark_connected()
+
+    assert gateway.accept(_event(MarketSource.REST, 20, event_type=event_type)) is True
+    assert gateway.state is GatewayState.CONNECTED
+    assert gateway.health.degraded is False
+    assert gateway.health.last_error_stage is None
+
+
 @pytest.mark.asyncio
 async def test_gateway_publishes_and_exposes_queue_depth() -> None:
     published = []
@@ -142,6 +165,26 @@ async def test_gateway_records_slow_publisher_calls_separately_from_queue_wait()
     assert publisher["avg_ms"] >= 100.0
     assert publisher["max_ms"] >= publisher["avg_ms"]
     assert publisher["measurement"].startswith("one gateway publish call")
+
+
+def test_gateway_snapshot_reuses_latency_summaries_for_one_second(monkeypatch):
+    gateway = MarketDataGateway("binance", "usd_m_futures", lambda _: None)
+    calls = 0
+    original = gateway._latency_summary
+
+    def counted(samples):
+        nonlocal calls
+        calls += 1
+        return original(samples)
+
+    monkeypatch.setattr(gateway, "_latency_summary", counted)
+    gateway.snapshot()
+    gateway.snapshot()
+    assert calls == 3
+
+    gateway._latency_summary_cache_at -= 2.0
+    gateway.snapshot()
+    assert calls == 6
 
 
 @pytest.mark.asyncio
@@ -273,7 +316,13 @@ async def test_gateway_trace_separates_source_to_ingest_from_post_ingest_age():
     traces = [call.kwargs["extra"] for call in note_trace.call_args_list]
     ingress = next(extra for extra in traces if extra.get("phase") == "ingress")
     assert [extra["phase"] for extra in traces] == ["ingress", "enqueued"]
-    assert 3900 <= ingress["event_age_ms"] <= 4100
+    # Assert the decomposition, not a narrow wall-clock interval: CI
+    # scheduling jitter can move the absolute age while the source/ingest
+    # boundaries remain correct.
+    assert ingress["event_age_ms"] == pytest.approx(
+        ingress["source_to_ingest_ms"] + ingress["ingest_to_gateway_ms"],
+        abs=1.0,
+    )
     assert 2700 <= ingress["source_to_receive_ms"] <= 2900
     assert 1000 <= ingress["receive_to_gateway_ms"] <= 1400
     assert 8 <= ingress["websocket_decode_ms"] <= 12
@@ -697,3 +746,40 @@ async def test_full_protected_queue_drops_without_linear_scan(monkeypatch):
         gateway.queue.get_nowait().sequence,
         gateway.queue.get_nowait().sequence,
     ] == [0, 1]
+
+
+@pytest.mark.asyncio
+async def test_gateway_nonempty_drain_skips_wait_for_for_queue_get(monkeypatch):
+    class BatchPublisher:
+        async def publish(self, _event):
+            raise AssertionError("batch publisher should be used")
+
+        async def publish_many(self, _events):
+            return None
+
+    publisher = BatchPublisher()
+    gateway = MarketDataGateway(
+        "binance",
+        "usd_m_futures",
+        publisher.publish,
+        GatewayConfig(
+            queue_capacity=8,
+            publish_batch_size=8,
+            publish_batch_window_seconds=0.0,
+        ),
+    )
+    gateway.begin_connect()
+    gateway.mark_connected()
+    assert gateway.accept(_event(MarketSource.WEBSOCKET, sequence=1))
+    assert gateway.accept(_event(MarketSource.WEBSOCKET, sequence=2))
+
+    waited = []
+
+    async def tracked_wait_for(awaitable, timeout):
+        waited.append(awaitable.cr_code.co_name)
+        return await awaitable
+
+    monkeypatch.setattr(asyncio, "wait_for", tracked_wait_for)
+    assert await gateway.drain_once() is True
+
+    assert waited == ["publish_many"]
