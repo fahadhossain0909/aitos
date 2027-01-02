@@ -1545,7 +1545,8 @@ class TradeStatePersistence:
                 single_active_group=True,
             )
         )
-        self._lifecycle._execution_state_writer = self.persist_execution_state
+        if not callable(getattr(self._lifecycle, "_execution_state_writer", None)):
+            self._lifecycle._execution_state_writer = self.persist_execution_state
         self._lifecycle._execution_position_verifier = self.verify_execution_positions
         logger.info(
             "trade state persistence subscribed",
@@ -1602,10 +1603,25 @@ class TradeStatePersistence:
         self._subscriptions.clear()
         logger.info("trade state persistence shut down")
 
+    async def _persist_through_execution_writer(self, trade: Trade, event: Any) -> bool:
+        writer = getattr(self._lifecycle, "_execution_state_writer", None)
+        if not callable(writer):
+            return False
+        persist_event = getattr(writer, "persist_event", None)
+        if callable(persist_event):
+            await persist_event(
+                trade,
+                source_event_id=getattr(event, "event_id", None),
+            )
+        else:
+            await writer(trade)
+        return True
+
     async def _save_event(self, event: Any) -> None:
         try:
-            payload = dict(event.payload)
-            trade = _trade_from_dict(payload)
+            trade = _trade_from_dict(dict(event.payload))
+            if await self._persist_through_execution_writer(trade, event):
+                return
             if trade.state == TradeLifecycleState.POSITION_CLOSED:
                 archive = getattr(self._store, "save_closed_trade", None)
                 if callable(archive):
@@ -1642,8 +1658,9 @@ class TradeStatePersistence:
             return
         try:
             # The close event carries the complete immutable trade snapshot.
-            payload = dict(event.payload)
-            closed_trade = _trade_from_dict(payload)
+            closed_trade = _trade_from_dict(dict(event.payload))
+            if await self._persist_through_execution_writer(closed_trade, event):
+                return
             archive = getattr(self._store, "save_closed_trade", None)
             if callable(archive):
                 await archive(closed_trade)
