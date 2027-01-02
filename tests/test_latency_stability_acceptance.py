@@ -217,6 +217,19 @@ def test_degraded_ready_smoke_is_safe_to_continue_to_soak():
     assert any("health probe is degraded" in item for item in report["warnings"])
 
 
+def test_critical_module_unhealthy_is_not_safe_to_continue():
+    samples = _stable_samples()
+    samples[0]["critical_unhealthy_modules"] = ["risk-engine"]
+
+    report = evaluate_samples(samples, require_soak=False)
+
+    assert report["passed"] is False
+    assert report["safe_to_continue"] is False
+    assert any(
+        "critical modules unhealthy" in item for item in report["fatal_failures"]
+    )
+
+
 def test_unhealthy_runtime_is_not_safe_to_continue():
     samples = _stable_samples()
     samples[0]["health_http_code"] = 503
