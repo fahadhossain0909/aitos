@@ -768,6 +768,11 @@ class OpportunityScanner(AITOSModule):
         self._funnel_store_processing_ms: deque[float] = deque(maxlen=2048)
         self._funnel_batch_sizes: deque[int] = deque(maxlen=2048)
         self._funnel_batch_processing_ms: deque[float] = deque(maxlen=2048)
+        # Terminal rejection attribution is secondary to scan completion. Keep
+        # a bounded set of background writes so SQLite contention cannot hold
+        # the symbol scanner's critical path; shutdown drains accepted writes.
+        self._terminal_rejection_tasks: set[asyncio.Task[None]] = set()
+        self._terminal_rejection_max_pending = 256
 
     def apply_tuning_settings(self, settings: TuningSettings) -> None:
         """Apply runtime-safe scanner budgets; universe changes require restart."""
@@ -1250,6 +1255,21 @@ class OpportunityScanner(AITOSModule):
             funnel_task.cancel()
             await asyncio.gather(funnel_task, return_exceptions=True)
             self._funnel_worker_task = None
+        terminal_rejection_tasks = tuple(
+            getattr(self, "_terminal_rejection_tasks", set())
+        )
+        if terminal_rejection_tasks:
+            done, pending = await asyncio.wait(
+                terminal_rejection_tasks,
+                timeout=max(0.0, float(grace_period_seconds)),
+            )
+            if pending:
+                logger.warning(
+                    "terminal rejection writes exceeded scanner shutdown grace; "
+                    "waiting for accepted attribution writes before closing SQLite",
+                    extra={"aitos_extra": {"pending": len(pending)}},
+                )
+                await asyncio.gather(*pending, return_exceptions=True)
         while self._reconcile_financial_ml_labels():
             pass
         self._candidate_outcomes.close()
@@ -3815,14 +3835,35 @@ class OpportunityScanner(AITOSModule):
             trace_id=_ACTIVE_SCAN_TRACE_ID.get() or None,
             market_snapshot_version=market_snapshot_version,
         )
-        # Rejection attribution touches several synchronous SQLite stores. Keep
-        # that durable work off the event loop so a busy ledger cannot stall
-        # WebSocket ingestion, persistence ACKs, or Gateway publication.
-        await _timed_scanner_await(
-            "scanner_terminal_rejection_persistence",
-            symbol,
+        # Rejection attribution touches several synchronous SQLite stores. It
+        # must not hold the symbol-analysis path open while those stores contend
+        # for locks. Retain and drain accepted background writes at shutdown.
+        pending = getattr(self, "_terminal_rejection_tasks", None)
+        if pending is None:
+            pending = set()
+            self._terminal_rejection_tasks = pending
+        maximum = max(1, int(getattr(self, "_terminal_rejection_max_pending", 256)))
+        if len(pending) >= maximum:
+            await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        task = asyncio.create_task(
             asyncio.to_thread(self.record_candidate_rejection, candidate, reason),
+            name=f"scanner-terminal-rejection-{symbol.upper()}",
         )
+        pending.add(task)
+
+        def _finish_rejection_write(completed: asyncio.Task[None]) -> None:
+            pending.discard(completed)
+            try:
+                completed.result()
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                logger.exception(
+                    "terminal scanner rejection persistence failed",
+                    extra={"aitos_extra": {"symbol": symbol, "reason": reason}},
+                )
+
+        task.add_done_callback(_finish_rejection_write)
 
     def record_candidate_rejection(
         self,
