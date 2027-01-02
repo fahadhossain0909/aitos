@@ -60,6 +60,27 @@ def test_staging_rollback_preflight_requires_immutable_image_and_explicit_degrad
     assert "ready?compact=market-data" in workflow
 
 
+
+def test_staging_deployment_captures_latency_baseline_before_source_replacement():
+    deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
+
+    baseline_capture = deploy.index("Partial-improvement rollback baseline saved")
+    source_replacement = deploy.index("find \"$APP_DIR\" -mindepth 1 -maxdepth 1 -exec rm -rf")
+    assert baseline_capture < source_replacement
+    assert ".aitos-staging-previous-health.json" in deploy
+    assert "scanner_symbol_p95_ms" in deploy
+    assert "event_loop_p95_ms" in deploy
+
+
+def test_rollback_preserves_measured_partial_improvement_without_strict_readiness():
+    rollback = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
+
+    comparison = rollback.index("staging_candidate_improvement.py")
+    rollback_mutation = rollback.index('echo "Rolling back AITOS runtime')
+    assert comparison < rollback_mutation
+    assert "candidate_improved=true" in rollback
+    assert "measured partial improvement; preserving it" in rollback
+
 def test_rollback_skips_when_preflight_failed_before_runtime_mutation():
     script = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
 
