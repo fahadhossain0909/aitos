@@ -1,5 +1,11 @@
+import json
+from io import BytesIO
+from urllib.error import HTTPError
+
+from scripts import latency_stability_acceptance
 from scripts.latency_stability_acceptance import (
     _extract_health,
+    _fetch_health_snapshot,
     _parse_size,
     _thread_cpu_percent,
     evaluate_samples,
@@ -123,6 +129,9 @@ def test_extract_health_preserves_scanner_stage_latency():
                 "module_id": "data-ingestion-service",
                 "details": {
                     "canonical_persistence": {
+                        "table_write_latency": {
+                            "market_event_versions": {"p95_ms": 30.0, "max_ms": 50.0}
+                        },
                         "inbox_stage_latency": {
                             "registration": {"count": 10, "p95_ms": 12.0},
                             "batch_freeze": {"count": 10, "p95_ms": 13.0},
@@ -144,6 +153,7 @@ def test_extract_health_preserves_scanner_stage_latency():
     assert metrics["scanner_stage_p99_max_ms"] == 25.0
     assert metrics["persistence_inbox_registration_p95_ms"] == 12.0
     assert metrics["persistence_inbox_completion_p95_ms"] == 16.0
+    assert metrics["clickhouse_table_write_p95_ms"] == 30.0
 
 
 def test_thread_cpu_percent_reports_main_loop_and_worker_cores():
@@ -169,6 +179,54 @@ def test_parse_docker_memory_sizes():
     assert _parse_size("1024B / 2GiB") == 1024
     assert _parse_size("not-a-size") is None
 
+
+
+def test_degraded_http_503_health_snapshot_is_parsed(monkeypatch):
+    payload = json.dumps({"status": "degraded", "startup_ready": True}).encode()
+    error = HTTPError(
+        "http://127.0.0.1:18092/health",
+        503,
+        "Service Unavailable",
+        {},
+        BytesIO(payload),
+    )
+
+    def raise_degraded_response(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(latency_stability_acceptance, "urlopen", raise_degraded_response)
+
+    status, data = _fetch_health_snapshot("http://127.0.0.1:18092/health")
+
+    assert status == 503
+    assert data["status"] == "degraded"
+    assert data["startup_ready"] is True
+
+
+def test_degraded_ready_smoke_is_safe_to_continue_to_soak():
+    samples = _stable_samples()
+    for sample in samples[:5]:
+        sample["health_http_code"] = 503
+        sample["health_status"] = "degraded"
+
+    report = evaluate_samples(samples, require_soak=False)
+
+    assert report["passed"] is False
+    assert report["safe_to_continue"] is True
+    assert report["fatal_failures"] == []
+    assert any("health probe is degraded" in item for item in report["warnings"])
+
+
+def test_unhealthy_runtime_is_not_safe_to_continue():
+    samples = _stable_samples()
+    samples[0]["health_http_code"] = 503
+    samples[0]["health_status"] = "unhealthy"
+
+    report = evaluate_samples(samples, require_soak=False)
+
+    assert report["passed"] is False
+    assert report["safe_to_continue"] is False
+    assert any("overall health was unhealthy" in item for item in report["fatal_failures"])
 
 def test_stable_smoke_and_soak_pass():
     report = evaluate_samples(_stable_samples())
