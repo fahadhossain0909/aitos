@@ -1663,9 +1663,7 @@ class OpportunityScanner(AITOSModule):
         """Enqueue related gate decisions together so the durable ledger batches them."""
         if not events:
             return
-        await asyncio.gather(
-            *(self._record_funnel(**dict(event)) for event in events)
-        )
+        await asyncio.gather(*(self._record_funnel(**dict(event)) for event in events))
 
     async def _record_funnel(self, **event: Any) -> None:
         """Queue batched diagnostics and await durable decision-ledger completion."""
