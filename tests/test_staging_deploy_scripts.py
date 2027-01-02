@@ -177,4 +177,4 @@ def test_staging_memory_budget_is_bounded_for_the_target_vps():
     assert '"${NEO4J_PAGECACHE_SIZE:-1G}"' in compose
     assert '"${NEO4J_HEAP_MAX_SIZE:-1G}"' in compose
     assert "STAGING_MIN_MEMORY_KB: ${{ env.STAGING_MIN_MEMORY_KB }}" in workflow
-    assert "STAGING_MIN_VCPUS: ${{ env.STAGING_MIN_VCPUS }}" in 
+    assert "STAGING_MIN_VCPUS: ${{ env.STAGING_MIN_VCPUS }}" in workflow
