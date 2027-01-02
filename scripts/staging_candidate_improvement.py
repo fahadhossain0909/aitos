@@ -6,6 +6,7 @@ better than the deployed baseline. This helper allows rollback_deploy.sh to
 retain such a candidate when the process is healthy, no critical module is
 unhealthy, and at least one sufficiently sampled latency metric improves.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -107,7 +108,10 @@ def capture(health_path: Path, baseline_path: Path) -> int:
     payload = json.loads(health_path.read_text(encoding="utf-8"))
     metrics = extract_metrics(payload)
     if not metrics:
-        print("No usable latency metrics in pre-deployment health snapshot.", file=sys.stderr)
+        print(
+            "No usable latency metrics in pre-deployment health snapshot.",
+            file=sys.stderr,
+        )
         return 1
     baseline = {
         "captured_at": datetime.now(timezone.utc).isoformat(),
