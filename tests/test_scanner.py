@@ -610,6 +610,9 @@ async def test_scanner_blocks_ltf_long_when_htf_is_bearish(event_bus):
     )
     await scanner.initialize({})
     assert await scanner.scan_symbol("BTCUSDT") is None
+    pending_rejections = tuple(scanner._terminal_rejection_tasks)
+    if pending_rejections:
+        await asyncio.gather(*pending_rejections)
     with scanner._candidate_outcomes._lock:
         rows = scanner._candidate_outcomes._conn.execute(
             "SELECT reason, entry_price, side FROM candidate_rejections"
