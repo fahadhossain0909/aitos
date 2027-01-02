@@ -198,7 +198,12 @@ class PostgresOMSOutboxProjector:
                         "TRADE_SNAPSHOT",
                         "TRADE_COST_ADJUSTMENT",
                     }
-                    and isinstance(event.payload.get("trade"), dict)
+                    and (
+                        isinstance(event.payload.get("trade"), dict)
+                        # Legacy imports keep the full Trade JSON in the immutable
+                        # evidence ledger; latest_snapshot() verifies and resolves it.
+                        or isinstance(event.payload.get("legacy_source"), dict)
+                    )
                 ),
                 None,
             )
