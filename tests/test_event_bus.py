@@ -247,7 +247,7 @@ async def test_subscribe_rejects_invalid_in_flight_limit(event_bus):
             "market.parallel.too-large",
             handler,
             group="invalid-parallel-too-large",
-            max_in_flight=65,
+            max_in_flight=129,
         )
 
 
