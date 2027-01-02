@@ -379,3 +379,16 @@ def test_expire_stale_rejection_diagnostics_records_explicit_reason(tmp_path):
     assert snapshot["by_unresolved_reason"] == {
         "expired_unmarked_rejection_diagnostic": 1
     }
+
+
+def test_decision_ledger_uses_wal_normal_sync_and_expiry_index(tmp_path):
+    ledger = DecisionOutcomeLedger(tmp_path / "decision-ledger-performance.sqlite3")
+
+    with ledger._connect() as connection:
+        assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert connection.execute("PRAGMA synchronous").fetchone()[0] == 1
+        indexes = {
+            row[1] for row in connection.execute("PRAGMA index_list(decision_outcomes)")
+        }
+
+    assert "idx_decision_unresolved_expiry" in indexes
