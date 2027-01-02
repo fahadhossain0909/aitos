@@ -222,7 +222,7 @@ async def test_trade_cursor_is_not_advanced_when_live_state_update_fails(event_b
 
 @pytest.mark.parametrize(
     ("cpu_worker_budget", "expected_workers", "expected_in_flight"),
-    [(1, 1, 32), (2, 2, 64), (3, 4, 128), (4, 5, 128), (6, 6, 128), (8, 6, 128)],
+    [(1, 1, 32), (2, 2, 64), (3, 4, 128), (4, 5, 128), (5, 6, 128), (6, 6, 128), (8, 6, 128)],
 )
 def test_persistence_worker_fanout_scales_with_cpu_budget(
     cpu_worker_budget, expected_workers, expected_in_flight
