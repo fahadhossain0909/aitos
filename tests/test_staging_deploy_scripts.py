@@ -368,7 +368,9 @@ def test_runtime_audit_supports_clean_run_container_names_and_optional_services(
 def test_rollback_preserves_a_live_strict_ready_candidate_on_acceptance_failure():
     script = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
 
-    candidate_guard = script.index("Candidate image is live and strict-ready; preserving it")
+    candidate_guard = script.index(
+        "Candidate image is live and strict-ready; preserving it"
+    )
     rollback_mutation = script.index('echo "Rolling back AITOS runtime')
     assert candidate_guard < rollback_mutation
     assert 'candidate_state" == running' in script
