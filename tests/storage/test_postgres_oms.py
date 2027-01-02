@@ -235,10 +235,17 @@ async def test_postgres_oms_fencing_cas_idempotency_and_hash_chain():
         await writer(trade_snapshot)
         assert projected == [trade_snapshot.to_dict()]
         assert (await writer.latest_snapshot("trade-1"))["state"] == "position_opened"
+        # Replaying the identical snapshot is idempotent and must not create
+        # another canonical revision or a redundant projection write.
+        await writer(trade_snapshot)
+        assert len(projected) == 1
 
         async def broken_projection(_trade):
             raise RuntimeError("projection unavailable")
 
+        # A materially changed snapshot must still commit canonically and
+        # surface a failed projection so the transactional outbox can replay it.
+        trade_snapshot.sl_price = 94.0
         broken = PostgresLifecycleStateWriter(oms, second_fence, broken_projection)
         with pytest.raises(RuntimeError, match="projection unavailable"):
             await broken(trade_snapshot)
