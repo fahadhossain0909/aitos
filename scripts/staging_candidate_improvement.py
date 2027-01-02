@@ -116,9 +116,18 @@ def capture(health_path: Path, baseline_path: Path) -> int:
             file=sys.stderr,
         )
         return 1
+    module_statuses = {
+        str(item.get("module_id")): str(item.get("status"))
+        for item in payload.get("modules", [])
+        if isinstance(item, dict) and item.get("module_id")
+    }
+    readiness_summary = payload.get("readiness_summary") or {}
+    dependency_statuses = readiness_summary.get("dependencies") or {}
     baseline = {
         "captured_at": datetime.now(timezone.utc).isoformat(),
         "health_status": payload.get("status"),
+        "module_statuses": module_statuses,
+        "dependency_statuses": dependency_statuses,
         "metrics": metrics,
     }
     baseline_path.parent.mkdir(parents=True, exist_ok=True)
@@ -143,19 +152,55 @@ def capture(health_path: Path, baseline_path: Path) -> int:
 def compare(baseline_path: Path, candidate_path: Path) -> int:
     baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
     candidate = json.loads(candidate_path.read_text(encoding="utf-8"))
-    if candidate.get("status") == "unhealthy":
-        print("Candidate health is unhealthy; refusing partial-improvement retention.")
+    baseline_status = baseline.get("health_status")
+    candidate_status = candidate.get("status")
+    if candidate_status == "unhealthy" and baseline_status != "unhealthy":
+        print(
+            "Candidate introduced an unhealthy overall state from a "
+            f"{baseline_status or 'missing'} baseline; refusing retention."
+        )
         return 1
 
-    unhealthy = sorted(
-        str(item.get("module_id", "unknown"))
+    baseline_modules = baseline.get("module_statuses") or {}
+    candidate_modules = {
+        str(item.get("module_id")): str(item.get("status"))
         for item in candidate.get("modules", [])
-        if isinstance(item, dict)
-        and item.get("module_id") in CRITICAL_MODULES
-        and item.get("status") == "unhealthy"
+        if isinstance(item, dict) and item.get("module_id")
+    }
+    newly_unhealthy = sorted(
+        module_id
+        for module_id in CRITICAL_MODULES
+        if candidate_modules.get(module_id) == "unhealthy"
+        and baseline_modules.get(module_id) != "unhealthy"
     )
-    if unhealthy:
-        print("Critical modules unhealthy: " + ", ".join(unhealthy))
+    if newly_unhealthy:
+        print(
+            "Candidate introduced unhealthy critical modules: "
+            + ", ".join(newly_unhealthy)
+        )
+        return 1
+
+    baseline_dependencies = baseline.get("dependency_statuses") or {}
+    candidate_dependencies = (
+        (candidate.get("readiness_summary") or {}).get("dependencies") or {}
+    )
+    severity = {"healthy": 0, "degraded": 1, "unhealthy": 2, "failed": 3}
+    regressed_dependencies = []
+    for name, status in candidate_dependencies.items():
+        candidate_level = severity.get(str(status).lower())
+        baseline_level = severity.get(
+            str(baseline_dependencies.get(name, "healthy")).lower()
+        )
+        if candidate_level is not None and baseline_level is not None:
+            if candidate_level > baseline_level:
+                regressed_dependencies.append(
+                    f"{name}: {baseline_dependencies.get(name, 'healthy')} -> {status}"
+                )
+    if regressed_dependencies:
+        print(
+            "Candidate introduced dependency regressions: "
+            + ", ".join(sorted(regressed_dependencies))
+        )
         return 1
 
     before = baseline.get("metrics") or {}
