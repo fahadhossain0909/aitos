@@ -297,6 +297,28 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
         for item in data.get("modules", [])
         if isinstance(item, dict)
     }
+    module_statuses = {
+        item.get("module_id"): item.get("status")
+        for item in data.get("modules", [])
+        if isinstance(item, dict)
+    }
+    critical_module_ids = {
+        "event-bus",
+        "data-ingestion-service",
+        "market-data-repository",
+        "opportunity-scanner",
+        "risk-engine",
+        "trading-engine",
+        "execution-engine",
+        "capital-allocation-gate",
+        "paper-trading-engine",
+        "order-management-system",
+    }
+    critical_unhealthy_modules = sorted(
+        module_id
+        for module_id in critical_module_ids
+        if module_statuses.get(module_id) == "unhealthy"
+    )
     event_bus = modules.get("event-bus", {})
     ingestion = modules.get("data-ingestion-service", {})
     scanner_details = modules.get("opportunity-scanner", {})
@@ -405,6 +427,7 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
     return {
         "health_status": data.get("status"),
         "startup_ready": data.get("startup_ready"),
+        "critical_unhealthy_modules": critical_unhealthy_modules,
         "snapshot_age_seconds": data.get("snapshot_age_seconds"),
         "event_loop_p50_ms": _number(event_loop.get("p50_ms")),
         "event_loop_p95_ms": _number(event_loop.get("p95_ms")),
@@ -783,6 +806,14 @@ def evaluate_samples(
             failures.append(message)
             fatal_failures.append(message)
         elif health_status == "degraded" and health_code == 200:
+        critical_unhealthy = sample.get("critical_unhealthy_modules") or []
+        if critical_unhealthy:
+            message = (
+                "critical modules unhealthy at "
+                f"{stamp}: {', '.join(str(item) for item in critical_unhealthy)}"
+            )
+            failures.append(message)
+            fatal_failures.append(message)
             message = f"overall health was degraded at {stamp}"
             failures.append(message)
             warnings.append(message)
