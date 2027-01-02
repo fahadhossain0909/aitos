@@ -103,6 +103,8 @@ def test_consumer_read_count_never_exceeds_stream_in_flight_budget() -> None:
     assert _bounded_read_count(100, 8) == 8
     assert _bounded_read_count(5, 8) == 5
     assert _bounded_read_count(100, 0) == 1
+    assert _bounded_read_count(256, 128) == 128
+    assert _bounded_read_count(256, 64) == 64
 
 
 @pytest.mark.asyncio
