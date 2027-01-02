@@ -14,6 +14,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 DEFAULT_CONTAINERS = (
@@ -373,7 +374,9 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
     gateway_publisher_stage = gateway_drain_stages.get("publisher", {})
     gateway_queue_get_stage = gateway_drain_stages.get("queue_get", {})
     market_persistence = modules.get("market-os-persistence", {})
-    table_write_latency = market_persistence.get("table_write_latency", {})
+    table_write_latency = market_persistence.get("table_write_latency") or persistence.get(
+        "table_write_latency", {}
+    )
     table_write_values = (
         [value for value in table_write_latency.values() if isinstance(value, dict)]
         if isinstance(table_write_latency, dict)
@@ -633,6 +636,21 @@ def _extract_health(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _fetch_health_snapshot(health_url: str) -> tuple[int, dict[str, Any]]:
+    """Read the health JSON even when a degraded runtime returns HTTP 503."""
+    try:
+        with urlopen(health_url, timeout=15) as response:
+            status = int(response.status)
+            body = response.read()
+    except HTTPError as exc:
+        status = int(exc.code)
+        body = exc.read()
+    data = json.loads(body)
+    if not isinstance(data, dict):
+        raise ValueError("health endpoint did not return a JSON object")
+    return status, data
+
+
 def collect_sample(
     phase: str,
     health_url: str,
@@ -671,9 +689,8 @@ def collect_sample(
         "containers": {},
     }
     try:
-        with urlopen(health_url, timeout=10) as response:
-            sample["health_http_code"] = response.status
-            data = json.loads(response.read())
+        status, data = _fetch_health_snapshot(health_url)
+        sample["health_http_code"] = status
         sample.update(_extract_health(data))
     except Exception as exc:  # network/JSON failures are recorded as failed samples
         sample["health_error"] = f"{type(exc).__name__}: {exc}"
@@ -717,6 +734,7 @@ def evaluate_samples(
     smoke = [sample for sample in samples if sample.get("phase") == "smoke"]
     soak = [sample for sample in samples if sample.get("phase") == "soak"]
     failures: list[str] = []
+    fatal_failures: list[str] = []
     warnings: list[str] = []
 
     expected_smoke = max(2, smoke_seconds // interval_seconds)
@@ -742,14 +760,32 @@ def evaluate_samples(
         if phase in phase_sample_counts:
             phase_sample_counts[phase] = phase_index + 1
         stamp = sample.get("sampled_at_utc", "unknown")
-        if sample.get("health_http_code") != 200:
-            failures.append(f"health probe failed at {stamp}")
+        health_code = sample.get("health_http_code")
+        health_status = sample.get("health_status")
+        if health_code == 503 and health_status == "degraded":
+            message = f"health probe is degraded (HTTP 503) at {stamp}"
+            failures.append(message)
+            warnings.append(message)
+        elif health_code != 200:
+            message = f"health probe failed at {stamp} (HTTP {health_code})"
+            failures.append(message)
+            fatal_failures.append(message)
+        if sample.get("health_error"):
+            message = f"health snapshot unavailable at {stamp}: {sample['health_error']}"
+            failures.append(message)
+            fatal_failures.append(message)
         if sample.get("startup_ready") is not True:
-            failures.append(f"runtime was not startup-ready at {stamp}")
-        if sample.get("health_status") in ("unhealthy", "failed", "error", "critical"):
-            failures.append(
-                f"overall health was {sample.get('health_status')} at {stamp}"
-            )
+            message = f"runtime was not startup-ready at {stamp}"
+            failures.append(message)
+            fatal_failures.append(message)
+        if health_status in ("unhealthy", "failed", "error", "critical"):
+            message = f"overall health was {health_status} at {stamp}"
+            failures.append(message)
+            fatal_failures.append(message)
+        elif health_status == "degraded" and health_code == 200:
+            message = f"overall health was degraded at {stamp}"
+            failures.append(message)
+            warnings.append(message)
         for key in (
             "event_loop_p95_ms",
             "scanner_symbol_p95_ms",
@@ -782,36 +818,56 @@ def evaluate_samples(
                 # warm-up are not evidence of a failed pipeline.
                 continue
             if sample.get(key) is None:
-                failures.append(f"required metric {key} was missing at {stamp}")
+                message = f"required metric {key} was missing at {stamp}"
+                failures.append(message)
+                fatal_failures.append(message)
         if sample.get("gateway_degraded") is True:
-            failures.append(
+            message = (
                 "gateway was degraded "
                 f"({sample.get('gateway_last_error_stage')}) at {stamp}"
             )
+            failures.append(message)
+            fatal_failures.append(message)
         if sample.get("container_error"):
-            failures.append(f"container telemetry failed at {stamp}")
+            message = f"container telemetry failed at {stamp}"
+            failures.append(message)
+            fatal_failures.append(message)
         if sample.get("redis_error"):
-            failures.append(f"Redis telemetry failed at {stamp}")
+            message = f"Redis telemetry failed at {stamp}"
+            failures.append(message)
+            fatal_failures.append(message)
         if sample.get("redis_aof_last_write_status") not in (None, "ok"):
-            failures.append(
+            message = (
                 f"Redis AOF write status was {sample.get('redis_aof_last_write_status')} at {stamp}"
             )
+            failures.append(message)
+            fatal_failures.append(message)
         for name, state in sample.get("containers", {}).items():
             if state.get("status") != "running":
-                failures.append(f"{name} was not running at {stamp}")
+                message = f"{name} was not running at {stamp}"
+                failures.append(message)
+                fatal_failures.append(message)
             if state.get("health") == "unhealthy":
-                failures.append(f"{name} was unhealthy at {stamp}")
+                message = f"{name} was unhealthy at {stamp}"
+                failures.append(message)
+                fatal_failures.append(message)
             if state.get("oom"):
-                failures.append(f"{name} was OOM-killed at {stamp}")
+                message = f"{name} was OOM-killed at {stamp}"
+                failures.append(message)
+                fatal_failures.append(message)
             if state.get("cpu_percent") is None or state.get("memory_bytes") is None:
-                failures.append(f"{name} resource metrics were missing at {stamp}")
+                message = f"{name} resource metrics were missing at {stamp}"
+                failures.append(message)
+                fatal_failures.append(message)
 
     if samples:
         initial = samples[0].get("containers", {})
         final = samples[-1].get("containers", {})
         for name, state in initial.items():
             if name in final and final[name].get("restarts") != state.get("restarts"):
-                failures.append(f"{name} restart count changed during validation")
+                message = f"{name} restart count changed during validation"
+                failures.append(message)
+                fatal_failures.append(message)
 
     for key in (
         "trade_stream_dropped",
@@ -830,7 +886,9 @@ def evaluate_samples(
         "clickhouse_failed_rows_total",
     ):
         if _counter_increased(samples, key):
-            failures.append(f"counter increased during validation: {key}")
+            message = f"counter increased during validation: {key}"
+            failures.append(message)
+            fatal_failures.append(message)
 
     event_loop_p95 = _median(soak or smoke, "event_loop_p95_ms")
     event_loop_p99 = _median(soak or smoke, "event_loop_p99_ms")
@@ -951,6 +1009,9 @@ def evaluate_samples(
             )
     return {
         "passed": not failures,
+        "safe_to_continue": not fatal_failures,
+        "fatal_failure_count": len(fatal_failures),
+        "fatal_failures": fatal_failures,
         "failure_count": len(failures),
         "failures": failures,
         "warnings": warnings,
@@ -1154,9 +1215,16 @@ def main(argv: list[str] | None = None) -> int:
             interval_seconds=args.interval_seconds,
             require_soak=False,
         )
-        if not smoke_report["passed"]:
+        if not smoke_report["safe_to_continue"]:
             print(json.dumps({"smoke": smoke_report}, indent=2, sort_keys=True))
             return 1
+        if not smoke_report["passed"]:
+            print(
+                "Smoke acceptance is incomplete, but no fatal runtime or data-integrity "
+                "condition was observed; continuing to the full soak.",
+                flush=True,
+            )
+            print(json.dumps({"smoke": smoke_report}, indent=2, sort_keys=True))
 
         run_phase(
             "soak",
