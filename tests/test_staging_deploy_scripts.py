@@ -363,3 +363,17 @@ def test_runtime_audit_supports_clean_run_container_names_and_optional_services(
     assert 'NEO4J_CONTAINER="${AITOS_NEO4J_CONTAINER:-aitos-neo4j}"' in script
     assert 'read -r -a REQUIRED_CONTAINERS <<< "$AITOS_REQUIRED_CONTAINERS"' in script
     assert 'docker cp "$PAPER_CONTAINER":/tmp/aitos-cpu-profile.pstats' in script
+
+
+def test_rollback_preserves_a_live_strict_ready_candidate_on_acceptance_failure():
+    script = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
+
+    candidate_guard = script.index("Candidate image is live and strict-ready; preserving it")
+    rollback_mutation = script.index('echo "Rolling back AITOS runtime')
+    assert candidate_guard < rollback_mutation
+    assert 'candidate_state" == running' in script
+    assert 'candidate_health" == healthy' in script
+    assert 'candidate_id" != "$previous_id"' in script
+    assert 'candidate_ready" == true' in script
+    assert "/ready?compact=market-data" in script
+    assert "Continue remediation from this image." in script
