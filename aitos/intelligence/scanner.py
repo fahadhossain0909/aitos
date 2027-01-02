@@ -1659,6 +1659,14 @@ class OpportunityScanner(AITOSModule):
                 for _ in batch:
                     self._funnel_queue.task_done()
 
+    async def _record_funnel_many(self, events: list[dict[str, Any]]) -> None:
+        """Enqueue related gate decisions together so the durable ledger batches them."""
+        if not events:
+            return
+        await asyncio.gather(
+            *(self._record_funnel(**dict(event)) for event in events)
+        )
+
     async def _record_funnel(self, **event: Any) -> None:
         """Queue batched diagnostics and await durable decision-ledger completion."""
         trace_id = _ACTIVE_SCAN_TRACE_ID.get()
@@ -2397,33 +2405,41 @@ class OpportunityScanner(AITOSModule):
             )
         )
         try:
+            funnel_events = []
             for side_key in ("long", "short"):
                 side_diagnostic = directional_funnel[side_key]
-                await self._record_funnel(
-                    symbol=symbol,
-                    side=side_key,
-                    stage="directional_gate",
-                    accepted=side_diagnostic["accepted_by_diagnostic"],
-                    reason=(
-                        "accepted"
-                        if side_diagnostic["accepted_by_diagnostic"]
-                        else ",".join(side_diagnostic["rejection_reasons"])
-                    ),
-                    details={
-                        "structure_direction": structure_direction,
-                        "structure_bias": market_structure.bias,
-                        "structure_event": market_structure.event,
-                        "cvd_score": round(flow_score, 4),
-                    },
+                funnel_events.append(
+                    {
+                        "symbol": symbol,
+                        "side": side_key,
+                        "stage": "directional_gate",
+                        "accepted": side_diagnostic["accepted_by_diagnostic"],
+                        "reason": (
+                            "accepted"
+                            if side_diagnostic["accepted_by_diagnostic"]
+                            else ",".join(side_diagnostic["rejection_reasons"])
+                        ),
+                        "details": {
+                            "structure_direction": structure_direction,
+                            "structure_bias": market_structure.bias,
+                            "structure_event": market_structure.event,
+                            "cvd_score": round(flow_score, 4),
+                        },
+                    }
                 )
-            await self._record_funnel(
-                symbol=symbol,
-                side=direction.value if direction else "UNKNOWN",
-                stage="direction_selection",
-                accepted=direction is not None,
-                reason="selected" if direction is not None else "no_directional_setup",
-                details={"cvd_score": round(flow_score, 4)},
+            funnel_events.append(
+                {
+                    "symbol": symbol,
+                    "side": direction.value if direction else "UNKNOWN",
+                    "stage": "direction_selection",
+                    "accepted": direction is not None,
+                    "reason": (
+                        "selected" if direction is not None else "no_directional_setup"
+                    ),
+                    "details": {"cvd_score": round(flow_score, 4)},
+                }
             )
+            await self._record_funnel_many(funnel_events)
         except Exception:
             logger.exception(
                 "could not persist directional funnel event",
