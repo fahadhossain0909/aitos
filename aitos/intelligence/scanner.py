@@ -1661,56 +1661,7 @@ class OpportunityScanner(AITOSModule):
                     self._funnel_batch_processing_ms.append(batch_ms)
                     self._funnel_batch_sizes.append(len(events))
                     self._funnel_batch_count += 1
-            except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    self._decision_attribution_errors += len(events)
-                    logger.exception(
-                        "scanner decision attribution batch persistence failed",
-                        extra={
-                            "aitos_extra": {
-                                "batch_size": len(events),
-                                "queue_depth": self._funnel_queue.qsize(),
-                                "error_count": self._decision_attribution_errors,
-                            }
-                        },
-                    )
-                finally:
-                    ledger_ms = max(0.0, time.perf_counter() - ledger_started) * 1000.0
-                    self._decision_ledger_processing_ms.append(ledger_ms)
 
-                # The authoritative decision ledger has completed (or recorded
-                # an error) before callers are released. The optional funnel
-                # projection remains asynchronous relative to scanner gates.
-                for _, _, future in batch:
-                    if not future.done():
-                        future.set_result(None)
-
-                funnel_started = time.perf_counter()
-                try:
-                    await asyncio.to_thread(self._persist_funnel_events, events)
-                    self._funnel_persisted += len(events)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    self._funnel_errors += len(events)
-                    logger.exception(
-                        "scanner funnel batch persistence failed",
-                        extra={
-                            "aitos_extra": {
-                                "batch_size": len(events),
-                                "queue_depth": self._funnel_queue.qsize(),
-                                "error_count": self._funnel_errors,
-                            }
-                        },
-                    )
-                finally:
-                    funnel_ms = max(0.0, time.perf_counter() - funnel_started) * 1000.0
-                    self._funnel_store_processing_ms.append(funnel_ms)
-                    self._funnel_processing_ms.append(funnel_ms / max(1, len(events)))
-                    self._funnel_batch_processing_ms.append(ledger_ms + funnel_ms)
-                    self._funnel_batch_sizes.append(len(events))
-                    self._funnel_batch_count += 1
             except asyncio.CancelledError:
                 for _, _, future in batch:
                     if not future.done():
