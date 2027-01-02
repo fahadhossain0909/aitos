@@ -945,6 +945,27 @@ async def test_clickhouse_import_streams_lossless_payloads_into_postgres_oms(
         assert recovery == {"open": 1, "closed": 1}
         assert recovered_lifecycle._open_trades["import-open"].quantity == 0.125
         assert recovered_lifecycle._closed_trades[0].trade_id == "import-closed"
+
+        projected_trades = [
+            *recovered_lifecycle._open_trades.values(),
+            *recovered_lifecycle._closed_trades,
+        ]
+
+        async def projection_reader():
+            return projected_trades
+
+        projector = PostgresOMSOutboxProjector(
+            oms,
+            recovery_writer,
+            worker_id="legacy-import-projection-audit",
+            projection_reader=projection_reader,
+        )
+        audit = await projector.audit_scope()
+        assert audit["in_sync"] is True
+        assert audit["canonical_count"] == 2
+        assert audit["projection_count"] == 2
+        assert audit["missing_trade_ids"] == []
+        assert audit["unexpected_trade_ids"] == []
     finally:
         if not pool.is_closing():
             await pool.close()
