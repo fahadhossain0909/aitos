@@ -87,13 +87,14 @@ async def test_terminal_scan_rejection_persistence_runs_off_event_loop():
                 reason="mtf_rejected:test",
             )
         )
+        await asyncio.wait_for(task, timeout=0.1)
         await asyncio.sleep(0.05)
         assert started.is_set()
-        assert not task.done()
-        await asyncio.sleep(0.05)
-        assert not task.done()
+        assert task.done()
+        pending = tuple(scanner._terminal_rejection_tasks)
+        assert len(pending) == 1
         release.set()
-        await task
+        await asyncio.gather(*pending)
     finally:
         release.set()
         release_timer.cancel()
