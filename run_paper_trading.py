@@ -628,11 +628,17 @@ async def _run_paper_trading(cleanup: AsyncExitStack) -> None:
         event_bus, components.trade_lifecycle, persistence_store
     )
     cleanup.push_async_callback(trade_state_persistence.shutdown)
+    # Install the projection callback and bind the PostgreSQL authority before
+    # starting Redis event subscriptions. Otherwise a close/update event can be
+    # ACKed by the ClickHouse-only fallback during the startup race.
+    components.trade_lifecycle._execution_state_writer = (
+        trade_state_persistence.persist_execution_state
+    )
+    components.trade_lifecycle.bind_postgres_canonical_oms(postgres_oms, writer_fence)
+    canonical_writer = components.trade_lifecycle._postgres_canonical_oms_writer
     # Create the ClickHouse projection schema before reading legacy state.
     await trade_state_persistence.initialize()
     legacy_restored_count = await trade_state_persistence.restore()
-    components.trade_lifecycle.bind_postgres_canonical_oms(postgres_oms, writer_fence)
-    canonical_writer = components.trade_lifecycle._postgres_canonical_oms_writer
 
     async def read_projected_trade_state():
         projected_open = await state_store.load_open_trades()
