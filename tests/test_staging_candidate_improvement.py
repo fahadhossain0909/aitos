@@ -103,7 +103,6 @@ def _write_json(tmp_path: Path, payload: dict) -> Path:
     return path
 
 
-
 def test_small_measured_latency_improvement_is_preserved(tmp_path):
     baseline = tmp_path / "baseline.json"
     candidate = tmp_path / "candidate.json"
@@ -150,6 +149,7 @@ def test_material_latency_regression_blocks_partial_improvement_retention(tmp_pa
     )
     assert compared.returncode == 1
     assert "MATERIAL_REGRESSION event_loop_p95_ms" in compared.stdout
+
 
 def test_candidate_without_measured_improvement_is_not_preserved(tmp_path):
     baseline = tmp_path / "baseline.json"
