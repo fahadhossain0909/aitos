@@ -126,6 +126,11 @@ def test_extract_health_preserves_scanner_stage_latency():
                 },
             },
             {
+                "module_id": "risk-engine",
+                "status": "unhealthy",
+                "details": {},
+            },
+            {
                 "module_id": "data-ingestion-service",
                 "details": {
                     "canonical_persistence": {
@@ -154,6 +159,7 @@ def test_extract_health_preserves_scanner_stage_latency():
     assert metrics["persistence_inbox_registration_p95_ms"] == 12.0
     assert metrics["persistence_inbox_completion_p95_ms"] == 16.0
     assert metrics["clickhouse_table_write_p95_ms"] == 30.0
+    assert metrics["critical_unhealthy_modules"] == ["risk-engine"]
 
 
 def test_thread_cpu_percent_reports_main_loop_and_worker_cores():
