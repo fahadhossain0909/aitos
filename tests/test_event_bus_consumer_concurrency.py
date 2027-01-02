@@ -17,8 +17,11 @@ def test_consumer_concurrency_is_bounded(monkeypatch):
     monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "0")
     assert consumer_concurrency() == 1
 
+    monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "128")
+    assert consumer_concurrency() == 128
+
     monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "999")
-    assert consumer_concurrency() == 64
+    assert consumer_concurrency() == 128
 
     monkeypatch.setenv("REDIS_CONSUMER_CONCURRENCY", "invalid")
     assert consumer_concurrency() == DEFAULT_CONSUMER_CONCURRENCY
