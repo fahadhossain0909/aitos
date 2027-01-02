@@ -445,3 +445,57 @@ def test_rejected_candidate_markout_does_not_overwrite_barrier_outcome():
     assert [
         row["entity_id"] for row in instance._decision_outcome_ledger.resolutions
     ] == ["cand-3:MARKOUT:900"]
+
+
+@pytest.mark.asyncio
+async def test_funnel_worker_runs_independent_sqlite_writes_concurrently():
+    instance = scanner_module.OpportunityScanner.__new__(
+        scanner_module.OpportunityScanner
+    )
+    barrier = threading.Barrier(2, timeout=1.0)
+
+    class ConcurrentLedger:
+        def record_decisions(self, _decisions):
+            barrier.wait()
+            return [True]
+
+    class ConcurrentFunnel:
+        def record_many(self, _events):
+            barrier.wait()
+
+    instance._decision_outcome_ledger = ConcurrentLedger()
+    instance._directional_funnel = ConcurrentFunnel()
+    instance._funnel_queue = asyncio.Queue(maxsize=4)
+    instance._funnel_batch_size = 4
+    instance._funnel_batch_window_seconds = 0.01
+    instance._funnel_enqueued = 0
+    instance._funnel_persisted = 0
+    instance._funnel_errors = 0
+    instance._decision_attribution_errors = 0
+    instance._funnel_batch_count = 0
+    instance._funnel_queue_wait_ms = deque(maxlen=16)
+    instance._funnel_processing_ms = deque(maxlen=16)
+    instance._decision_attribution_wait_ms = deque(maxlen=16)
+    instance._decision_ledger_processing_ms = deque(maxlen=16)
+    instance._funnel_store_processing_ms = deque(maxlen=16)
+    instance._funnel_batch_sizes = deque(maxlen=16)
+    instance._funnel_batch_processing_ms = deque(maxlen=16)
+    instance._funnel_worker_task = asyncio.create_task(
+        instance._run_funnel_persistence()
+    )
+
+    try:
+        await instance._record_funnel(
+            symbol="NEWUSDT",
+            side="LONG",
+            stage="mtf_gate",
+            accepted=True,
+            reason="parallel-write-test",
+        )
+        await instance._funnel_queue.join()
+    finally:
+        instance._funnel_worker_task.cancel()
+        await asyncio.gather(instance._funnel_worker_task, return_exceptions=True)
+
+    assert instance._funnel_persisted == 1
+    assert instance._funnel_batch_count == 1
