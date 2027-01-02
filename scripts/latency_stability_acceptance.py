@@ -806,6 +806,9 @@ def evaluate_samples(
             failures.append(message)
             fatal_failures.append(message)
         elif health_status == "degraded" and health_code == 200:
+            message = f"overall health was degraded at {stamp}"
+            failures.append(message)
+            warnings.append(message)
         critical_unhealthy = sample.get("critical_unhealthy_modules") or []
         if critical_unhealthy:
             message = (
@@ -814,9 +817,6 @@ def evaluate_samples(
             )
             failures.append(message)
             fatal_failures.append(message)
-            message = f"overall health was degraded at {stamp}"
-            failures.append(message)
-            warnings.append(message)
         for key in (
             "event_loop_p95_ms",
             "scanner_symbol_p95_ms",
