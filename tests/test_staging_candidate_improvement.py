@@ -103,6 +103,54 @@ def _write_json(tmp_path: Path, payload: dict) -> Path:
     return path
 
 
+
+def test_small_measured_latency_improvement_is_preserved(tmp_path):
+    baseline = tmp_path / "baseline.json"
+    candidate = tmp_path / "candidate.json"
+    _write(
+        baseline,
+        {
+            "metrics": {
+                "scanner_symbol_p95_ms": {"value": 1_000, "count": 12},
+                "event_loop_p95_ms": {"value": 200, "count": 120},
+            }
+        },
+    )
+    _write(candidate, _health(940, 198, status="degraded"))
+
+    compared = subprocess.run(
+        [sys.executable, str(SCRIPT), "compare", str(baseline), str(candidate)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert compared.returncode == 0, compared.stderr + compared.stdout
+    assert "PARTIAL_IMPROVEMENT scanner_symbol_p95_ms" in compared.stdout
+
+
+def test_material_latency_regression_blocks_partial_improvement_retention(tmp_path):
+    baseline = tmp_path / "baseline.json"
+    candidate = tmp_path / "candidate.json"
+    _write(
+        baseline,
+        {
+            "metrics": {
+                "scanner_symbol_p95_ms": {"value": 1_000, "count": 12},
+                "event_loop_p95_ms": {"value": 200, "count": 120},
+            }
+        },
+    )
+    _write(candidate, _health(900, 270, status="degraded"))
+
+    compared = subprocess.run(
+        [sys.executable, str(SCRIPT), "compare", str(baseline), str(candidate)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert compared.returncode == 1
+    assert "MATERIAL_REGRESSION event_loop_p95_ms" in compared.stdout
+
 def test_candidate_without_measured_improvement_is_not_preserved(tmp_path):
     baseline = tmp_path / "baseline.json"
     candidate = tmp_path / "candidate.json"
