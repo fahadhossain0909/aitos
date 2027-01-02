@@ -679,6 +679,9 @@ async def test_transport_subscription_mode_is_managed_dynamic():
 
     task = asyncio.create_task(gen.asend(None))
     await wait_state(adapter, "reconnecting", timeout=5.0)
+    async with asyncio.timeout(1.0):
+        while adapter._ws_transport.get("recv_timeout_count", 0) < 1:
+            await asyncio.sleep(0.01)
 
     assert adapter._ws_transport["subscription_mode"] == "managed_dynamic"
     assert adapter._ws_transport["recv_timeout_count"] == 1
