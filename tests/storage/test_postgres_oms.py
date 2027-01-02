@@ -285,6 +285,8 @@ async def test_postgres_oms_fencing_cas_idempotency_and_hash_chain():
         interrupted_writer = PostgresLifecycleStateWriter(
             oms, recovery_fence, fail_recovery_projection
         )
+        # A new state snapshot is required to exercise the outbox failure path.
+        restored_trade.sl_price = 94.0
         with pytest.raises(RuntimeError, match="projection interrupted"):
             await interrupted_writer(restored_trade)
         projector = PostgresOMSOutboxProjector(
