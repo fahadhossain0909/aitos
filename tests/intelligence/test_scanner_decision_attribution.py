@@ -68,17 +68,17 @@ async def test_funnel_worker_batches_durable_and_secondary_sqlite_writes():
     )
 
     try:
-        await asyncio.gather(
-            *(
-                instance._record_funnel(
-                    symbol=f"SYM{index}USDT",
-                    side="SHORT",
-                    stage="kernel_gate",
-                    accepted=index % 2 == 0,
-                    reason="batch-test",
-                )
+        await instance._record_funnel_many(
+            [
+                {
+                    "symbol": f"SYM{index}USDT",
+                    "side": "SHORT",
+                    "stage": "kernel_gate",
+                    "accepted": index % 2 == 0,
+                    "reason": "batch-test",
+                }
                 for index in range(4)
-            )
+            ]
         )
         await instance._funnel_queue.join()
     finally:
