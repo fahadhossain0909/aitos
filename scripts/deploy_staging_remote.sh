@@ -50,6 +50,104 @@ fi
 exec 9>"$HOME/.aitos-staging-deploy.lock"
 flock 9
 
+# Capture the running Paper service's latency baseline before replacing its
+# source checkout or image. Rollback can then distinguish "not fully accepted"
+# from "objectively worse" and retain a measured partial improvement.
+BASELINE_FILE="$HOME/.aitos-staging-previous-health.json"
+rm -f "$BASELINE_FILE"
+BASELINE_BODY="$(mktemp)"
+BASELINE_CAPTURED=false
+for port in 8092 8090; do
+  if curl -fsS --connect-timeout 2 --max-time 5 \
+      "http://127.0.0.1:${port}/health" -o "$BASELINE_BODY"; then
+    if python3 - "$BASELINE_BODY" "$BASELINE_FILE" <<'PY'
+import json
+import os
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+payload = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+summary = payload.get("readiness_summary") or {}
+modules = {
+    str(item.get("module_id")): item
+    for item in payload.get("modules", [])
+    if isinstance(item, dict)
+}
+scanner = modules.get("opportunity-scanner", {}).get("details", {}).get("scan_runtime", {})
+symbol = scanner.get("symbol_execution", {})
+event_bus = modules.get("event-bus", {}).get("details", {})
+publisher = (event_bus.get("publisher") or {}).get("redis_execute_latency", {})
+ingestion = modules.get("data-ingestion-service", {}).get("details", {})
+persistence = ingestion.get("canonical_persistence", {})
+event_loop = summary.get("event_loop_lag_ms", {})
+if not isinstance(event_loop, dict):
+    event_loop = {}
+metrics = {
+    "scanner_symbol_p95_ms": {
+        "value": summary.get("scanner_symbol_p95_ms"),
+        "count": symbol.get("count", 0),
+    },
+    "event_loop_p95_ms": {
+        "value": event_loop.get("p95_ms", event_loop.get("p95")),
+        "count": event_loop.get("count", 0),
+    },
+    "redis_publish_p95_ms": {
+        "value": publisher.get("p95_ms", publisher.get("p95")),
+        "count": publisher.get("count", 0),
+    },
+}
+for name in ("durable_completion", "batch_write", "queue_wait"):
+    item = persistence.get(name, {})
+    if isinstance(item, dict):
+        metrics[f"{name}_p95_ms"] = {
+            "value": item.get("p95_ms", item.get("p95")),
+            "count": item.get("count", 0),
+        }
+metrics = {
+    name: value for name, value in metrics.items()
+    if isinstance(value.get("value"), (int, float))
+    and not isinstance(value.get("value"), bool)
+}
+if not metrics:
+    raise SystemExit("no usable pre-deployment latency metrics")
+baseline = {
+    "captured_at": datetime.now(timezone.utc).isoformat(),
+    "health_status": payload.get("status"),
+    "metrics": metrics,
+}
+destination = Path(sys.argv[2])
+destination.parent.mkdir(parents=True, exist_ok=True)
+fd, temporary = tempfile.mkstemp(
+    prefix=destination.name + ".", suffix=".tmp", dir=destination.parent
+)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(baseline, handle, indent=2, sort_keys=True)
+        handle.write("\\n")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, destination)
+finally:
+    try:
+        os.unlink(temporary)
+    except FileNotFoundError:
+        pass
+print(f"Captured {len(metrics)} pre-deployment latency metrics.")
+PY
+    then
+      BASELINE_CAPTURED=true
+      break
+    fi
+  fi
+done
+rm -f "$BASELINE_BODY"
+if [[ "$BASELINE_CAPTURED" == true ]]; then
+  echo "Partial-improvement rollback baseline saved: $BASELINE_FILE"
+else
+  echo "No usable pre-deployment latency baseline; partial-improvement comparison will be unavailable."
+fi
+
 echo '=== STAGING BOOT DISK PREFLIGHT ==='
 boot_free=$(df -B1 --output=avail "$HOME" | tail -1 | tr -d ' ')
 [ "$boot_free" -ge "$BOOT_FREE_RESERVE_BYTES" ] || { echo '::error::Staging boot disk below reserve; refusing destructive cleanup.'; exit 1; }
