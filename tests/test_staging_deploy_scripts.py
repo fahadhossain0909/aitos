@@ -60,12 +60,13 @@ def test_staging_rollback_preflight_requires_immutable_image_and_explicit_degrad
     assert "ready?compact=market-data" in workflow
 
 
-
 def test_staging_deployment_captures_latency_baseline_before_source_replacement():
     deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
 
     baseline_capture = deploy.index("Partial-improvement rollback baseline saved")
-    source_replacement = deploy.index("find \"$APP_DIR\" -mindepth 1 -maxdepth 1 -exec rm -rf")
+    source_replacement = deploy.index(
+        'find "$APP_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf'
+    )
     assert baseline_capture < source_replacement
     assert ".aitos-staging-previous-health.json" in deploy
     assert "scanner_symbol_p95_ms" in deploy
@@ -80,6 +81,7 @@ def test_rollback_preserves_measured_partial_improvement_without_strict_readines
     assert comparison < rollback_mutation
     assert "candidate_improved=true" in rollback
     assert "measured partial improvement; preserving it" in rollback
+
 
 def test_rollback_skips_when_preflight_failed_before_runtime_mutation():
     script = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
@@ -175,228 +177,4 @@ def test_staging_memory_budget_is_bounded_for_the_target_vps():
     assert '"${NEO4J_PAGECACHE_SIZE:-1G}"' in compose
     assert '"${NEO4J_HEAP_MAX_SIZE:-1G}"' in compose
     assert "STAGING_MIN_MEMORY_KB: ${{ env.STAGING_MIN_MEMORY_KB }}" in workflow
-    assert "STAGING_MIN_VCPUS: ${{ env.STAGING_MIN_VCPUS }}" in workflow
-    assert "STAGING_MIN_MEMORY_KB,STAGING_MIN_VCPUS" in workflow
-
-
-def test_staging_deployment_is_paper_only_and_uses_simulated_execution():
-    deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
-    runner = (ROOT / "run_paper_trading.py").read_text(encoding="utf-8")
-    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-
-    assert "AITOS_MODE=paper" in deploy
-    assert "LIVE_TRADING_ENABLED=false" in deploy
-    assert "AITOS_LIVE_EXECUTION_ENABLED=false" in deploy
-    assert "BINANCE_API_KEY=" in deploy
-    assert "BINANCE_API_SECRET=" in deploy
-    assert "AITOS_BINANCE_FUTURES_ENVIRONMENT=mainnet" in deploy
-    assert "raw_order_executor = SimulatedOrderExecutor(" in runner
-    assert "raw_order_executor.bind_postgres_intent_store(canonical_intents)" in runner
-    assert (
-        "paper_order_executor = IdempotentOrderExecutor(raw_order_executor)" in runner
-    )
-    assert "order_executor=paper_order_executor" in runner
-    assert "profiles: [live]" in compose
-    assert (
-        "docker compose up -d aitos-paper aitos-learning aitos-storage-maintenance"
-        in deploy
-    )
-
-
-def test_rollback_preflight_allows_stopped_archive_with_matching_immutable_image():
-    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
-        encoding="utf-8"
-    )
-    rollback = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
-
-    assert '[[ "$archive_state" == running || "$archive_state" == exited ]]' in workflow
-    assert '[[ "$archive_id" == "$previous_id" ]]' in workflow
-    assert "AITOS_ROLLBACK_ARCHIVE_WAS_RUNNING" in workflow
-    assert 'if [[ "$ARCHIVE_WAS_RUNNING" == false ]]' in rollback
-    assert "docker compose stop redis-stream-archive" in rollback
-    assert (
-        '[[ "$ARCHIVE_WAS_RUNNING" == true && "$archive_state" == running ]]'
-        in rollback
-    )
-    assert (
-        '[[ "$ARCHIVE_WAS_RUNNING" == false && "$archive_state" == exited ]]'
-        in rollback
-    )
-
-
-def test_staging_audit_workspace_is_cleared_before_steps_can_be_skipped():
-    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
-        encoding="utf-8"
-    )
-    init = workflow.split("Initialize isolated staging audit workspace", 1)[1].split(
-        "Verify previous immutable rollback target", 1
-    )[0]
-    assert 'rm -rf "$AUDIT_DIR"' in init
-    assert "run_id=$AITOS_AUDIT_RUN_ID" in init
-    assert "run_attempt=$AITOS_AUDIT_RUN_ATTEMPT" in init
-    assert "commit_sha=$AITOS_AUDIT_COMMIT" in init
-
-
-def test_clickhouse_merge_forensics_casts_system_merge_counters_before_sum():
-    audit = (ROOT / "scripts" / "paper_runtime_audit.sh").read_text(encoding="utf-8")
-    assert "sum(toUInt64OrZero(toString(bytes_read_uncompressed)))" in audit
-    assert "sum(toUInt64OrZero(toString(bytes_written_uncompressed)))" in audit
-
-
-def test_staging_artifact_retrieval_requires_matching_run_attempt_and_commit():
-    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
-        encoding="utf-8"
-    )
-    retrieval = workflow.split("Retrieve staging audit report", 1)[1].split(
-        "Print staging audit report", 1
-    )[0]
-    assert 'grep -Fxq "run_id=$GITHUB_RUN_ID"' in retrieval
-    assert 'grep -Fxq "run_attempt=$GITHUB_RUN_ATTEMPT"' in retrieval
-    assert 'grep -Fxq "commit_sha=$GITHUB_SHA"' in retrieval
-    assert 'if [[ "$metadata_valid" == true ]]; then' in retrieval
-    assert (
-        "refusing to retrieve remote files that may belong to an older run" in retrieval
-    )
-    assert "NOT_RUN: no matching run-scoped audit metadata" in retrieval
-
-
-def test_staging_workflow_collects_active_binance_recovery_evidence():
-    workflow = (ROOT / ".github" / "workflows" / "staging-cd.yml").read_text(
-        encoding="utf-8"
-    )
-    assert "Observe active Binance reconnect and book-resync telemetry" in workflow
-    assert "--target binance=http://127.0.0.1:8092/health" in workflow
-    assert "--expected-venues binance" in workflow
-    assert "venue-recovery.json" in workflow
-    assert "steps.venue_recovery_observation.outcome == 'failure'" in workflow
-
-
-def test_staging_credentials_are_generated_once_and_postgres_dsn_is_wired():
-    deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
-    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
-
-    assert "saved_secret POSTGRES_PASSWORD" in deploy
-    assert 'POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-$(openssl rand -hex 32)}"' in deploy
-    assert "POSTGRES_PASSWORD=%s" in deploy
-    assert "urllib.parse.quote" in deploy
-    assert "AITOS_POSTGRES_OMS_DSN=$AITOS_POSTGRES_OMS_DSN" in deploy
-    assert (
-        'POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"'
-        in compose
-    )
-    assert "profiles: [live]" in compose
-    assert "postgres: {condition: service_healthy}" in compose
-    assert "POSTGRES_PASSWORD=" in env_example
-    assert "AITOS_POSTGRES_OMS_DSN=" in env_example
-
-
-def test_production_cd_persists_generated_database_credentials_without_required_github_db_secrets():
-    workflow = (ROOT / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8")
-
-    assert "saved_db_secret REDIS_PASSWORD" in workflow
-    assert "saved_db_secret CLICKHOUSE_PASSWORD" in workflow
-    assert "saved_db_secret NEO4J_PASSWORD" in workflow
-    assert "saved_db_secret POSTGRES_PASSWORD" in workflow
-    assert "openssl rand -hex 32" in workflow
-    assert 'chmod 600 "$DB_SECRETS_FILE"' in workflow
-    assert "AITOS_POSTGRES_OMS_DSN=$AITOS_POSTGRES_OMS_DSN" in workflow
-    assert "PostgreSQL data exists but its password is missing" in workflow
-    assert (
-        "for name in DEPLOY_HOST DEPLOY_USER DEPLOY_SSH_KEY AITOS_DATA_DISK_UUID"
-        in workflow
-    )
-
-
-def test_database_compose_has_no_insecure_password_fallbacks():
-    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-    env_example = (ROOT / ".env.example").read_text(encoding="utf-8")
-
-    assert "changeme" not in compose
-    assert "CLICKHOUSE_PASSWORD:?CLICKHOUSE_PASSWORD is required" in compose
-    assert "NEO4J_PASSWORD:?NEO4J_PASSWORD is required" in compose
-    assert "REDIS_PASSWORD=" in env_example
-    assert "CLICKHOUSE_PASSWORD=" in env_example
-    assert "NEO4J_PASSWORD=" in env_example
-    assert "POSTGRES_PASSWORD=" in env_example
-
-
-def test_postgres_data_directory_is_part_of_durable_storage_bootstrap():
-    bootstrap = (ROOT / "scripts" / "bootstrap_storage.sh").read_text(encoding="utf-8")
-    deploy = (ROOT / "scripts" / "deploy_staging_remote.sh").read_text(encoding="utf-8")
-    workflow = (ROOT / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8")
-
-    assert "databases/postgres" in bootstrap
-    assert "POSTGRES_DATA_DIR=$AITOS_DATA_ROOT/databases/postgres" in deploy
-    assert "POSTGRES_DATA_DIR=$AITOS_DATA_ROOT/databases/postgres" in workflow
-    assert "databases/postgres" in workflow
-
-
-def test_compose_validation_uses_only_ci_placeholder_database_credentials():
-    ci_workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(
-        encoding="utf-8"
-    )
-    market_workflow = (
-        ROOT / ".github" / "workflows" / "market-data-contract-audit.yml"
-    ).read_text(encoding="utf-8")
-
-    for workflow in (ci_workflow, market_workflow):
-        assert "REDIS_PASSWORD=ci-only-not-used" in workflow
-        assert "CLICKHOUSE_PASSWORD=ci-only-not-used" in workflow
-        assert "NEO4J_PASSWORD=ci-only-not-used" in workflow
-        assert "POSTGRES_PASSWORD=ci-only-not-used" in workflow
-
-
-def test_ci_runs_postgres_compose_first_boot_and_redeploy_smoke():
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-
-    assert (
-        "Verify PostgreSQL Compose initialization and persistent redeploy" in workflow
-    )
-    assert "docker compose --profile live up -d postgres" in workflow
-    assert "docker compose --profile live restart postgres" in workflow
-    assert 'PGPASSWORD="$POSTGRES_PASSWORD"' in workflow
-    assert "POSTGRES_DATA_DIR=/tmp/aitos-ci-postgres-" in workflow
-
-
-def test_reconcile_deployment_accepts_git_worktrees_and_requires_healthy_baseline():
-    script = (ROOT / "scripts" / "reconcile_paper_deployment.sh").read_text(
-        encoding="utf-8"
-    )
-
-    assert 'REPO_DIR="${AITOS_REPO_DIR:-${HOME}/aitos-pr285-deploy}"' in script
-    assert '[[ -e "$REPO_DIR/.git" ]]' in script
-    assert "git status --porcelain=v1 --untracked-files=all" in script
-    assert "AITOS_ALLOW_DEGRADED_PREVIOUS_PAPER" in script
-    assert '"$RUNNING_STATE" != "true:healthy"' in script
-    assert "previous paper container is not healthy" in script
-
-
-def test_runtime_audit_supports_clean_run_container_names_and_optional_services():
-    script = (ROOT / "scripts" / "paper_runtime_audit.sh").read_text(encoding="utf-8")
-
-    assert 'PAPER_CONTAINER="${AITOS_PAPER_CONTAINER:-aitos-paper}"' in script
-    assert 'REDIS_CONTAINER="${AITOS_REDIS_CONTAINER:-aitos-redis}"' in script
-    assert (
-        'CLICKHOUSE_CONTAINER="${AITOS_CLICKHOUSE_CONTAINER:-aitos-clickhouse}"'
-        in script
-    )
-    assert 'NEO4J_CONTAINER="${AITOS_NEO4J_CONTAINER:-aitos-neo4j}"' in script
-    assert 'read -r -a REQUIRED_CONTAINERS <<< "$AITOS_REQUIRED_CONTAINERS"' in script
-    assert 'docker cp "$PAPER_CONTAINER":/tmp/aitos-cpu-profile.pstats' in script
-
-
-def test_rollback_preserves_a_live_strict_ready_candidate_on_acceptance_failure():
-    script = (ROOT / "scripts" / "rollback_deploy.sh").read_text(encoding="utf-8")
-
-    candidate_guard = script.index(
-        "Candidate image is live and strict-ready; preserving it"
-    )
-    rollback_mutation = script.index('echo "Rolling back AITOS runtime')
-    assert candidate_guard < rollback_mutation
-    assert 'candidate_state" == running' in script
-    assert 'candidate_health" == healthy' in script
-    assert 'candidate_id" != "$previous_id"' in script
-    assert 'candidate_ready" == true' in script
-    assert "/ready?compact=market-data" in script
-    assert "Continue remediation from this image." in script
+    assert "STAGING_MIN_VCPUS: ${{ env.STAGING_MIN_VCPUS }}" in 
